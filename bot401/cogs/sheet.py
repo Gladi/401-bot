@@ -6,8 +6,9 @@ einmal pro Minute neu aufgebaut und nur bei Änderung komplett neu geschrieben. 
 Liste in den RoE-Reports-Log gemeldet (nur wenn sich die Liste ändert). Ist das Sheet gar nicht lesbar, bleibt der
 letzte gültige Stand aus der Datenbank in Kraft.
 
-Server Ranking: alle 30 Minuten die Allianzen von Server 401 laut stfc.pro (Platz, Kürzel, Name, Power, Spielerzahl);
-geschrieben wird nur, wenn sich etwas geändert hat. Ist stfc.pro nicht erreichbar, bleibt der letzte Stand stehen.
+Server Ranking: einmal täglich (RANKING_AT) die Allianzen von Server 401 laut stfc.pro (Platz, Kürzel, Name, Power,
+Spielerzahl), beim Start zusätzlich, falls das Blatt noch nie geschrieben wurde; geschrieben wird nur, wenn sich etwas
+geändert hat. Ist stfc.pro nicht erreichbar, bleibt der letzte Stand stehen.
 """
 import asyncio
 import datetime as dt
@@ -27,6 +28,7 @@ from bot401.texts import t
 from bot401.util import loop_safe
 
 log = logging.getLogger("bot401.sheet")
+RANKING_AT = dt.time(13, 0, tzinfo=dt.timezone.utc)   # stfc.pro hatte am 2026-12-14 den Stand 12:20 UTC
 UPDATE = "update:"           # Warteschlangen-Eintrag "Zellen ändern" statt "Zeile anhängen"
 
 
@@ -177,7 +179,7 @@ class SheetCog(commands.Cog):
         await db.set_state(**{key: digest})
         return True
 
-    @tasks.loop(minutes=30)
+    @tasks.loop(time=RANKING_AT)
     @loop_safe
     async def ranking(self):
         await self.write_ranking()
@@ -185,10 +187,15 @@ class SheetCog(commands.Cog):
     @ranking.before_loop
     async def _before_ranking(self):
         await self.bot.wait_until_ready()
-        for _ in range(60):                          # erster Lauf erst nach der Blattprüfung beim Start (sonst +30 Min.)
+        for _ in range(60):                          # Blatt noch leer: nach der Blattprüfung beim Start einmal füllen
             if self._layout_checked:
                 break
             await asyncio.sleep(10)
+        try:
+            if f"mirror:{sheets.RANKING}" not in await db.get_state():
+                await self.write_ranking()
+        except Exception:  # noqa: BLE001 - dann zur festen Uhrzeit
+            log.exception("Server Ranking beim Start nicht geschrieben")
 
     async def _load_snapshot(self):
         """Letzter gültiger Stand aus der Datenbank (auch ohne Netz verfügbar)."""

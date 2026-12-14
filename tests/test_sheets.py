@@ -208,3 +208,22 @@ class RankingTests(unittest.TestCase):
         self.assertEqual(cog.client.replace.await_args_list[0].args, (sheets.RANKING, [[1, "ZEST", "Zest", 5, 9]]))
         self.assertEqual(cog.client.replace.await_count, 4)
         cog.pro.ranking.assert_awaited_with(stale_ok=False)
+
+
+class RankingScheduleTests(unittest.TestCase):
+    def setUp(self):
+        db.init()
+
+    def test_daily_and_filled_once_at_start(self):
+        import asyncio
+        from unittest import mock
+        from bot401.cogs import sheet as sheet_cog
+        cog = sheet_cog.SheetCog(bot=mock.Mock(wait_until_ready=mock.AsyncMock()))
+        self.assertEqual(cog.ranking.time, [sheet_cog.RANKING_AT])
+        cog._layout_checked = True
+        cog.write_ranking = mock.AsyncMock(return_value=True)
+        asyncio.run(cog._before_ranking())
+        cog.write_ranking.assert_awaited_once()
+        db.set_state_sync(**{f"mirror:{sheets.RANKING}": "abc"})
+        asyncio.run(cog._before_ranking())                         # schon einmal geschrieben: nur noch täglich
+        cog.write_ranking.assert_awaited_once()
