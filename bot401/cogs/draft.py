@@ -9,6 +9,8 @@
 Am Zug: Ping nur an die Territory-Person (ohne sie: Admiral), nach 8 Stunden (Config) ohne bestätigte Wahl eine
 Erinnerung an Territory-Person, Admiral und Vize - ebenso bei der Qoda-Frage; Abgabe über den Button (Gebietsnamen oder territory.lol-Link),
 Prüfung nach den Regeln (bot401.territory), Vorschau mit "Confirm", danach Kartenbild + Link für alle.
+Alles Öffentliche im Territory-Kanal steht zusätzlich auf Deutsch im YATB-Spiegel (territory_mirror) - ohne Pings
+und Buttons, mit Link zum englischen Beitrag (YATB übernimmt keine Nachrichten anderer Bots).
 Frist verpasst (Regel 4.4): einen Rang nach unten, die nächste Allianz rückt auf (Anzahl folgt dem Rang); Rang 18 bzw.
 die letzte Allianz bleibt und bekommt eine neue Frist (Hinweis im Admin-Kanal).
 Abgeben dürfen nur die Allianz-Zuständigen - auf dem Test-Server (BOT401_DEV_GUILD) auch Admins.
@@ -36,6 +38,7 @@ from bot401.util import SafeView, guarded, loop_safe
 log = logging.getLogger("bot401.draft")
 
 NONE_MENTIONS = discord.AllowedMentions.none()
+MIRROR_LANG = "de"            # Sprache des YATB-Spiegels (#territory-allocations-deut)
 NO_T1 = "no_t1"         # Slot-Status: automatisch übersprungen, weil kein freies T1 mehr da war
 QODA_CARDS = ("qoda_rules_msg", "qoda_history_msg")      # Config-Schlüssel der Karten im Qoda-Kanal, in Reihenfolge
 HOUR = 3600
@@ -469,6 +472,41 @@ class DraftCog(commands.GroupCog, group_name="draft", group_description="Territo
         png = await asyncio.to_thread(self.map.render, owners, highlight, title, resources)
         return discord.File(io.BytesIO(png), filename="map.png")
 
+    async def post(self, guild: discord.Guild, build, image: Optional[discord.File] = None,
+                   view: Optional[discord.ui.View] = None, ping=()) -> Optional[discord.Message]:
+        """Öffentliche Nachricht im Territory-Kanal und dieselbe auf Deutsch im Spiegel. build(lang) -> (Text, Embed
+        oder None). Der Spiegel bekommt keine Pings und keine Buttons, dafür einen Link zum englischen Beitrag; ein
+        Fehler dort hält die Wahl nicht auf."""
+        config = await db.get_config(guild.id)
+        channel, mirror = _channel(guild, config, "territory"), _channel(guild, config, "territory_mirror")
+        png = image.fp.read() if image else None
+        file = lambda: {"file": discord.File(io.BytesIO(png), filename=image.filename)} if png else {}  # noqa: E731
+        msg = None
+        if channel is not None:
+            content, embed = build("en")
+            extra = {"view": view} if view is not None else {}
+            msg = await channel.send(content or None, embed=embed, **file(), **extra,
+                                     allowed_mentions=discord.AllowedMentions(
+                                         everyone=False, roles=False, users=[discord.Object(u) for u in ping]))
+        if mirror is None or mirror is channel or (channel is not None and mirror.id == channel.id):
+            return msg
+        try:
+            content, embed = build(MIRROR_LANG)
+            if view is not None and msg is not None:
+                hint = tl(MIRROR_LANG, "draft_mirror_buttons", link=msg.jump_url)
+                if embed is not None:
+                    embed.description = f"{embed.description or ''}\n{hint}".strip()
+                else:
+                    content = f"{content}\n{hint}"
+            await mirror.send(content or None, embed=embed, **file(), allowed_mentions=NONE_MENTIONS)
+        except Exception:  # noqa: BLE001 - der Spiegel ist Beiwerk
+            log.exception("Deutscher Spiegel nicht gepostet")
+        return msg
+
+    async def say(self, guild: discord.Guild, key: str, notify=(), **kw) -> Optional[discord.Message]:
+        """Text aus T im Territory-Kanal und auf Deutsch im Spiegel; notify = gepingte Nutzer-IDs (nur englisch)."""
+        return await self.post(guild, lambda lang: (tl(lang, key, **kw), None), ping=notify)
+
     # ---------- wer darf ----------
     async def contact_groups(self, guild: discord.Guild, tag: str) -> Tuple[List[int], List[int], List[int]]:
         """(Territory-Person(en) der Allianz laut Rollenvergabe, Admiral, Vize laut Sheet) - nur aktive Rechte und
@@ -763,26 +801,29 @@ class DraftCog(commands.GroupCog, group_name="draft", group_description="Territo
 
     async def post_ranking(self, guild: discord.Guild, config, draft: dict):
         """Zum Start: Rangliste mit Gebietszahlen, Qoda A/B und Ablauf - wie bisher von Hand gepostet."""
-        channel = _channel(guild, config, "territory")
         slots = await db.draft_slots(draft["id"])
-        groups = []
-        for low, high, count in tt.RANK_COUNTS:
-            tags = [f"{s['rank']}. **[{s['tag']}]**" for s in slots if low <= s["rank"] <= high]
-            if tags:
-                groups.append(t("draft_ranking_group", low=low, high=high, count=count, tags=" · ".join(tags)))
-        embed = discord.Embed(title=t("draft_ranking_title", season=draft["season"]), color=discord.Color.blurple(),
-                              description="\n".join(groups))
-        if draft["qoda_a"] or draft["qoda_b"]:
-            embed.add_field(name="👑 Qoda", value=t("draft_ranking_qoda", a=draft["qoda_a"] or "–",
-                                                     b=draft["qoda_b"] or "–"), inline=False)
-        embed.add_field(name=t("draft_ranking_how_title"), value=t("draft_ranking_how", hours=self.hours(),
-                                                                      remind=self.remind_hours()),
-                        inline=False)
-        embed.set_footer(text=t("draft_footer", season=draft["season"]))
-        embed.set_image(url="attachment://map.png")
-        await channel.send(embed=embed, file=await self.image(slots, title=f"Season {draft['season']} - resources",
-                                                             resources=True),
-                           allowed_mentions=NONE_MENTIONS)
+
+        def build(lang):
+            groups = []
+            for low, high, count in tt.RANK_COUNTS:
+                tags = [f"{s['rank']}. **[{s['tag']}]**" for s in slots if low <= s["rank"] <= high]
+                if tags:
+                    groups.append(tl(lang, "draft_ranking_group", low=low, high=high, count=count,
+                                     tags=" · ".join(tags)))
+            embed = discord.Embed(title=tl(lang, "draft_ranking_title", season=draft["season"]),
+                                  color=discord.Color.blurple(), description="\n".join(groups))
+            if draft["qoda_a"] or draft["qoda_b"]:
+                embed.add_field(name="👑 Qoda", value=tl(lang, "draft_ranking_qoda", a=draft["qoda_a"] or "–",
+                                                          b=draft["qoda_b"] or "–"), inline=False)
+            embed.add_field(name=tl(lang, "draft_ranking_how_title"),
+                            value=tl(lang, "draft_ranking_how", hours=self.hours(), remind=self.remind_hours()),
+                            inline=False)
+            embed.set_footer(text=tl(lang, "draft_footer", season=draft["season"]))
+            embed.set_image(url="attachment://map.png")
+            return None, embed
+
+        await self.post(guild, build, image=await self.image(slots, title=f"Season {draft['season']} - resources",
+                                                             resources=True))
 
     # ---------- Qoda ----------
     async def ask_qoda(self, guild: discord.Guild, config, draft: dict):
@@ -847,10 +888,7 @@ class DraftCog(commands.GroupCog, group_name="draft", group_description="Territo
             possible = self.map.max_possible(rank_count, taken_by(slots), strict=False)
         if not possible:                    # kein freies T1 mehr: kein Zug, den niemand lösen kann (/draft undo holt zurück)
             await db.update_slot(draft_id, slot["rank"], status=NO_T1, deadline=None, qoda=role)
-            channel = _channel(guild, await db.get_config(guild.id), "territory")
-            if channel:
-                await channel.send(t("draft_no_pick", tag=slot["tag"], rank=slot["rank"]),
-                                   allowed_mentions=NONE_MENTIONS)
+            await self.say(guild, "draft_no_pick", tag=slot["tag"], rank=slot["rank"])
             await self._admin(guild, t("draft_log_no_pick", tag=slot["tag"], rank=slot["rank"]))
             await self.write_sheet(draft_id)
             await self.next_turn(guild, draft_id)
@@ -861,40 +899,43 @@ class DraftCog(commands.GroupCog, group_name="draft", group_description="Territo
         slots = await db.draft_slots(draft_id)
         await self.post_turn(guild, draft, next(s for s in slots if s["rank"] == slot["rank"]), slots,
                              reduced=possible < rank_count,
-                             note=t("draft_turn_unavoidable") if unavoidable and possible else "")
+                             note=("draft_turn_unavoidable", {}) if unavoidable and possible else None)
         await self.write_sheet(draft_id)
 
     async def post_turn(self, guild: discord.Guild, draft: dict, slot: dict, slots: List[dict], reduced=False,
-                        note: str = ""):
-        config = await db.get_config(guild.id)
-        channel = _channel(guild, config, "territory")
+                        note: Optional[Tuple[str, dict]] = None):
+        """note: (Textschlüssel, Werte) für einen Hinweis über dem Zug (in beiden Sprachen)."""
         ping = await self.first_ping(guild, slot["tag"])
         role = slot["qoda"]
-        lines = [t("draft_turn_text", count=slot["count"], when=f"<t:{int(slot['deadline'])}:F>",
-                   rel=f"<t:{int(slot['deadline'])}:R>")]
-        if note:
-            lines.insert(0, note)
-        if reduced:
-            lines.append(t("draft_turn_reduced", count=slot["count"], rank=slot["rank"]))
-        if role == "A":
-            lines.append(t("draft_turn_qoda_a"))
-        elif role == "B":
-            lines.append(t("draft_turn_qoda_b"))
-        elif slot["tag"] in holders(draft):
-            lines.append(t("draft_turn_qoda_first"))
-        embed = discord.Embed(title=t("draft_turn_title", tag=slot["tag"], rank=slot["rank"]),
-                              description="\n".join(lines), color=discord.Color.blurple())
-        embed.set_image(url="attachment://map.png")
-        embed.set_footer(text=t("draft_footer", season=draft["season"]))
-        lines.append(t("draft_map_link", url=self.link(draft, slots)))
-        embed.description = "\n".join(lines)
+
+        def build(lang):
+            lines = [tl(lang, "draft_turn_text", count=slot["count"], when=f"<t:{int(slot['deadline'])}:F>",
+                        rel=f"<t:{int(slot['deadline'])}:R>")]
+            if note:
+                lines.insert(0, tl(lang, note[0], **note[1]))
+            if reduced:
+                lines.append(tl(lang, "draft_turn_reduced", count=slot["count"], rank=slot["rank"]))
+            if role == "A":
+                lines.append(tl(lang, "draft_turn_qoda_a"))
+            elif role == "B":
+                lines.append(tl(lang, "draft_turn_qoda_b"))
+            elif slot["tag"] in holders(draft):
+                lines.append(tl(lang, "draft_turn_qoda_first"))
+            lines.append(tl(lang, "draft_map_link", url=self.link(draft, slots)))
+            embed = discord.Embed(title=tl(lang, "draft_turn_title", tag=slot["tag"], rank=slot["rank"]),
+                                  description="\n".join(lines), color=discord.Color.blurple())
+            embed.set_image(url="attachment://map.png")
+            embed.set_footer(text=tl(lang, "draft_footer", season=draft["season"]))
+            return " ".join(f"<@{u}>" for u in ping) or f"[{slot['tag']}]", embed
+
         view = discord.ui.View(timeout=None)
         view.add_item(SubmitButton(draft["id"], slot["rank"]))
         view.add_item(SuggestButton("community", draft["id"], slot["rank"]))
         view.add_item(SuggestButton("isogenite", draft["id"], slot["rank"]))
-        msg = await channel.send(" ".join(f"<@{u}>" for u in ping) or f"[{slot['tag']}]", embed=embed, view=view,
-                                 file=await self.image(slots, title=f"Season {draft['season']}"),
-                                 allowed_mentions=discord.AllowedMentions(everyone=False, roles=False, users=[discord.Object(u) for u in ping]))
+        msg = await self.post(guild, build, image=await self.image(slots, title=f"Season {draft['season']}"),
+                              view=view, ping=ping)
+        if msg is None:
+            return
         await db.update_slot(draft["id"], slot["rank"], turn_message_id=msg.id)
 
     # ---------- Abgabe ----------
@@ -1014,19 +1055,21 @@ class DraftCog(commands.GroupCog, group_name="draft", group_description="Territo
                                  picked_by=interaction.user.id, deadline=None)
         slots = await db.draft_slots(draft_id)
         await self._close_turn_message(guild, slot)
-        config = await db.get_config(guild.id)
-        channel = _channel(guild, config, "territory")
-        embed = discord.Embed(title=t("draft_picked_title", tag=slot["tag"], rank=rank),
-                              description=t("draft_picked_text", names=self.map.names(picks),
-                                            user=interaction.user.mention), color=discord.Color.green())
         if isolates:
-            embed.description += "\n" + t("draft_isolates_public", names=self.map.names(isolates))
             await self._admin(guild, t("draft_log_isolates", tag=slot["tag"], names=self.map.names(isolates),
                                        user=interaction.user.mention))
-        embed.description += "\n" + t("draft_map_link", url=self.link(draft, slots))
-        embed.set_image(url="attachment://map.png")
-        await channel.send(embed=embed, file=await self.image(slots, picks, f"Season {draft['season']}"),
-                           allowed_mentions=NONE_MENTIONS)
+
+        def build(lang):
+            lines = [tl(lang, "draft_picked_text", names=self.map.names(picks), user=interaction.user.mention)]
+            if isolates:
+                lines.append(tl(lang, "draft_isolates_public", names=self.map.names(isolates)))
+            lines.append(tl(lang, "draft_map_link", url=self.link(draft, slots)))
+            embed = discord.Embed(title=tl(lang, "draft_picked_title", tag=slot["tag"], rank=rank),
+                                  description="\n".join(lines), color=discord.Color.green())
+            embed.set_image(url="attachment://map.png")
+            return None, embed
+
+        await self.post(guild, build, image=await self.image(slots, picks, f"Season {draft['season']}"))
         await self.write_sheet(draft_id)
         await self.next_turn(guild, draft_id)
 
@@ -1108,10 +1151,9 @@ class DraftCog(commands.GroupCog, group_name="draft", group_description="Territo
             return
         ping = await self.contacts(guild, fresh["tag"])
         link = channel.get_partial_message(fresh["turn_message_id"]).jump_url if fresh["turn_message_id"] else ""
-        text = t("draft_reminder", ping=" ".join(f"<@{u}>" for u in ping) or f"[{fresh['tag']}]", tag=fresh["tag"],
-                 when=f"<t:{int(fresh['deadline'])}:F>", rel=f"<t:{int(fresh['deadline'])}:R>", link=link)
-        await channel.send(text, allowed_mentions=discord.AllowedMentions(
-            everyone=False, roles=False, users=[discord.Object(u) for u in ping]))
+        await self.say(guild, "draft_reminder", notify=ping, ping=" ".join(f"<@{u}>" for u in ping) or f"[{fresh['tag']}]",
+                       tag=fresh["tag"], when=f"<t:{int(fresh['deadline'])}:F>", rel=f"<t:{int(fresh['deadline'])}:R>",
+                       link=link)
 
     async def remind_qoda(self, guild: discord.Guild, draft: dict):
         """Qoda-Frage nach remind_hours noch offen: Erinnerung an alle Zuständigen der Seiten ohne Antwort."""
@@ -1145,13 +1187,12 @@ class DraftCog(commands.GroupCog, group_name="draft", group_description="Territo
                     or slot["deadline"] >= time.time():          # inzwischen gewählt, verlängert oder pausiert
                 return
             await self._close_turn_message(guild, slot)
-            channel = _channel(guild, await db.get_config(guild.id), "territory")
             if slot["tag"] in holders(draft):                       # Qoda-Allianz: verliert nur das Vorrecht
                 side = "a" if slot["tag"] == draft["qoda_a"] else "b"
                 await db.update_draft(draft["id"], **{f"{side}_choice": "missed"})
                 await db.update_slot(draft["id"], slot["rank"], status="waiting", deadline=None, qoda=None,
                                      misses=slot["misses"] + 1)
-                await channel.send(t("draft_missed_qoda", tag=slot["tag"]), allowed_mentions=NONE_MENTIONS)
+                await self.say(guild, "draft_missed_qoda", tag=slot["tag"])
                 await self._admin(guild, t("draft_log_missed_qoda", tag=slot["tag"]))
                 await self.refresh_qoda_history(guild, await db.get_draft(draft["id"]))
             else:
@@ -1164,17 +1205,16 @@ class DraftCog(commands.GroupCog, group_name="draft", group_description="Territo
                     slots = await db.draft_slots(draft["id"])
                     fresh = next(s for s in slots if s["rank"] == slot["rank"])
                     await self.post_turn(guild, draft, fresh, slots,
-                                         note=t("draft_missed_last", tag=slot["tag"], rank=slot["rank"]))
+                                         note=("draft_missed_last", {"tag": slot["tag"], "rank": slot["rank"]}))
                     await self._admin(guild, t("draft_log_missed_last", tag=slot["tag"], rank=slot["rank"]))
                     await self.write_sheet(draft["id"])
                     return
                 await db.update_slot(draft["id"], slot["rank"], status="waiting", deadline=None,
                                      misses=slot["misses"] + 1, count=tt.count_for_rank(slot["rank"]))
                 await db.swap_slots(draft["id"], slot["rank"], below["rank"])
-                await channel.send(t("draft_missed", tag=slot["tag"], down=below["rank"],
-                                     down_count=tt.count_for_rank(below["rank"]), up=below["tag"],
-                                     up_rank=slot["rank"], up_count=tt.count_for_rank(slot["rank"])),
-                                   allowed_mentions=NONE_MENTIONS)
+                await self.say(guild, "draft_missed", tag=slot["tag"], down=below["rank"],
+                               down_count=tt.count_for_rank(below["rank"]), up=below["tag"],
+                               up_rank=slot["rank"], up_count=tt.count_for_rank(slot["rank"]))
                 await self._admin(guild, t("draft_log_missed", tag=slot["tag"], down=below["rank"], up=below["tag"]))
         await self.next_turn(guild, draft["id"])
 
@@ -1218,7 +1258,7 @@ class DraftCog(commands.GroupCog, group_name="draft", group_description="Territo
         await db.update_draft(draft["id"], status="paused",
                               paused_left=max(0, slot["deadline"] - now) if slot and slot["deadline"] else None,
                               paused_remind=max(0, slot["remind_at"] - now) if slot and slot["remind_at"] else None)
-        await self._announce(interaction, t("draft_paused", user=interaction.user.mention))
+        await self._announce(interaction, "draft_paused")
 
     @app_commands.command(name="resume", description="Resume the territory selection")
     async def resume(self, interaction: discord.Interaction):
@@ -1239,7 +1279,7 @@ class DraftCog(commands.GroupCog, group_name="draft", group_description="Territo
         else:
             await interaction.response.send_message(t("draft_not_paused"), ephemeral=True)
             return
-        await self._announce(interaction, t("draft_resumed", user=interaction.user.mention))
+        await self._announce(interaction, "draft_resumed")
         await self.next_turn(interaction.guild, draft["id"])
 
     @app_commands.command(name="skip", description="Skip the alliance whose turn it is")
@@ -1257,7 +1297,7 @@ class DraftCog(commands.GroupCog, group_name="draft", group_description="Territo
             await db.update_draft(draft["id"], **{f"{side}_choice": "skipped"})
             await self.refresh_qoda_history(interaction.guild, await db.get_draft(draft["id"]))
         await self._close_turn_message(interaction.guild, slot)
-        await self._announce(interaction, t("draft_skipped", tag=slot["tag"], user=interaction.user.mention))
+        await self._announce(interaction, "draft_skipped", tag=slot["tag"])
         await self.write_sheet(draft["id"])
         await self.next_turn(interaction.guild, draft["id"])
 
@@ -1301,8 +1341,7 @@ class DraftCog(commands.GroupCog, group_name="draft", group_description="Territo
         for s in slots:                                 # ohne T1 übersprungene bekommen ihren Zug zurück
             if s["status"] == NO_T1:
                 await db.update_slot(draft["id"], s["rank"], status="waiting", count=tt.count_for_rank(s["rank"]))
-        await self._announce(interaction, t("draft_undone", tag=last["tag"], user=interaction.user.mention)
-                             + ("\n" + t("draft_reopened") if reopen else ""))
+        await self._announce(interaction, "draft_undone", extra="draft_reopened" if reopen else "", tag=last["tag"])
         await self.write_sheet(draft["id"])
         await self.next_turn(interaction.guild, draft["id"])
 
@@ -1321,8 +1360,7 @@ class DraftCog(commands.GroupCog, group_name="draft", group_description="Territo
             return
         deadline = slot["deadline"] + hours * HOUR
         await db.update_slot(draft["id"], slot["rank"], deadline=deadline)
-        await self._announce(interaction, t("draft_extended", tag=slot["tag"], when=f"<t:{int(deadline)}:F>",
-                                            user=interaction.user.mention))
+        await self._announce(interaction, "draft_extended", tag=slot["tag"], when=f"<t:{int(deadline)}:F>")
 
     @app_commands.command(name="cancel", description="Cancel the territory selection")
     async def cancel(self, interaction: discord.Interaction):
@@ -1342,15 +1380,17 @@ class DraftCog(commands.GroupCog, group_name="draft", group_description="Territo
         if slot:
             await self._close_turn_message(interaction.guild, slot)
         await db.update_draft(draft["id"], status="cancelled", finished_at=time.time())
-        await self._announce(interaction, t("draft_cancelled", user=interaction.user.mention))
+        await self._announce(interaction, "draft_cancelled")
 
-    async def _announce(self, interaction: discord.Interaction, text: str):
-        channel = _channel(interaction.guild, await db.get_config(interaction.guild_id), "territory")
-        if channel:
-            await channel.send(text, allowed_mentions=NONE_MENTIONS)
+    async def _announce(self, interaction: discord.Interaction, key: str, extra: str = "", **kw):
+        """Admin-Aktion öffentlich melden (Territory-Kanal + deutscher Spiegel) und ins Admin-Log.
+        extra: Schlüssel eines zweiten Absatzes (optional)."""
+        kw.setdefault("user", interaction.user.mention)
+        both = lambda lang: tl(lang, key, **kw) + ("\n" + tl(lang, extra) if extra else "")  # noqa: E731
+        await self.post(interaction.guild, lambda lang: (both(lang), None))
         if not interaction.response.is_done():
             await interaction.response.send_message("✅", ephemeral=True)
-        await self._admin(interaction.guild, text)
+        await self._admin(interaction.guild, both("en"))
 
     # ---------- Abschluss ----------
     async def finish(self, guild: discord.Guild, draft_id: int):

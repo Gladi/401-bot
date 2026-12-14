@@ -35,10 +35,13 @@ def fields(text: str):
 class TranslationTest(unittest.TestCase):
     def test_all_languages_have_the_same_keys(self):
         self.assertEqual(set(TR), set(LANGS) - {"en"})
-        keys = set(TR["de"])
+        from bot401.texts_i18n import TR_MIRROR
+        mirror_only = set(TR_MIRROR["de"]) - set(TR["fr"])          # deutscher Spiegel der Gebietswahl: nur de
+        keys = set(TR["de"]) - mirror_only
         for lang, texts in TR.items():
-            self.assertEqual(set(texts), keys, lang)
-            self.assertTrue(keys <= set(T), keys - set(T))
+            self.assertEqual(set(texts) - (mirror_only if lang == "de" else set()), keys, lang)
+        self.assertTrue(set(TR["de"]) <= set(T), set(TR["de"]) - set(T))
+        self.assertEqual(set(TR_MIRROR), {"de"})
 
     def test_placeholders_markdown_and_lines_match_english(self):
         for lang, texts in TR.items():

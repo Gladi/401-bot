@@ -484,3 +484,64 @@ class FixesDec13Tests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class MirrorTests(unittest.TestCase):
+    """Öffentliche Beiträge der Gebietswahl stehen zusätzlich auf Deutsch im YATB-Spiegel - ohne Pings und Buttons."""
+
+    def setUp(self):
+        db.init()
+        self.main, self.mirror = MagicMock(id=1), MagicMock(id=2)
+        self.main.send = AsyncMock(return_value=MagicMock(jump_url="https://discord.com/channels/5/1/99"))
+        self.mirror.send = AsyncMock()
+        self.cog = draft.DraftCog.__new__(draft.DraftCog)
+        self.patch = unittest.mock.patch.object(
+            draft, "_channel", side_effect=lambda g, c, key: {"territory": self.main, "territory_mirror": self.mirror}[key])
+
+    def test_text_in_both_languages_without_pings_in_the_mirror(self):
+        with self.patch:
+            asyncio.run(self.cog.say(MagicMock(id=5), "draft_reminder", notify=[7], ping="<@7>", tag="ABC",
+                                     when="w", rel="r", link="L"))
+        en, de = self.main.send.await_args, self.mirror.send.await_args
+        self.assertIn("Reminder [ABC]", en.args[0])
+        self.assertIn("Erinnerung [ABC]", de.args[0])
+        self.assertEqual([u.id for u in en.kwargs["allowed_mentions"].users], [7])
+        self.assertEqual(de.kwargs["allowed_mentions"].to_dict()["parse"], [])
+        self.assertFalse(de.kwargs["allowed_mentions"].users)
+
+    def test_card_with_buttons_and_image(self):
+        import io
+        import discord
+
+        def build(lang):
+            return "<@7>", discord.Embed(title=draft.tl(lang, "draft_turn_title", tag="ABC", rank=3), description="x")
+
+        image = discord.File(io.BytesIO(b"png"), filename="map.png")
+        view = discord.ui.View.__new__(discord.ui.View)
+        with self.patch:
+            msg = asyncio.run(self.cog.post(MagicMock(id=5), build, image=image, view=view, ping=[7]))
+        self.assertIs(msg, self.main.send.return_value)
+        en, de = self.main.send.await_args.kwargs, self.mirror.send.await_args.kwargs
+        self.assertIs(en["view"], view)
+        self.assertNotIn("view", de)
+        self.assertEqual(en["file"].fp.read(), b"png")
+        self.assertEqual(de["file"].fp.read(), b"png")
+        self.assertIn("ihr seid dran", de["embed"].title)
+        self.assertIn("https://discord.com/channels/5/1/99", de["embed"].description)
+        self.assertNotIn("englischen", en["embed"].description)
+
+    def test_mirror_failure_does_not_stop_the_draft(self):
+        self.mirror.send.side_effect = RuntimeError("missing access")
+        with self.patch, self.assertLogs("bot401.draft", level="ERROR"):
+            msg = asyncio.run(self.cog.say(MagicMock(id=5), "draft_paused", user="U"))
+        self.assertIsNotNone(msg)
+        self.main.send.assert_awaited_once()
+
+    def test_no_mirror_configured_or_same_channel(self):
+        for mirror in (None, self.main):
+            self.main.send.reset_mock()
+            with unittest.mock.patch.object(draft, "_channel", side_effect=lambda g, c, key, m=mirror:
+                                            self.main if key == "territory" else m):
+                asyncio.run(self.cog.say(MagicMock(id=5), "draft_paused", user="U"))
+            self.main.send.assert_awaited_once()
+        self.mirror.send.assert_not_awaited()

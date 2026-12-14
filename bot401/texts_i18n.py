@@ -1144,5 +1144,56 @@ TR_FLOWS = {
         "ticket_none": "–",
     },
 }
-for _lang, _texts in TR_FLOWS.items():
+# Seit 2026-12-14: die öffentlichen Beiträge der Gebietswahl zusätzlich auf Deutsch im YATB-Spiegel
+# (#territory-allocations-deut, cogs/draft.py MIRROR_LANG). Deutsch von Hand.
+TR_MIRROR = {
+    "de": {
+        "draft_ranking_title": "📋 Gebietswahl – Saison {season}",
+        "draft_ranking_group": "**Ränge {low}-{high} · {count} Gebiete:** {tags}",
+        "draft_ranking_qoda": "Allianz A: **[{a}]** · Allianz B: **[{b}]** – sie werden zuerst gefragt und wählen vor "
+                              "allen anderen (Regel 3).",
+        "draft_ranking_how_title": "So läuft es ab",
+        "draft_ranking_how": "Der Bot pingt die Allianzen nacheinander an (ihre Territory-Person – ohne sie den Admiral). "
+                             "Ist nach **{remind} Stunden** keine Wahl bestätigt, pingt eine Erinnerung zusätzlich "
+                             "Admiral und Vice Admiral. Ihr habt **{hours} Stunden** – reicht die Namen oder euren "
+                             "territory.lol-Link über den Button im englischen Kanal ein. Wer die Frist verpasst, rutscht "
+                             "einen Rang nach unten (Regel 4.4). Nach jeder Wahl kommt die aktuelle Karte.",
+        "draft_footer": "Saison {season} · Regeln in #territory · Kartendaten: territory.lol",
+        "draft_mirror_buttons": "👉 Gewählt wird über die Buttons im englischen Kanal: {link}",
+        "draft_no_pick": "⏭️ **[{tag}]** (Rang {rank}) kann nicht wählen: Es ist kein freies Tier-1-Gebiet mehr übrig, "
+                         "und jede Auswahl braucht eins. Nimmt ein Admin mit /draft undo eine Wahl zurück, ist die "
+                         "Allianz wieder dran; sonst können die Admins nach dem Ende mit /draft correct Gebiete zuweisen.",
+        "draft_turn_title": "🗺️ [{tag}] – ihr seid dran (Rang {rank})",
+        "draft_turn_text": "Bitte wählt **{count} Gebiete** bis {when} ({rel}). Klickt auf **Submit territories** und gebt "
+                           "die Namen oder euren territory.lol-Link ein – oder lasst den Bot eine Auswahl vorschlagen "
+                           "(🤝 community oder ⛏️ isogenite), die ihr danach bestätigt.",
+        "draft_turn_reduced": "ℹ️ Mit den freien Gebieten sind für Rang {rank} nur noch {count} Gebiete möglich.",
+        "draft_turn_qoda_a": "👑 Allianz A (Regel 3.5.2): Qoda + Framtid **oder** Duportas, danach der Rest.",
+        "draft_turn_qoda_b": "👑 Allianz B (Regel 3.5.3): Nujord + das übrige von Framtid/Duportas, danach der Rest.",
+        "draft_turn_qoda_first": "👑 Ihr habt den Qoda-Anspruch und wählt zuerst.",
+        "draft_turn_unavoidable": "ℹ️ Jede mögliche Auswahl lässt jetzt ein Gebiet übrig, das niemand mehr beanspruchen "
+                                  "kann (Regel 4.2 ist nicht mehr einzuhalten). Ihr könnt trotzdem wählen – der Bot "
+                                  "fragt nach einer Bestätigung.",
+        "draft_map_link": "🗺️ [Aktuelle Karte auf territory.lol öffnen]({url})",
+        "draft_picked_title": "✅ [{tag}] hat gewählt (Rang {rank})",
+        "draft_isolates_public": "⚠️ Dadurch bleibt **{names}** ohne freien Nachbarn – bewusst bestätigt.",
+        "draft_reminder": "⏰ {ping} **Erinnerung [{tag}]:** Ihr seid noch dran – die Frist endet {when} ({rel}). "
+                          "Gebiete einreichen oder bestätigen über die Buttons hier: {link}",
+        "draft_missed_qoda": "⏰ **[{tag}]** hat nicht rechtzeitig gewählt und verliert das Vorrecht – die Allianz "
+                             "wählt auf ihrem normalen Rang.",
+        "draft_missed": "⏰ **[{tag}]** hat nicht rechtzeitig gewählt und rutscht auf Rang {down} ({down_count} Gebiete). "
+                        "**[{up}]** rückt auf Rang {up_rank} ({up_count} Gebiete) und ist als Nächstes dran.",
+        "draft_missed_last": "⏰ **[{tag}]** hat nicht rechtzeitig gewählt – als letzte Allianz bleibt sie auf Rang "
+                             "{rank} und bekommt eine neue Frist.",
+        "draft_paused": "⏸️ Die Gebietswahl ist pausiert ({user}).",
+        "draft_resumed": "▶️ Die Gebietswahl geht weiter ({user}).",
+        "draft_skipped": "⏭️ **[{tag}]** wurde übersprungen ({user}).",
+        "draft_undone": "↩️ Die Wahl von **[{tag}]** wurde zurückgenommen – die Allianz ist wieder dran ({user}).",
+        "draft_reopened": "▶️ Die Wahl war abgeschlossen und ist wieder offen – die Allianzen, die mangels freiem "
+                          "Tier-1-Gebiet übersprungen wurden, sind nach Rang wieder dran.",
+        "draft_extended": "⏳ **[{tag}]** hat mehr Zeit: bis {when} ({user}).",
+        "draft_cancelled": "🛑 Die Gebietswahl wurde abgebrochen ({user}).",
+    },
+}
+for _lang, _texts in list(TR_FLOWS.items()) + list(TR_MIRROR.items()):
     TR[_lang].update(_texts)
