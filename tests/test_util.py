@@ -52,7 +52,7 @@ class LoopSafeTests(unittest.TestCase):
                 if re.match(r"\s*@tasks\.loop\(", line):
                     found += 1
                     self.assertEqual(lines[i + 1].strip(), "@loop_safe", f"{path.name}:{i + 1}")
-        self.assertEqual(found, 10)
+        self.assertEqual(found, 11)
 
 
 if __name__ == "__main__":

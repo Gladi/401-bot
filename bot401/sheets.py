@@ -21,6 +21,7 @@ ALLIANCES, ROLES, REPORTS, CONFIG = "Alliances", "Role Assignments", "RoE Report
 MEMBERS = "Members"
 TERRITORY, QODA = "Territory Draft", "Qoda History"
 VOTES = "Votes"
+RANKING = "Server Ranking"   # Allianzen des Servers von stfc.pro, regelmäßig neu geschrieben
 MIRRORED = [ROLES, MEMBERS]          # schreibt der Bot komplett neu, sobald sich der Stand ändert
 HEADERS = {
     ALLIANCES: ["Alliance name", "Tag", "Admiral (in-game)", "Admiral Discord ID", "Deputy (in-game)",
@@ -32,11 +33,13 @@ HEADERS = {
     TERRITORY: ["Rank", "Territories", "Alliance", "Picks", "Status"],
     QODA: ["Season", "Alliance A", "Alliance B", "Passed", "Note"],
     VOTES: ["Date", "Type", "Title", "Result", "Participation", "Archive"],
+    RANKING: ["Rank", "Tag", "Name", "Power", "Players"],
 }
 # Spalten hinter F schreibt der Bot selbst (fehlen sie in einem älteren Sheet, legt er sie an)
 ALLIANCE_EXTRA = ["RoE confirmed", "Confirmed by"]
 KEY_COLUMNS = {ALLIANCES: 1, REPORTS: 0}                              # Spalte mit dem Schlüssel der Zeile
-ID_COLUMNS = {ALLIANCES: ["D", "F"], ROLES: ["C"], REPORTS: [], MEMBERS: ["B"], TERRITORY: [], QODA: ["A"], VOTES: []}
+ID_COLUMNS = {ALLIANCES: ["D", "F"], ROLES: ["C"], REPORTS: [], MEMBERS: ["B"], TERRITORY: [], QODA: ["A"], VOTES: [],
+              RANKING: ["B", "C"]}
 CONFIG_TYPES_HEADER = ["Report type", "Active", "Order"]              # Spalten A-C
 CONFIG_SETTINGS_HEADER = ["Setting", "Value"]                         # Spalten E-F
 DEFAULT_TYPES = ["UPC", "Token Area", "Armada Circle", "Insult", "Autogrinder", "Other"]
@@ -272,6 +275,12 @@ def config_template() -> List[List[str]]:
     return rows
 
 
+def ranking_rows(ranking) -> List[list]:
+    """stfc.pro-Allianzen (stfc.AllianceInfo) -> Zeilen des Blatts Server Ranking. Zahlen bleiben Zahlen (Power
+    ungekürzt), damit die Admins im Sheet damit rechnen können."""
+    return [[a.rank or "", a.tag, a.name, a.power, a.players] for a in ranking]
+
+
 # ----------------- Zugriff (gspread im Worker-Thread) -----------------
 class SheetClient:
     def __init__(self, credentials_file: str, sheet_id: str):
@@ -290,7 +299,7 @@ class SheetClient:
         sheet = self._open()
         existing = {w.title: w for w in sheet.worksheets()}
         created = []
-        for title in (ALLIANCES, ROLES, REPORTS, MEMBERS, TERRITORY, QODA, VOTES, CONFIG):
+        for title in (ALLIANCES, ROLES, REPORTS, MEMBERS, TERRITORY, QODA, VOTES, RANKING, CONFIG):
             if title in existing:
                 if title == CONFIG:
                     self._add_missing_settings(existing[title])
@@ -305,6 +314,8 @@ class SheetClient:
                 ws = sheet.add_worksheet(title=title, rows=500, cols=len(header))
                 for col in ID_COLUMNS[title]:
                     ws.format(f"{col}:{col}", {"numberFormat": {"type": "TEXT"}})
+                if title == RANKING:                    # volle Zahl mit Tausenderpunkten, z. B. 409,449,379,946
+                    ws.format("D:D", {"numberFormat": {"type": "NUMBER", "pattern": "#,##0"}})
                 ws.update([header], "A1", value_input_option="RAW")
                 ws.format("1:1", {"textFormat": {"bold": True}})
             ws.freeze(rows=1)

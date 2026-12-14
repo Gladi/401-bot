@@ -3,7 +3,7 @@ import unittest
 
 import _testenv  # noqa: F401
 
-from bot401 import db, settings as st, sheets  # noqa: E402
+from bot401 import db, settings as st, sheets, stfc  # noqa: E402
 from bot401.texts import T  # noqa: E402
 
 HEAD = sheets.HEADERS[sheets.ALLIANCES]
@@ -160,3 +160,51 @@ class TerritorySheetTests(unittest.TestCase):
         done, held, start = sheets.qoda_rotation(history[:2], top)
         self.assertEqual((done, held, start), (["ZEST", "QRK", "ZA", "VXN"], {"ZEST", "ZA", "VXN"}, "13"))
         self.assertEqual(sheets.qoda_rotation(history, top), ([], {"ZA", "VXN", "HUTS", "KØRN"}, None))
+
+
+class RankingTests(unittest.TestCase):
+    """Blatt Server Ranking: stfc.pro-Serverseite -> Zeilen, geschrieben nur bei Änderung."""
+    ITEMS = [{"id": 2, "tag": "vxn", "name": "Vexans", "server_rank": 2, "power": 241107068487, "players": 105},
+             {"id": 1, "tag": "ZEST", "name": "Zest =1+1", "server_rank": 1, "power": 409449379946, "players": 93},
+             {"id": 3, "tag": "NEW", "name": "Fresh", "power": None, "players": "x"},
+             {"id": 2, "tag": "vxn", "name": "Vexans", "server_rank": 2, "power": 241107068487, "players": 105}]
+
+    def setUp(self):
+        db.init()
+
+    def test_parse_and_rows(self):
+        from test_verify import page
+        ranking = stfc.parse_ranking(page("alliances", self.ITEMS), 401)
+        self.assertEqual(sheets.ranking_rows(ranking), [[1, "ZEST", "Zest =1+1", 409449379946, 93],
+                                                        [2, "VXN", "Vexans", 241107068487, 105],
+                                                        ["", "NEW", "Fresh", 0, 0]])
+        self.assertEqual(set(stfc.parse_server(page("alliances", self.ITEMS), 401)), {"ZEST", "VXN", "NEW"})
+        self.assertEqual(sheets.HEADERS[sheets.RANKING], ["Rank", "Tag", "Name", "Power", "Players"])
+
+    def test_written_only_when_changed(self):
+        import asyncio
+        from unittest import mock
+        from bot401.cogs.sheet import SheetCog
+        cog = SheetCog(bot=None)
+        cog.client = mock.Mock(replace=mock.AsyncMock())
+        ranking = [stfc.AllianceInfo(1, "ZEST", "Zest", 401, 5, 1, 9)]
+        cog.pro = mock.Mock(ranking=mock.AsyncMock(return_value=ranking))
+
+        async def run():
+            self.assertFalse(await cog.write_ranking())                  # Blätter noch nicht geprüft
+            cog._layout_checked = True
+            self.assertTrue(await cog.write_ranking())
+            self.assertFalse(await cog.write_ranking())                  # unverändert: nichts schreiben
+            cog.pro.ranking.return_value = None                           # stfc.pro weg: letzter Stand bleibt
+            self.assertFalse(await cog.write_ranking())
+            cog.pro.ranking.return_value = [stfc.AllianceInfo(1, "ZEST", "Zest", 401, 6, 1, 9)]
+            self.assertTrue(await cog.write_ranking())
+            cog.client.replace.side_effect = RuntimeError("quota")
+            cog.pro.ranking.return_value = ranking
+            self.assertFalse(await cog.write_ranking())
+            cog.client.replace.side_effect = None
+            self.assertTrue(await cog.write_ranking())                    # nach dem Fehler erneut versucht
+        asyncio.run(run())
+        self.assertEqual(cog.client.replace.await_args_list[0].args, (sheets.RANKING, [[1, "ZEST", "Zest", 5, 9]]))
+        self.assertEqual(cog.client.replace.await_count, 4)
+        cog.pro.ranking.assert_awaited_with(stale_ok=False)

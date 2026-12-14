@@ -34,6 +34,8 @@ class AllianceInfo:
     name: str
     server: int
     power: int = 0               # für den Ranglisten-Vorschlag der Gebietswahl
+    rank: int = 0                # Platz auf dem Server (stfc.pro "server_rank"; 0 = unbekannt)
+    players: int = 0             # Spielerzahl der Allianz
 
 
 @dataclass(frozen=True)
@@ -69,16 +71,37 @@ def _arrays(payload: str, key: str):
         pos = end
 
 
-def parse_server(html: str, server: int) -> Dict[str, AllianceInfo]:
-    """Kürzel (groß) -> Allianz, aus einer /servers/<n>-Seite."""
-    out = {}
+def parse_ranking(html: str, server: int) -> List[AllianceInfo]:
+    """Alle Allianzen einer /servers/<n>-Seite in Ranglisten-Reihenfolge (Platz 0 = unbekannt, ans Ende)."""
+    out: Dict[int, AllianceInfo] = {}
     for items in _arrays(_payload(html), "alliances"):
         for a in items:
             if isinstance(a, dict) and a.get("id") and a.get("tag"):
                 tag = str(a["tag"]).strip().upper()
-                out.setdefault(tag, AllianceInfo(int(a["id"]), tag, str(a.get("name") or tag), server,
-                                                 int(a.get("power") or 0)))
+                out.setdefault(int(a["id"]), AllianceInfo(int(a["id"]), tag, str(a.get("name") or tag), server,
+                                                          _int(a.get("power")), _int(a.get("server_rank")),
+                                                          _int(a.get("players"))))
+    return sorted(out.values(), key=lambda a: (a.rank == 0, a.rank))
+
+
+def _int(value) -> int:
+    try:
+        return int(value or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def by_tag(ranking: List[AllianceInfo]) -> Dict[str, AllianceInfo]:
+    """Kürzel (groß) -> Allianz; bei doppeltem Kürzel gilt die höher platzierte."""
+    out: Dict[str, AllianceInfo] = {}
+    for a in ranking:
+        out.setdefault(a.tag, a)
     return out
+
+
+def parse_server(html: str, server: int) -> Dict[str, AllianceInfo]:
+    """Kürzel (groß) -> Allianz, aus einer /servers/<n>-Seite."""
+    return by_tag(parse_ranking(html, server))
 
 
 def parse_players(html: str) -> Dict[int, Player]:
@@ -177,8 +200,13 @@ class StfcPro:
         self._cache[path] = (time.monotonic(), data)
         return data
 
+    async def ranking(self, server: int = HOME_SERVER, stale_ok: bool = True) -> Optional[List[AllianceInfo]]:
+        """Alle Allianzen des Servers nach Platz (dieselbe Seite und derselbe Zwischenspeicher wie alliances())."""
+        return await self._get(f"/servers/{server}", lambda html: parse_ranking(html, server), stale_ok=stale_ok)
+
     async def alliances(self, server: int = HOME_SERVER, stale_ok: bool = True) -> Optional[Dict[str, AllianceInfo]]:
-        return await self._get(f"/servers/{server}", lambda html: parse_server(html, server), stale_ok=stale_ok)
+        ranking = await self.ranking(server, stale_ok)
+        return by_tag(ranking) if ranking else None
 
     async def players(self, alliance_id: int, max_age: float = CACHE_SECONDS,
                       stale_ok: bool = True) -> Optional[Dict[int, Player]]:

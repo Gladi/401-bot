@@ -5,7 +5,11 @@ Fehlende Blätter legt der Bot beim ersten Lauf an. Role Assignments und Members
 einmal pro Minute neu aufgebaut und nur bei Änderung komplett neu geschrieben. Gültige Zeilen werden übernommen, fehlerhafte übersprungen und als
 Liste in den RoE-Reports-Log gemeldet (nur wenn sich die Liste ändert). Ist das Sheet gar nicht lesbar, bleibt der
 letzte gültige Stand aus der Datenbank in Kraft.
+
+Server Ranking: alle 30 Minuten die Allianzen von Server 401 laut stfc.pro (Platz, Kürzel, Name, Power, Spielerzahl);
+geschrieben wird nur, wenn sich etwas geändert hat. Ist stfc.pro nicht erreichbar, bleibt der letzte Stand stehen.
 """
+import asyncio
 import datetime as dt
 import hashlib
 import json
@@ -17,7 +21,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands, tasks
 
-from bot401 import db, sheets
+from bot401 import db, sheets, stfc
 from bot401.cogs.setup import admin_channel
 from bot401.texts import t
 from bot401.util import loop_safe
@@ -40,15 +44,19 @@ class SheetCog(commands.Cog):
         self.alliances: Dict[str, sheets.Alliance] = {}
         self.report_types: List[str] = []
         self.settings: Dict[str, int] = {}
+        self.pro = stfc.StfcPro()
 
     async def cog_load(self):
         await self._load_snapshot()
         self.loop.start()
         self.writer.start()
+        self.ranking.start()
 
     async def cog_unload(self):
         self.loop.cancel()
         self.writer.cancel()
+        self.ranking.cancel()
+        await self.pro.close()
 
     # ---------- schreiben: über die Warteschlange in der Datenbank ----------
     async def queue(self, tab: str, row: List[str]):
@@ -147,6 +155,40 @@ class SheetCog(commands.Cog):
     @writer.before_loop
     async def _before_writer(self):
         await self.bot.wait_until_ready()
+
+    # ---------- Server Ranking (stfc.pro) ----------
+    async def write_ranking(self, force: bool = False) -> bool:
+        """Rangliste von stfc.pro ins Blatt Server Ranking schreiben, wenn sie sich geändert hat. True = geschrieben."""
+        if self.client is None or not self._layout_checked:
+            return False
+        ranking = await self.pro.ranking(stale_ok=False)
+        if not ranking:                              # stfc.pro nicht erreichbar: letzter Stand bleibt im Sheet
+            return False
+        rows = sheets.ranking_rows(ranking)
+        digest = hashlib.sha256(json.dumps(rows).encode()).hexdigest()[:16]
+        key = f"mirror:{sheets.RANKING}"
+        if not force and (await db.get_state()).get(key) == digest:
+            return False
+        try:
+            await self.client.replace(sheets.RANKING, rows)
+        except Exception as exc:  # noqa: BLE001 - nächster Durchlauf erneut
+            log.warning("Sheet %s nicht beschreibbar: %s", sheets.RANKING, exc)
+            return False
+        await db.set_state(**{key: digest})
+        return True
+
+    @tasks.loop(minutes=30)
+    @loop_safe
+    async def ranking(self):
+        await self.write_ranking()
+
+    @ranking.before_loop
+    async def _before_ranking(self):
+        await self.bot.wait_until_ready()
+        for _ in range(60):                          # erster Lauf erst nach der Blattprüfung beim Start (sonst +30 Min.)
+            if self._layout_checked:
+                break
+            await asyncio.sleep(10)
 
     async def _load_snapshot(self):
         """Letzter gültiger Stand aus der Datenbank (auch ohne Netz verfügbar)."""
