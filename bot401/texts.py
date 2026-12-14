@@ -1,0 +1,857 @@
+"""401-Bot - Texte (Englisch, gemeinsame Sprache des 401-Servers). Platzhalter in {geschweiften Klammern}."""
+
+T = {
+    "error": "⚠️ Something went wrong. Please try again or contact an admin.",
+    "admin_only": "🔒 Only server admins can do this.",
+    # /setup
+    "setup_saved": "✅ Saved: {items}",
+    "setup_nothing": "ℹ️ Nothing given - nothing was changed.",
+    "setup_role_twice": "⚠️ Each bot role needs its own Discord role - one role cannot be used for two of them. "
+                        "Nothing was changed.",
+    "setup_title": "⚙️ 401-Bot - settings",
+    "setup_roles": "Roles", "setup_channels": "Channels", "setup_unset": "– not set –",
+    "setup_checks": "Checks", "setup_ok": "✅ Everything is set up.",
+    "setup_missing": "Missing: {items}",
+    "setup_hierarchy": "The bot's role must be above these roles: {items}",
+    "setup_perm": "Missing permissions: {items}",
+    "setup_forums": "Alliance forums", "setup_forums_value": "{found} found in the category · without forum (→ "
+                                                            "unrepresented): {without}",
+    "setup_sheet": "Google Sheet",
+    "setup_sheet_value": "{alliances} alliances · {types} active report types · last sync {when}",
+    "setup_sheet_never": "not synced yet",
+    "setup_tickets_visible": "{channel}: @everyone must be able to see the channel and send messages in threads (but "
+                             "not post or create threads) - otherwise players cannot be added to their private ticket.",
+    "setup_change_nickname": "These roles may change their own nickname: {roles} - remove \"Change Nickname\" so "
+                             "names only change through the bot (Update name) and stay matched with stfc.pro.",
+    "setup_sheet_errors": "⚠️ {count} problem(s) in the sheet - see the bot admin channel or run /sync",
+    # Sheet
+    "sync_done": "✅ Sheet synced: {alliances} alliances, {types} active report types.",
+    "sync_failed": "⚠️ Could not read the Google Sheet ({reason}). The bot keeps using the last valid data.",
+    "sync_problems_title": "⚠️ Problems in the Google Sheet",
+    "sync_problems_footer": "Rows with problems are ignored until they are fixed. The bot checks again every {minutes} "
+                            "minutes, or run /sync.",
+    "sync_problems_none": "✅ The Google Sheet has no problems any more.",
+    # feste Nachrichten
+    "panels_posted": "✅ Posted/updated: {items}",
+    "panels_missing": "⚠️ Set the channels first (`/setup channels`): {items}",
+    "panel_verify_title": "✅ Verification",
+    "panel_verify_text": "New here? Click **Verify** and enter your alliance tag, your in-game name and a **screenshot "
+                         "of your in-game profile**. An admin or your alliance's Admiral checks it and gives you "
+                         "access.\n\nNo alliance? Just leave the tag empty. Players from other servers are welcome "
+                         "as guests - enter your server too.",
+    "panel_verify_button": "Verify",
+    "panel_name_title": "✏️ Update your name",
+    "panel_name_text": "Changed your name or alliance in the game? Click **Update name** and enter your alliance tag and "
+                       "your in-game name - the bot checks them on stfc.pro and updates your nickname.\n\n"
+                       "The bot also follows name and alliance changes once a day by itself.",
+    "panel_name_button": "Update name",
+    "panel_report_title": "🚨 Report an RoE violation",
+    "panel_report_text": "Diplomats and Admirals report RoE violations here: click **Report an issue** and enter the "
+                         "alliance tag and in-game name of the player, the kind of violation, a short description and "
+                         "screenshots.\n\nThe report goes to the alliance's RoE forum and pings its diplomats. "
+                         "Alliances without a forum: the report goes to the unrepresented forum and is deleted after "
+                         "a few days. Every report is logged.",
+    "panel_report_button": "Report an issue",
+    "panel_roe_title": "📜 RoE confirmation",
+    "panel_roe_text": "Alliances confirm here that they have read the **Rules of Engagement (RoE)** and follow them.\n\n"
+                      "Only the alliance's **Admiral**, **Vice Admiral** or a **Commodore** assigned by them can confirm. "
+                      "After the confirmation your alliance gets its own RoE reports forum.",
+    "panel_roe_button": "Confirm RoE for your alliance",
+    # Formular
+    "verify_title": "Verification",
+    "verify_tag": "Alliance tag", "verify_tag_hint": "Your alliance in the game, e.g. ABC - leave empty if you have none",
+    "verify_name": "In-game name", "verify_name_hint": "Exactly as in the game",
+    "verify_server": "Server", "verify_server_hint": "Only if you are NOT on server 401, e.g. 78",
+    "verify_shot": "Profile screenshot", "verify_shot_hint": "A screenshot of your in-game profile",
+    "verify_bad_input": "⚠️ Please check your input: the tag may only contain letters and digits (max. 6), the "
+                        "server must be a number and the name must not be empty.",
+    "verify_no_shot": "⚠️ Please attach a screenshot of your in-game profile.",
+    "verify_already": "ℹ️ You are already verified.",
+    "verify_in_progress": "⏳ You already have a verification ticket - please wait for it to be checked.",
+    "verify_pending": "ℹ️ You already have a verification ticket: {thread}",
+    "verify_created": "✅ Thanks! Your ticket: {thread} - an admin or your Admiral will check it soon.",
+    "verify_no_alliance": "🔎 There is no alliance **[{tag}]** on server {server} on stfc.pro. Please check the tag. "
+                          "New alliances can take up to 48 hours to appear on stfc.pro.",
+    "verify_not_found": "🔎 **{name}** is not in **[{tag}]** on stfc.pro. Pick your name below - or check the spelling "
+                        "(exactly as in the game).",
+    "verify_not_found_none": "🔎 **{name}** is not in **[{tag}]** on stfc.pro. Please check the spelling (exactly as in "
+                             "the game). Just joined? stfc.pro can be up to 48 hours behind - please try again later.",
+    "verify_pick": "Pick your in-game name",
+    "verify_manual_hint": "If you are sure your details are right (stfc.pro can be up to 48 hours behind), click "
+                          "**Request manual check** - an admin will check your screenshot.",
+    "verify_not_configured": "⚠️ Verification is not set up yet - please contact an admin.",
+    # Ticket
+    "ticket_title_member": "🆕 Verification · member", "ticket_title_guest": "🆕 Verification · guest",
+    "ticket_title_name": "🔁 Name change · manual check",
+    "ticket_user": "Discord", "ticket_name": "In-game name", "ticket_alliance": "Alliance", "ticket_server": "Server",
+    "ticket_stfc": "stfc.pro", "ticket_approvers": "Can approve",
+    "ticket_nickname": "New nickname", "ticket_none": "–",
+    "stfc_found": "✅ found · {rank} · level {level} · in alliance since {joined}",
+    "stfc_profile": "🔗 stfc.pro profile attached by an admin · level {level}{rank}",
+    "stfc_unavailable": "⚠️ stfc.pro was not reachable - please check the screenshot",
+    "stfc_not_found": "⚠️ not found on stfc.pro - manual check by the admins (screenshot)",
+    "stfc_no_check": "ℹ️ not checked (no server/alliance given) - please check the screenshot",
+    "approvers_alliance": "Admins, Admiral and Vice Admiral of [{tag}]",
+    "approvers_admins": "Admins only",
+    "approvers_manual": "Admins only (manual check)",
+    "approvers_new_alliance": "Admins only - [{tag}] is not registered yet",
+    "ticket_new_admiral": "🆕 New alliance **[{tag}]** - stfc.pro shows this player as its **Admiral**. "
+                          "\"Approve + register as Admiral\" also adds the alliance to the sheet.",
+    "ticket_intro": "{user}, this is your verification ticket. {approvers} will check it here.",
+    "ticket_intro_name": "{user}, stfc.pro does not show your new name/alliance yet, so {approvers} will check your "
+                         "screenshot here.",
+    "btn_profile": "stfc.pro link",
+    "profile_title": "stfc.pro profile",
+    "profile_link": "Link or player ID",
+    "profile_link_hint": "Search the player on stfc.pro and paste the link of the player page",
+    "profile_bad": "⚠️ That is not a stfc.pro player link (https://stfc.pro/players/…) or player ID.",
+    "profile_not_found": "⚠️ stfc.pro has no player page for ID {id} right now (or it cannot be reached).",
+    "profile_taken": "⚠️ {player} is already linked with {member} - nothing changed.",
+    "profile_no_alliance": "no alliance",
+    "profile_attached": "🔗 {admin} attached the stfc.pro profile: **{name}** · {where} · server {server} · level "
+                        "{level} · {link}",
+    "profile_entered": "ℹ️ Name entered in the form: {name}",
+    "profile_done": "✅ Ticket updated - please check the card and decide with Approve or Reject.",
+    "btn_approve": "Approve", "btn_register": "Approve + register as Admiral", "btn_reject": "Reject",
+    "btn_resubmit": "Submit again",
+    "ticket_denied": "🔒 Only admins and the Admiral or Vice Admiral of this alliance can decide.",
+    "ticket_denied_admins": "🔒 Only admins can decide this ticket.",
+    "ticket_closed": "ℹ️ This ticket was already decided.",
+    "ticket_user_gone": "⚠️ The person has left the server.",
+    "reject_title": "Reject verification", "reject_reason": "Reason (the player will see it)",
+    "reject_first": "❌ Rejected by {user}: {reason}\n{player}, you can fix this once - click **Submit again**. "
+                    "Without a new submission the ticket is closed in 48 hours.",
+    "reject_final": "❌ Rejected by {user}: {reason}\n{player}, your verification was rejected. This ticket is "
+                    "closed and will be deleted in 48 hours - if you have questions, please contact an admin.",
+    "resubmit_only_user": "🔒 Only the player can submit again.",
+    "resubmitted": "🔄 {user} submitted again.",
+    "vlog_add_failed": "{reason} - check the permissions of the "
+                       "tickets channel (/setup show).",
+    "approved_nick_failed": "⚠️ The nickname could not be set (role above the bot or server owner) - please set "
+                            "it by hand to **{nick}**.",
+    # Log
+    # Verification-Log (Embeds wie Tickets v2)
+    "vlog_t_approved": "Verification Approved", "vlog_t_name_approved": "Name Change Approved", "vlog_t_rejected": "Verification Rejected",
+    "vlog_t_rejected_retry": "Verification Rejected (may submit again)", "vlog_t_closed": "Ticket Closed",
+    "vlog_f_id": "🆔 Ticket ID", "vlog_f_opened": "👤 Opened By", "vlog_f_closed": "🔒 Closed By",
+    "vlog_f_time": "🕐 Open Time", "vlog_f_name": "🎮 In-game name", "vlog_f_alliance": "🛡️ Alliance",
+    "vlog_f_nick": "🏷️ Nickname", "vlog_f_roles": "🎭 Roles", "vlog_f_stfc": "🔎 stfc.pro",
+    "vlog_f_reason": "📝 Reason", "vlog_f_note": "⚠️ Note", "vlog_f_registered": "🆕 New alliance",
+    "vlog_t_unverified": "Verification Removed", "vlog_f_removed_roles": "🎭 Roles removed",
+    "vlog_registered": "[{tag}] was added to the sheet with this player as Admiral",
+    "vlog_r_expired": "No new submission within 48 hours", "vlog_r_left": "Left the server",
+    "vlog_stfc_found": "✅ found", "vlog_stfc_unavailable": "⚠️ not reachable", "vlog_stfc_no_check": "– not checked",
+    "vlog_stfc_not_found": "⚠️ not found - checked by hand",
+    "vlog_stfc_profile": "🔗 profile attached by an admin",
+    # Unverify
+    "unverify_title": "Unverify member", "unverify_reason": "Reason (only for the log)",
+    "unverify_bot": "ℹ️ Bots cannot be unverified.",
+    "unverify_done": "✅ {user} is unverified now and can verify again with the Verify button.",
+    "unverify_still_leader": "⚠️ The person is still Admiral/Vice Admiral of {tags} in the sheet - a notice with \"Remove "
+                             "from sheet\" was posted in the bot admin channel.",
+    "unverify_partial": "⚠️ Some roles or the nickname could not be changed - the bot's role must be above them.",
+    # Namensänderung
+    "rename_title": "Update name",
+    "rename_verify_first": "🔒 Please verify first: {channel}",
+    "rename_unavailable": "⚠️ stfc.pro is not reachable right now, so your name cannot be checked. Please try again "
+                          "later.",
+    "rename_done": "✅ Your nickname is now **{nick}**.",
+    "rename_manual_hint": "Just changed your name or alliance? stfc.pro can be **up to 48 hours** behind. Pick your "
+                          "name above if it is listed, or click **Request manual check** and send a screenshot of your "
+                          "in-game profile - an admin or the Admiral of the alliance will confirm it.",
+    "btn_manual_check": "Request manual check", "rename_manual_title": "Manual check",
+    "rename_manual_shot_hint": "A screenshot of your in-game profile with name and alliance",
+    "rename_ticket_pending": "ℹ️ You already have an open ticket - please wait until it is decided.",
+    "rename_revoked": "ℹ️ Your roles from your old alliance ({tags}) were removed - your new Admiral can give you "
+                      "roles again.",
+    "nlog_t_updated": "Name Updated", "nlog_t_moved": "Alliance Changed", "nlog_t_left": "Left Alliance",
+    "nlog_f_member": "👤 Member", "nlog_f_old": "✏️ Old name", "nlog_f_new": "🏷️ New name", "nlog_f_source": "🔄 Source",
+    "nlog_f_removed": "🎭 Roles removed",
+    "nlog_s_button": "Update name button", "nlog_s_daily": "Daily stfc.pro check",
+    "admiral_linked": "This player is linked to a Discord account. Admins: update the sheet with the button.",
+    "admiral_unlinked": "No Discord account is linked to this player yet - please update the sheet by hand once they "
+                        "are verified.",
+    "btn_update_sheet": "Update sheet", "btn_register_alliance": "Register alliance",
+    "admiral_register": "This alliance is not in the sheet yet. Admins: add it with this player as Admiral with the "
+                        "button.",
+    "admiral_role_failed": "⚠️ The Discord role {role} could not be changed - the bot's role must be above it.",
+    "btn_remove_leader": "Remove from sheet", "pos_admiral": "Admiral", "pos_deputy": "Vice Admiral",
+    "leader_no_alliance": "no alliance (or not verified any more)",
+    "leader_removed": "✅ Removed from the sheet by {user}.",
+    "admiral_outdated": "ℹ️ This notice is outdated - please check the sheet by hand.",
+    "admiral_updated": "✅ Sheet updated by {user}.",
+    # Rollenvergaben
+    "grant_not_allowed": "🔒 This role cannot be given by Admirals.",
+    "grant_not_configured": "⚠️ The role {role} is not set up (/setup roles).",
+    "grant_limit": "⚠️ [{tag}] already has {limit} × {role} - remove one first.",
+    "grant_already": "ℹ️ This person already has {role} for this alliance.",
+    "rolelog_remove_failed": "⚠️ Discord refused to remove the role - please remove it by hand.",
+    "grant_failed": "⚠️ Discord refused to give {role} - the bot's role must be above it.",
+    "by_bot": "the bot",
+    # RoE-Meldungen
+    "report_not_configured": "⚠️ Reports are not set up yet - please contact an admin.",
+    "report_denied": "🔒 Only Diplomats (assigned by their Admiral) and the Admiral or Vice Admiral of an alliance registered "
+                     "with the bot can report.",
+    "report_pick": "Which alliance do you report for?",
+    "report_title": "RoE report from [{tag}]",
+    "report_target": "Alliance tag of the player", "report_target_hint": "e.g. ABC",
+    "report_player": "In-game name of the player", "report_player_hint": "Exactly as in the game",
+    "report_rule": "Kind of violation", "report_description": "What happened? (short)",
+    "report_shots": "Screenshots", "report_shots_hint": "Up to 5 images",
+    "report_bad_input": "⚠️ Please enter the alliance tag (letters and digits, max. 6) and the player's name.",
+    "report_own": "⚠️ You cannot report your own alliance.",
+    "shot_too_big": "⚠️ The screenshot is too large (max. 9 MB) - please send a smaller image.",
+    "report_too_big": "⚠️ The screenshots are too large together (max. 9 MB) - please send fewer or smaller images.",
+    "report_unknown_tag": "🔎 There is no alliance **[{tag}]** in the sheet or on stfc.pro. Did you mean: {hints}?",
+    "report_unknown_player": "🔎 **{player}** is not in **[{tag}]** on stfc.pro. Did you mean: {hints}?",
+    "report_cancelled": "Report cancelled.",
+    "report_failed": "⚠️ The report could not be posted - please contact an admin.",
+    "report_done": "✅ Report **{id}** posted: {thread}",
+    "report_done_unrep": "✅ Report **{id}** posted: {thread} - the alliance has no forum, so the report is in the "
+                         "unrepresented forum and will be deleted after {days} days (it stays in the log).",
+    "report_done_nobody": "✅ Report **{id}** posted: {thread} - **[{tag}]** has no Diplomats and no active Admiral "
+                          "registered, so it is not RoE compliant right now. The report is in the unrepresented forum "
+                          "and will be deleted after {days} days (it stays in the log).",
+    "report_embed_title": "🚨 {id} · {rule}",
+    "report_f_player": "Player", "report_f_by": "Reported by",
+    "report_f_target_player": "Reported player", "report_f_target": "Reported alliance",
+    "report_f_reporting": "Reporting alliance",
+    # Abschluss (beide Seiten)
+    "btn_progress": "Under investigation", "btn_resolve": "Mark as resolved",
+    "btn_agree": "Agree", "btn_decline": "Decline",
+    "report_closed": "ℹ️ This report is already closed.",
+    "progress_denied": "🔒 Only the Diplomats, Admiral or Vice Admiral of **[{tag}]** can take this report.",
+    "progress_already": "ℹ️ This report is already under investigation.",
+    "progress_posted": "🔎 **[{tag}]** is looking into this ({user}).",
+    "resolve_denied": "🔒 Only the Diplomats, Admiral or Vice Admiral of **[{a}]** or **[{b}]** can close this report.",
+    "resolve_pending": "ℹ️ There is already an open request to close this report - waiting for the other side.",
+    "resolve_asked": "✅ {user} (**[{tag}]**) proposes to close this report as resolved.\n{ping} - "
+                     "**[{other}]**, do you agree?",
+    "resolve_self": "🔒 You asked to close this report - someone else from the other alliance has to answer.",
+    "resolve_other_side": "🔒 Only **[{tag}]** (the other side) can answer this request.",
+    "resolve_answered": "ℹ️ This request was already answered.",
+    "resolve_declined": "✖️ Declined by {user} - the report stays open.",
+    "resolve_agreed": "✅ Agreed by {user}.",
+    "resolved_posted": "✅ **Resolved** - **[{a}]** and **[{b}]** agreed. The thread is closed now.",
+    "resolve_no_answer": "⌛ No answer in time.",
+    "resolve_reminder": "⏰ {ping} - **[{other}]**, please answer the request above with **Agree** or **Decline**. "
+                        "Without an answer the report counts as resolved in {left} day(s).",
+    "resolved_silent": "✅ **Resolved** - **[{other}]** did not answer within {days} days. The thread is closed now.",
+    "inactive_warning": "⏳ {ping} No activity here for {days} days. This report will be closed as **unsolved** in "
+                        "{left} day(s) - write here or use the buttons to keep it open.",
+    "inactive_closed": "⌛ Closed as **unsolved** - no activity for {days} days. The thread is locked now.",
+    "decline_title": "Decline closing", "decline_reason": "Reason (optional)",
+    # RoE-Bestätigung
+    "roe_not_configured": "⚠️ The RoE confirmation is not set up yet - please contact an admin.",
+    "roe_denied": "🔒 Only the Admiral or Vice Admiral of an alliance registered with the bot, or a Commodore assigned by "
+                  "them, can confirm the RoE. Your alliance is not registered yet? Please contact an admin.",
+    "roe_pick": "Which alliance do you confirm the RoE for?",
+    "roe_already": "ℹ️ **[{tag}]** already confirmed the RoE on {when} ({by}). Forum: {forum}",
+    "roe_title": "RoE confirmation [{tag}]",
+    "roe_check": "We have read the RoE and follow them", "roe_check_hint": "Required - tick the box",
+    "roe_comment": "Comment (optional)",
+    "roe_unchecked": "⚠️ Please tick the box to confirm the RoE.",
+    "roe_done": "✅ RoE confirmed for **[{tag}]**. Your alliance forum: {forum}",
+    "roe_done_no_forum": "✅ RoE confirmed for **[{tag}]**. ⚠️ The forum could not be created ({reason}) - the admins "
+                         "were informed.",
+    "roe_card_title": "📜 RoE confirmed · [{tag}] {name}",
+    "roe_card_by": "Signed by", "roe_card_comment": "Comment", "roe_card_forum": "Forum",
+    # Gebietswahl (Territory Draft)
+    "draft_btn_submit": "Submit territories", "draft_btn_community": "Suggest: community",
+    "draft_btn_isogenite": "Suggest: isogenite",
+    "draft_suggest_community": "🤝 **Suggestion (community):** full count, no isolated territories, the following "
+                               "ranks should still get their full count.",
+    "draft_suggest_isogenite": "⛏️ **Suggestion (isogenite):** full count, every isogenite grade if possible "
+                               "(1⇴ T1, 2⇴ T2, 3⇴ T3), then the higher grades.",
+    "draft_suggest_none": "ℹ️ The bot finds no valid selection - please enter your territories yourself.", "draft_btn_keep": "[{tag}] keeps the Qoda claim",
+    "draft_btn_pass": "[{tag}] passes on Qoda", "draft_map": "Map",
+    "draft_map_link": "🗺️ [Open the current map on territory.lol]({url})",
+    "draft_modal_title": "Territories for [{tag}]", "draft_modal_label": "Your {count} territories",
+    "draft_modal_hint": "Names (e.g. Perim, Tefkari, Hoobishan) or your territory.lol link",
+    "draft_modal_placeholder": "Perim, Tefkari, Hoobishan  - or -  https://territory.lol/?d=…",
+    "draft_cancelled_pick": "Nothing was saved - submit again whenever you are ready.",
+    "draft_running": "ℹ️ A territory selection is already running - see /draft status.",
+    "draft_none": "ℹ️ No territory selection is running.",
+    "draft_not_running": "ℹ️ The territory selection is not running right now.",
+    "draft_starting": "ℹ️ The territory selection is starting right now - please try again in a minute.",
+    "draft_not_paused": "ℹ️ The territory selection is not paused.",
+    "draft_too_late": "⏰ The deadline for this turn has passed - the selection was not saved.",
+    "draft_not_active": "ℹ️ This turn is over.",
+    "draft_not_yours": "🔒 Only the Territory representative, Admiral or Vice Admiral of [{tag}] can do this.",
+    "draft_stfc_down": "⚠️ stfc.pro is not reachable - please try again later.",
+    "draft_ranking_done": "✅ Ranking proposal written to the sheet ({n} eligible alliances, by power on stfc.pro). "
+                          "Please check it before /draft start:\n{top}",
+    "draft_bad_date": "⚠️ Please write dates like 2026-12-24 (or 24.12.2026) - without a time. The season starts at "
+                      "20:00 UTC, a scheduled selection at 12:00 UTC.",
+    "draft_start_past": "⚠️ draft_start (12:00 UTC) has already passed - leave it empty to start right away.",
+    "draft_start_late": "⚠️ draft_start must be before season_start.",
+    "draft_sheet_header": "⚠️ The sheet tabs Territory Draft / Qoda History have changed headers.",
+    "draft_sheet_errors": "⚠️ Please fix the ranking in the sheet first:\n{errors}",
+    "draft_no_map": "⚠️ No territory data - territory.lol is not reachable and there is no saved copy.",
+    "draft_preview": "**Season {season}** starts {start} (map data: TC season {map}) · {hours} hours per turn\n"
+                     "{lines}\n\n**Qoda:** Alliance A = **{a}**, Alliance B = **{b}** (rule 3 - change it with "
+                     "**Change Qoda**).\n{early}{go}",
+    "draft_preview_now": "Click **Start** to begin right away.",
+    "draft_preview_later": "Click **Start** to schedule the selection for {when}.",
+    "draft_preview_early": "⚠️ **Rule 1.3.4:** the selection begins {days} days before the season, on {day}. This "
+                           "start is earlier - click **Start anyway** if that is intended.\n",
+    "draft_scheduled": "✅ The territory selection is scheduled for {when} - see /draft status, /draft cancel to "
+                       "call it off.",
+    "draft_is_scheduled": "ℹ️ The territory selection for season {season} is scheduled for {when} - see /draft "
+                          "status, or /draft cancel first.",
+    "draft_qoda_bad": "⚠️ [{tag}] is not among the alliances that pick territories.",
+    "draft_qoda_same": "⚠️ Alliance A and Alliance B must be different.",
+    "draft_started": "✅ The territory selection has started.",
+    "draft_failed": "⚠️ The territory selection could not start - see the bot log channel. Fix the cause, then use "
+                    "/draft cancel and /draft start again.",
+    "draft_qoda_question": "## 👑 Qoda - Season {season}\nAlliance A: **[{a}]** · Alliance B: **[{b}]**\n{ping} "
+                           "do you keep your Qoda claim or pass (rule 3.4)? A picks first, then B - the other "
+                           "alliances follow by rank.",
+    "draft_qoda_done": "ℹ️ This was already answered.",
+    "draft_qoda_answer_keep": "👑 **[{tag}]** keeps the Qoda claim ({user}).",
+    "draft_qoda_answer_pass": "↪️ **[{tag}]** passes on Qoda ({user}).",
+    "draft_turn_title": "🗺️ [{tag}] - your turn (rank {rank})",
+    "draft_turn_text": "Please pick **{count} territories** until {when} ({rel}). Click **Submit territories** and enter "
+                       "the names or your territory.lol link - or let the bot suggest a selection (🤝 community or "
+                       "⛏️ isogenite), you confirm it afterwards.",
+    "draft_turn_reduced": "ℹ️ Only {count} territories are still possible for rank {rank} with the free territories.",
+    "draft_turn_qoda_a": "👑 Alliance A (rule 3.5.2): Qoda + Framtid **or** Duportas, then the rest.",
+    "draft_turn_qoda_b": "👑 Alliance B (rule 3.5.3): Nujord + the remaining one of Framtid/Duportas, then the rest.",
+    "draft_turn_qoda_first": "👑 You hold the Qoda claim and pick first.",
+    "draft_footer": "Season {season} · Rules in #territory · Map data: territory.lol",
+    "draft_bad_link": "⚠️ This territory.lol link cannot be read - please copy it again from the address bar.",
+    "draft_link_which": "⚠️ The link does not show which territories are yours - name the alliance [{tag}] on the "
+                        "map or write the names instead.",
+    "draft_unknown": "⚠️ Unknown territories: {names}",
+    "draft_invalid": "Your selection: {names}\n{errors}",
+    "draft_preview_title": "[{tag}] - please check and confirm", "draft_preview_text": "**{names}**",
+    "draft_hints": "Good to know",
+    "draft_isolates_title": "⚠️ Please confirm on purpose",
+    "draft_isolates_warning": "This leaves **{names}** without a free neighbour - later alliances can only get "
+                              "**1 territory** there, which is bad for them. It is not against the rules, but you have "
+                              "to confirm it with **Confirm anyway** (this is logged).",
+    "draft_turn_unavoidable": "ℹ️ Every possible selection now leaves a territory nobody can claim (rule 4.2 can "
+                              "no longer be met). You can still pick - the bot asks you to confirm.",
+    "draft_stranded_warning": "No selection is possible without this: **{names}** can then not be claimed by anyone "
+                              "(rule 4.2 can no longer be met) and stays free. Confirm with **Confirm anyway** (this "
+                              "is logged).",
+    "draft_isolates_public": "⚠️ Leaves **{names}** isolated - confirmed on purpose.",
+    "draft_log_isolates": "[{tag}] confirmed a selection that leaves {names} isolated ({user}).",
+    "draft_recheck": "⚠️ The situation has changed - please submit again.",
+    "draft_ranking_title": "📋 Territory selection - Season {season}",
+    "draft_ranking_group": "**Ranks {low}-{high} · {count} territories:** {tags}",
+    "draft_ranking_qoda": "Alliance A: **[{a}]** · Alliance B: **[{b}]** - they are asked first and pick before "
+                          "everyone else (rule 3).",
+    "draft_ranking_how_title": "How it works",
+    "draft_ranking_how": "The bot pings each alliance in turn (its Territory representative - without one, the "
+                         "Admiral). No confirmed pick after **{remind} hours**: a reminder also pings the Admiral and "
+                         "Vice Admiral. You have **{hours} hours** - submit the names or your territory.lol link with "
+                         "the button. Missing the deadline moves you down one rank (rule 4.4). The current map is "
+                         "posted after every pick.",
+    "draft_reminder": "⏰ {ping} **Reminder [{tag}]:** it is still your turn - the deadline is {when} ({rel}). Submit "
+                      "or confirm your territories with the buttons here: {link}",
+    "draft_qoda_reminder": "⏰ {ping} **Reminder {tags}:** please decide on your Qoda claim (keep or pass) - the "
+                           "other alliances are waiting: {link}",
+    "draft_picked_title": "✅ [{tag}] picked (rank {rank})", "draft_picked_text": "**{names}** - {user}",
+    "draft_missed": "⏰ **[{tag}]** did not pick in time and moves down to rank {down} ({down_count} territories). "
+                    "**[{up}]** moves up to rank {up_rank} ({up_count} territories) and is next.",
+    "draft_missed_last": "⏰ **[{tag}]** did not pick in time - as the last alliance it stays on rank {rank} and gets "
+                         "a new deadline.",
+    "draft_missed_qoda": "⏰ **[{tag}]** did not pick in time and loses the first pick - it picks on its regular rank.",
+    "draft_paused": "⏸️ The territory selection is paused ({user}).",
+    "draft_resumed": "▶️ The territory selection continues ({user}).",
+    "draft_skipped": "⏭️ **[{tag}]** was skipped ({user}).",
+    "draft_no_pick": "⏭️ **[{tag}]** (rank {rank}) cannot pick: no free Tier 1 territory is left, and every "
+                     "selection needs one. If an admin takes back a selection with /draft undo, it gets its turn "
+                     "again; otherwise the admins can assign territories with /draft correct after the end.",
+    "draft_log_no_pick": "[{tag}] (rank {rank}) skipped automatically - no free Tier 1 territory left.",
+    "draft_reopened": "▶️ The selection was finished and is open again - the alliances skipped for lack of a free Tier 1 "
+                      "get their turn again, by rank.",
+    "draft_reopened_post": "⚠️ No longer final: an admin took back a selection with /draft undo. The new allocations "
+                           "follow when the selection is finished.",
+    "draft_undo_corrected": "ℹ️ These allocations were already corrected - please use /draft correct.",
+    "draft_nothing_to_undo": "ℹ️ No selection to take back.",
+    "draft_undone": "↩️ The selection of **[{tag}]** was taken back - it is their turn again ({user}).",
+    "draft_extended": "⏳ **[{tag}]** has more time: until {when} ({user}).",
+    "draft_cancelled": "🛑 The territory selection was cancelled ({user}).",
+    "draft_final_title": "🏁 Territory allocations - Season {season}", "draft_free": "Free for all",
+    "draft_final_corrected": "🏁 Territory allocations - Season {season} (corrected)",
+    "draft_corrected_by": "Corrected by {user} after the alliances agreed on these changes:",
+    "draft_superseded": "⚠️ Superseded by the corrected allocations: {url}",
+    "draft_correct_none": "ℹ️ There is no finished territory selection to correct.",
+    "draft_correct_running": "ℹ️ The selection is still running - corrections are only possible after the end.",
+    "draft_correct_bad": "⚠️ This is not a territory.lol map link.",
+    "draft_correct_errors": "⚠️ The corrected map cannot be used:\n{errors}",
+    "draft_correct_same": "ℹ️ The map is the same as the current allocations - nothing to correct.",
+    "draft_correct_title": "Correction - Season {season}",
+    "draft_correct_hint": "Changes per alliance. Click **Apply correction** to post the corrected allocations.",
+    "draft_correct_warnings": "Please check",
+    "draft_correct_unknown": "{name} is not part of Season {season}.",
+    "draft_correct_missing": "Missing in the map: {tags} - start from the map link in the final post.",
+    "draft_correct_double": "{name} is assigned to more than one alliance.",
+    "draft_correct_blocked": "{names} cannot be held (tutorial zone).",
+    "draft_correct_count": "[{tag}] would have {n} territories - rank {rank} allows at most {count}.",
+    "draft_correct_stranded": "Free afterwards and claimable by nobody (rule 4.2): {names}.",
+    "draft_log_corrected": "Season {season}: allocations corrected by {user}.\n{changes}",
+    "draft_log_title": "Territory Selection",
+    "draft_log_started": "Season {season} started by {user}.",
+    "draft_log_scheduled": "Season {season} scheduled by {user} for {when}.",
+    "draft_log_launched": "Season {season} started as scheduled.",
+    "draft_log_unscheduled": "Scheduled selection for season {season} cancelled by {user}.",
+    "draft_log_start_failed": "🚨 Season {season}: the territory selection could not start ({reason}). It is stopped "
+                              "and will not try again - usually a missing channel permission. Fix it, then "
+                              "/draft cancel and /draft start again.",
+    "draft_log_failed_cancelled": "Failed selection for season {season} cancelled by {user}.",
+    "draft_log_early": "⚠️ Season {season}: {user} confirmed a start before the date of rule 1.3.4 ({day}).",
+    "draft_log_cleared": "Channels cleared for the new season: {channels}.",
+    "qoda_rules_title": "📜 Qoda rotation - how the bot applies rule 3",
+    "qoda_rules_text": "**In rotation (3.1):** the two highest-ranked alliances of the top 6 (ranking snapshot, 2.2.2) "
+                       "that have not had their turn in the current rotation yet. The higher one is **Alliance A**, "
+                       "the other **Alliance B**.\n"
+                       "**Had their turn:** whoever was A or B in this rotation - no matter if they kept or passed "
+                       "Qoda (3.4.3). Missing the Qoda first pick counts as passing.\n"
+                       "**Blocked (3.1.1):** whoever held Qoda in the last 30 weeks (= the last 2 seasons) is "
+                       "skipped, unless nobody else is left.\n"
+                       "**New rotation:** once all current top 6 alliances have had their turn, it starts again.\n"
+                       "**Keep or pass (3.4):** both answer here with the buttons.\n"
+                       "· Both keep → A picks first, then B, before everyone else (3.5.1): A takes Qoda + Framtid "
+                       "**or** Duportas (3.5.2), B takes Nujord + the other one (3.5.3).\n"
+                       "· One passes → the other picks first without 3.5/3.6 (3.4.1, 3.4.4); the passing alliance "
+                       "picks at its regular rank.\n"
+                       "· Both pass → everyone picks by rank (3.4.2).\n"
+                       "Admins check the proposal before the start and can change it.",
+    "qoda_rules_state": "Current rotation",
+    "qoda_rules_state_text": "Based on the Season {season} ranking - top 6: {top6}\n"
+                             "Started in: {start}\nHad their turn: {done}\nBlocked (held in the last 2 seasons, 3.1.1): {held}",
+    "qoda_history_title": "👑 Qoda history",
+    "qoda_history_empty": "No Qoda decisions yet.",
+    "qoda_history_line": "**Season {season}** - A: {a} · B: {b}",
+    "qoda_history_passed": "{tag} (passed)",
+    "qoda_history_footer": "Kept when the channel is cleared · source: sheet tab Qoda History",
+    "draft_log_missed": "[{tag}] missed the deadline → rank {down}; [{up}] moved up.",
+    "draft_log_missed_last": "[{tag}] missed the deadline on rank {rank} (last alliance) - new deadline. Admins: "
+                             "decide whether to wait or /draft skip.",
+    "draft_log_missed_qoda": "[{tag}] missed the Qoda first pick and picks on its regular rank.",
+    "draft_log_done": "Season {season} is complete - final allocations posted.",
+    # Karten in den Log-Kanälen
+    "yes": "yes", "no": "no",
+    "log_t_setup": "Settings Changed", "log_f_changes": "⚙️ Changes",
+    "vlog_t_add_failed": "Could Not Add to Ticket",
+    "rlog_t_report": "New RoE Report", "rlog_t_resolved": "Report Resolved", "rlog_t_unsolved": "Report Closed · unsolved",
+    "rlog_t_deleted": "Report Post Deleted", "rlog_t_forum_failed": "Forum Not Created",
+    "rlog_f_id": "🆔 Report", "rlog_f_where": "📍 Posted in", "rlog_f_thread": "🧵 Thread", "rlog_f_sides": "🤝 Sides",
+    "rlog_f_how": "✅ How", "rlog_f_alliance": "🛡️ Alliance",
+    "rlog_f_todo": "🛠️ To do",
+    "rlog_forum": "alliance forum", "rlog_unrepresented": "unrepresented forum",
+    "rlog_unrep_nobody": "unrepresented forum (alliance has nobody registered - not RoE compliant)",
+    "rlog_how_agreed": "both sides agreed", "rlog_how_silent": "no answer from [{other}] within {days} days",
+    "rlog_why_inactive": "no activity for {days} days", "rlog_why_deleted": "closed {days} days ago - the sheet keeps it",
+    "rlog_forum_todo": "create `{name}` by hand in the RoE reports category",
+    "rolelog_member_ranked": "main rank replaces Member", "rolelog_member_unranked": "no main rank anymore",
+    "rolelog_guest_other": "player of another server", "rolelog_guest_home": "player of server 401",
+    "rolelog_t_added": "Role Given", "rolelog_t_removed": "Role Removed", "rolelog_t_leader": "Leadership Role Changed",
+    "rolelog_f_role": "🎭 Role", "rolelog_f_by": "✍️ By", "rolelog_f_member": "👤 Member",
+    "admiral_t_changed": "Admiral Changed on stfc.pro", "admiral_t_new_alliance": "New Alliance on stfc.pro",
+    "admiral_f_stfc": "👑 Admiral on stfc.pro", "admiral_f_sheet": "📄 Admiral in the sheet",
+    "admiral_f_discord": "👤 Discord", "admiral_not_linked": "not linked",
+    "leader_t_left": "Leader Left the Alliance", "leader_f_position": "👑 In the sheet", "leader_f_now": "➡️ Now in",
+    "leader_left": "The bot rights for [{tag}] are paused. Admins: remove the entry from the sheet with the button.",
+    # Spiele (Paket 10)
+    "games_title": "Games", "games_off_short": "off",
+    "games_channel_taken": "⚠️ This channel is already used for {game} - each game needs its own channel.",
+    "games_count_set": "✅ Counting continues at **{n}**.",
+    "games_not_on": "ℹ️ Counting is not switched on - set its channel first with /setup games.",
+    "count_board_title": "🤦 Leaderboard of Shame",
+    "count_board_desc": "Count up one number per post - the same person never twice in a row. Maths and a comment "
+                        "after the number are fine, links and pictures are not. A wrong number ends the round and "
+                        "everything starts again at 1.",
+    "count_board_empty": "Nobody has broken the chain yet.",
+    "count_board_line": "**{rank}.** <@{user}> - {n}× broken",
+    "count_board_stats": "🏆 Record: **{record}**",
+    "count_round_over": "💥 Round over at **{reached}** - broken by {user}. Start again at **1**!",
+    "count_board_link": " 📌 [Leaderboard of Shame]({url})",
+    "count_twice": "{user} wait for someone else - nobody counts twice in a row.",
+    "count_start": "{user} a new round has started - begin with **1**.",
+    "count_repeat": "{user} **{number}** is already counted - next is **{next}**.",
+    "count_reject_media": "{user} no pictures or stickers in counting - post **{next}** as text.",
+    "count_reject_link": "{user} no links in counting - post **{next}** without the link.",
+    "count_reject_too_long": "{user} that is over 500 characters - post **{next}** with a shorter comment.",
+    "count_restored": "🔁 **{number}** - counted for {user}, who deleted it.",
+    "count_topic": "🏆 Record: {record}",
+    "gif_only": "{user} only GIFs in this channel 🎞️",
+    "word_only": "{user} one word per post (max. 30 characters, no links or emojis) ✍️",
+    "word_twice": "{user} let someone else add the next word ✍️",
+    # Abstimmungen (Paket 9a)
+    "setup_vote_notes": "🗳️ Vote notes (discussion channels)",
+    "panel_senate_title": "🏛️ Senate Proposals",
+    "panel_senate_text": "Senators can propose a vote here. Each proposal is first discussed openly - supporters (👍) "
+                         "and opponents (👎) are shown by name. When the discussion phase ends, the bot starts the "
+                         "vote if there is enough support - the card shows the deadline and how much is needed.\n\n"
+                         "The vote itself is secret and runs exactly 3 days. One vote per Senator, at most 2 "
+                         "Senators per alliance. Without 51 % participation a vote fails.",
+    "panel_senate_button": "New proposal",
+    "panel_admiral_title": "⚓ Admiral Proposals",
+    "panel_admiral_text": "Admirals can propose a vote here. Each proposal is first discussed openly - supporters (👍) "
+                          "and opponents (👎) are shown by name. When the discussion phase ends, the bot starts the "
+                          "vote if there is enough support - the card shows the deadline and how much is needed.\n\n"
+                          "The vote itself is secret and runs exactly 3 days. One vote per alliance, cast by its "
+                          "Admiral. Without 51 % participation a vote fails.",
+    "panel_admiral_button": "New proposal",
+    "vote_modal_senate": "Senate proposal", "vote_modal_admiral": "Admiral proposal",
+    "vote_modal_edit": "Edit proposal",
+    "vote_f_title": "Title", "vote_f_text": "Proposal",
+    "vote_f_text_hint": "What should be decided, and why?",
+    "vote_f_options": "Options",
+    "vote_f_options_desc": "Leave empty for Yes / No - or 2 to 5 options, one per line.",
+    "vote_f_options_hint": "Option A\nOption B\nOption C",
+    "vote_f_text_hint_ai": "What should be decided, and why? Any language - you check the English version first.",
+    "vote_f_ends": "⏰ Ends", "vote_f_participation": "👥 Participation", "vote_f_result": "📊 Result",
+    "vote_f_outcome": "🏁 Outcome",
+    "vote_options_too_few": "⚠️ Give at least 2 options (one per line) - or leave the field empty for Yes / No.",
+    "vote_options_too_many": "⚠️ At most 5 options.",
+    "vote_options_twice": "⚠️ Every option may appear only once.",
+    "vote_options_too_long": "⚠️ An option may have at most 80 characters.",
+    "vote_empty": "⚠️ Title and proposal must not be empty.",
+    "vote_not_configured": "ℹ️ Votes are not set up yet - an admin has to set their channels with /setup channels.",
+    "vote_no_seat_senate": "🔒 Only Senators of eligible alliances can do this (at most 2 per alliance).",
+    "vote_no_seat_admiral": "🔒 Only Admirals of eligible alliances can do this.",
+    "vote_no_ballot_senate": "🔒 You have no Senate seat for this vote. Eligible: Senators of the listed alliances, "
+                             "at most 2 per alliance.",
+    "vote_no_ballot_admiral": "🔒 Only the Admirals of the listed alliances vote here (Vice Admirals do not).",
+    "vote_no_ballot_role": "🔒 Only members with the role shown above vote here.",
+    "vote_similar": "A similar proposal was declined on {date}: **{title}**",
+    "vote_posted": "✅ Your proposal is up: {link}\nDiscussion until {until}. Then the bot starts the vote if there are "
+                   "at least {n} supporters (👍) and at least {m} more supporters than opponents (👎).",
+    "vote_edited": "✅ Saved. Supporters (👍) and opponents (👎) start again from zero.",
+    "vote_edit_closed": "🔒 The proposal can only be changed during the discussion.",
+    "vote_withdraw_closed": "🔒 The vote has already started - only admins can stop it now.",
+    "vote_withdrawn": "✅ Withdrawn.",
+    "vote_support_closed": "🔒 The discussion of this proposal is over.",
+    "vote_own": "ℹ️ You cannot support or oppose your own proposal.",
+    "vote_author_only": "🔒 Only the author can do this.",
+    "vote_gone": "⚠️ This proposal no longer exists.",
+    "vote_b_second": "I support this", "vote_b_against": "Against",
+    "vote_b_edit": "Edit", "vote_b_withdraw": "Withdraw", "vote_b_mine": "My vote",
+    "vote_card_author": "✍️ Proposed by", "vote_card_roe": "📜 Changes the RoE",
+    "vote_card_for": "👍 Supporters ({n})", "vote_card_against": "👎 Opponents ({n})",
+    "vote_card_edited": "✏️ Edited", "vote_card_edited_value": "{n}× - supporters and opponents were reset",
+    "vote_card_status": "📌 Status", "vote_card_footer": "Proposal #{id} · {kind}",
+    "vote_status_discussion": "💬 In discussion - ends {until}. The bot then starts the vote if there are at least "
+                              "{n} supporters (👍) and at least {m} more supporters than opponents (👎).",
+    "vote_status_queued": "⏳ Waiting to start.",
+    "vote_status_queued_at": "⏳ Waiting - the vote can start {when}.",
+    "vote_status_voting": "🗳️ Voting in {channel} - ends {end}.",
+    "vote_status_done": "🏁 Decided - archive: {link}",
+    "vote_card_removed": "🧹 This message is removed {when} - everything stays in the archive.",
+    "vote_status_withdrawn": "↩️ Withdrawn by the author - archive: {link}",
+    "vote_status_expired": "⌛ Not enough support when the discussion ended - archive: {link}",
+    "vote_status_cancelled": "🛑 Cancelled - {note} Archive: {link}",
+    "vote_note_cancelled": "cancelled by {user}.",
+    "vote_who_senate": "🏛️ Eligible alliances (Senators, max. 2 each)",
+    "vote_who_admiral": "⚓ Eligible alliances (one vote each, cast by the Admiral)",
+    "vote_who_role": "👥 Eligible (one vote per person with this role)",
+    "vote_nobody_eligible": "none",
+    "vote_participation": "{n} of {of}",
+    "vote_participation_final": "{n} of {of} ({pct} %)",
+    "vote_secret_hint": "The vote is secret: only the participation is shown. You can change your vote until the end.",
+    "vote_open_hint": "The vote is open: the result shows who voted for what, but only after the end. You can change "
+                      "your vote until the end.",
+    "vote_open_cast": "🔓 This vote is open: your choice will be shown with your name when it ends.",
+    "vote_f_open_choice": "🔓 {option}",
+    "vote_runoff_suffix": " (run-off)",
+    "vote_closed": "🔒 This vote is closed.",
+    "vote_key_problem": "⚠️ Votes cannot be stored right now - the admins have been told.",
+    "vote_key_missing": "The vote key is missing - no vote can start or be counted. Set it up as described in the "
+                        "design (section 4c).",
+    "vote_key_mismatch": "The vote key does not match the key this vote was started with - it was held and cannot be "
+                         "counted until the old key is back.",
+    "vote_mine_none": "ℹ️ No vote stored for you yet.",
+    "vote_mine_senate": "🔍 Your vote: **{option}**",
+    "vote_mine_admiral": "🔍 The vote of [{tag}]: **{option}** (cast by {by})",
+    "vote_cast_senate": "✅ Your vote: **{option}**. You can change it until {end}.",
+    "vote_cast_admiral": "✅ Vote of [{tag}]: **{option}**. You can change it until {end}.",
+    "vote_reminder": "⏰ {role}The vote **{title}** ends {end} - {n} of {of} have voted.",
+    "vote_seat_lost_senate": "{user} [{tag}] lost the Senate seat",
+    "vote_seat_lost_role": "{user} [{tag}] no longer has the role",
+    "vote_seat_gained_role": "{user} [{tag}] got the role",
+    "vote_seat_dropped": " - the vote cast was removed",
+    "vote_seat_gained_senate": "{user} [{tag}] got a Senate seat",
+    "vote_seat_admiral_lost": "{user} is no longer Admiral of [{tag}] - the vote stays with the alliance",
+    "vote_seat_admiral_gained": "{user} is now Admiral of [{tag}]",
+    "vote_cancel_none": "ℹ️ No open proposal or running vote with this number.",
+    "vote_cancel_done": "✅ Proposal #{id} cancelled.",
+    "vote_cancelled_message": "🛑 This vote was cancelled by {user}. No result.",
+    "votelog_t_key_missing": "Vote Key Problem", "votelog_t_seats": "Seats Changed During a Vote",
+    "votelog_t_archive_failed": "Vote Archive Failed", "votelog_t_cancelled": "Vote Cancelled",
+    "votelog_t_tie": "Run-off Tied Again", "votelog_t_admin_tie": "Admin Vote Tied",
+    "vote_tie_admin": "The vote ended in a tie - there is no run-off without the 51 % rule. Archive: {link}",
+    "votelog_t_admin_started": "Admin Vote Started",
+    "votelog_t_failed_start": "Vote Could Not Start", "votelog_t_failed_vote": "Vote Step Failed",
+    "votelog_t_failed_proposal": "Proposal Step Failed", "votelog_t_sizes": "Alliance Sizes Unavailable",
+    "vote_sizes_unavailable": "stfc.pro cannot be reached - vote eligibility (minimum alliance members in game) uses "
+                              "the last known numbers. The bot tries again every 30 minutes.",
+    "vote_step_failed_hint": "The bot tries again every minute; this notice repeats at most once an hour. Usually a "
+                             "missing channel permission - please check the bot's rights in the channel.",
+    "vote_tie_admins": "The run-off ended in a tie again - archived as Finished (tie): {link}",
+    "votelog_f_vote": "🗳️ Vote", "votelog_f_changes": "🔁 Changes", "votelog_f_reason": "⚠️ Reason",
+    "arch_proposal": "📝 Proposed by {author} [{tag}] on {date}",
+    "arch_roe": "📜 Changes the RoE",
+    "arch_text": "**Proposal**",
+    "arch_options": "**Options:**",
+    "arch_edits": "**Earlier versions ({n})**",
+    "arch_support": "👍 Supporters: {pro}\n👎 Opponents: {contra}",
+    "arch_closed_withdrawn": "↩️ Withdrawn by the author before the vote.",
+    "arch_closed_expired": "⌛ Not enough support when the discussion ended - no vote.",
+    "arch_closed_cancelled": "🛑 Cancelled before the vote - {note}",
+    "arch_vote": "🗳️ Vote {start} - {end} · eligible: {alliances}",
+    "arch_runoff": "🔁 Run-off between the tied options.",
+    "arch_result": "🏁 **{result}** - participation {n} of {of} ({pct} %)",
+    "arch_voters": "👥 Voted (the choice is not stored): {voters}",
+    "arch_admin": "🛡️ Started by the admin {author} on {date} · {mode} · {quorum}",
+    "arch_open_choice": "🔓 **{option}**: {voters}",
+    "arch_cancelled": "🛑 The vote was cancelled - {note}",
+    "arch_seats": "**Seat changes during the vote**",
+    # Admin-Abstimmungen
+    "panel_admin_title": "🗳️ Admin Votes",
+    "panel_admin_text": "Start a vote yourself - for the Senate, the Admirals or everyone with a role.\n"
+                        "**Secret**: like the Senate vote - only the participation is shown, nobody sees who voted "
+                        "for what.\n**Open**: at the end, the result shows who voted for what.\n"
+                        "In both, the votes are only shown when the vote ends.",
+    "panel_admin_button": "Start a vote",
+    "vote_menu_title": "🗳️ New admin vote",
+    "vote_menu_text": "Choose the type, who votes and the channel - then **Continue** for the text, the options, the "
+                      "duration and the 51 % rule. The result is shown only when the vote ends.",
+    "vote_menu_mode": "Type", "vote_menu_voters": "Who votes", "vote_menu_role": "Role (only for \"Members of a "
+                                                                                "role\")",
+    "vote_menu_channel": "Channel for the vote", "vote_menu_next": "Continue", "vote_menu_cancel": "Cancel",
+    "vote_menu_closed": "✖️ Closed - no vote was started.",
+    "vote_mode_secret": "Secret", "vote_mode_open": "Open",
+    "vote_mode_secret_desc": "Like the Senate vote: nobody sees who voted for what.",
+    "vote_mode_open_desc": "At the end, everyone sees who voted for what.",
+    "vote_voters_senate": "Senate", "vote_voters_admiral": "Admirals", "vote_voters_role": "Members of a role",
+    "vote_voters_senate_desc": "Senators of eligible alliances, at most 2 votes per alliance.",
+    "vote_voters_admiral_desc": "One vote per eligible alliance, cast by its Admiral.",
+    "vote_voters_role_desc": "One vote per person with the chosen role.",
+    "vote_menu_need_role": "Choose the role whose members vote.",
+    "vote_menu_need_channel": "Choose the channel for the vote.",
+    "vote_menu_no_access": "The bot cannot post in {channel} (needs: view, send messages, embed links).",
+    "vote_menu_no_key": "The vote key is missing - secret votes cannot start. Open votes work.",
+    "vote_menu_nobody": "Nobody can vote with this choice right now.",
+    "vote_menu_bad_duration": "⚠️ The duration must be between 1 hour and 14 days.",
+    "vote_menu_failed": "⚠️ The vote could not start - see the bot admin channel.",
+    "vote_modal_admin": "New admin vote",
+    "vote_f_duration": "Duration", "vote_f_duration_desc": "A reminder is sent 24 hours before the end (if longer "
+                                                           "than 1 day).",
+    "vote_f_quorum": "51 % rule",
+    "vote_f_quorum_desc": "Ticked: like the Senate - at least 51 % must vote, run-off on a tie. Not ticked: most "
+                          "votes win, a tie is reported.",
+    "vote_quorum_on": "51 % rule", "vote_quorum_off": "most votes win",
+    "vote_hours": "{n} hours", "vote_days": "{n} days",
+    "vote_admin_footer": "Admin vote #{id} · {mode} · {quorum}",
+    "vote_admin_started": "✅ The vote is running: {link}\nEnds {end}. Cancel it with /votes cancel {id}.",
+    # Regeln (Paket 9b)
+    "panel_rules_button": "Rule change",
+    "rules_working": "⏳ Working …", "rules_cancelled": "✖️ Cancelled - nothing was changed.",
+    "rules_not_imported": "ℹ️ This rule set is not in the bot yet - an admin imports it with /rules import.",
+    "rules_channel_gone": "⚠️ The rules channel no longer exists - import the rule set again.",
+    "rules_render_failed": "⚠️ The rules cannot be posted: {reason}",
+    "rules_post_failed": "⚠️ Posting failed, the old posts stay: {reason}",
+    "rules_published": "✅ Version {version} posted in {channel} ({n} post(s)); the old posts were removed.",
+    "rules_delete_failed": "⚠️ {n} old post(s) could not be deleted - the bot needs Manage Messages there.",
+    "rules_translation_failed": "The translation failed - the previous one stays up and the bot tries again every "
+                                "hour. Missing key: {key}",
+    "rules_outdated": "The section was changed after the proposal - the rules were not changed automatically.",
+    "rules_applied": "Rules updated to version {version}.",
+    "rules_import_title": "Import {ruleset}",
+    "rules_import_text": "{n} post(s) in {channel} were read. Confirm to store them as the bot's source. The channel "
+                        "stays unchanged until /rules publish.",
+    "rules_import_again": "There already is a version - the import becomes the newest version.",
+    "rules_import_failed": "⚠️ The posts could not be read as rules ({reason}).",
+    "rules_import_differs": "⚠️ The bot cannot rebuild these posts exactly - nothing was imported.",
+    "rules_imported": "✅ {ruleset} imported as version {version}. Nothing was changed in the channel - "
+                      "/rules publish replaces the posts with the bot's own.",
+    "rules_publish_confirm": "Post version {version} of {ruleset} as the bot's own posts and **delete the current "
+                             "posts** (also those of admins)?",
+    "rules_restore_confirm": "Make version {version} of {ruleset} the newest version (now: {current}) and post it?",
+    "rules_edit_title": "Edit {section}",
+    "rules_f_wording": "Wording (English)", "rules_f_reason": "Reason",
+    "rules_reason_hint": "e.g. typo in 1.2",
+    "rules_f_sections": "Sections ({n})", "rules_f_versions": "Versions", "rules_f_posts": "Posts",
+    "rules_show_title": "📜 {ruleset}",
+    "rules_state_version": "version {version}", "rules_state_unpublished": "not posted by the bot yet",
+    "rules_no_section": "⚠️ No such section.", "rules_no_version": "⚠️ No such version.",
+    "rules_changed_meanwhile": "⚠️ The rules were changed in the meantime - please start again.",
+    "rules_invalid": "⚠️ Not possible: {reason}",
+    "rules_saved_not_published": "⚠️ Saved as version {version}, but not posted: {reason}",
+    "rules_language_set": "✅ {ruleset} in {language}: {channel} ({n} old post(s) are replaced on the next publish).",
+    "rules_language_off": "✅ No more translations in {channel}.",
+    "rules_arch_edit_title": "admin edit of {section}",
+    "rules_arch_edit": "✍️ Edited by {user} without a vote (version {version}). Reason: {reason}",
+    "rules_arch_restore_title": "version {version} restored",
+    "rules_arch_restore": "↩️ {user} restored version {version} as version {new}.",
+    "rules_err_no_label": "the first line must start with the section's label (e.g. \"A - \" or \"**1.5**\").",
+    "rules_err_two_sections": "the wording starts a second section - one section per change.",
+    "rules_err_too_long": "the section is too long (max. 1800 characters).",
+    "rules_err_empty_text": "the wording is empty.",
+    "rules_err_unchanged": "the wording is the same as now.",
+    "rules_err_label_taken": "this label already exists.",
+    "rules_err_label_changed": "a change keeps the section's label - to add a new point use \"Add a new section\".",
+    "rules_err_code_fence": "no code blocks (```) in the wording.",
+    "rules_err_block_too_long": "a section does not fit into one Discord post.",
+    "rules_err_unknown_section": "unknown section.",
+    "rules_err_cannot_remove": "this section cannot be removed.",
+    "rules_err_bad_action": "unknown action.",
+    "rules_err_admin_section": "this section is set by the admins and cannot be changed by a vote.",
+    "ruleslog_t_import": "Rules Imported", "ruleslog_t_publish": "Rules Posted", "ruleslog_t_edit": "Rules Edited",
+    "ruleslog_t_restore": "Rules Restored", "ruleslog_t_translation": "Rules Translation Failed",
+    "ruleslog_f_ruleset": "📜 Rule set", "ruleslog_f_version": "🔢 Version", "ruleslog_f_lang": "🌐 Language",
+    "ruleslog_f_diff": "🔁 Change",
+    "rc_modal_title": "Rule change: {ruleset}",
+    "rc_f_describe": "What should change?",
+    "rc_f_describe_hint": "In your own words, any language - the AI suggests the exact English wording.",
+    "rc_f_wording_hint": "Complete text of the section, starting with its label.",
+    "rc_wording_title": "Wording of the rule change",
+    "rc_pick_ruleset": "Which rules do you want to change?",
+    "rc_pick_section": "Section", "rc_pick_action": "Action",
+    "rc_action_change": "Change this section", "rc_action_add": "Add a new section after it",
+    "rc_action_remove": "Remove this section",
+    "rc_b_propose": "Propose", "rc_b_wording": "Edit wording", "rc_b_ai": "Ask AI again", "rc_b_cancel": "Cancel",
+    "rc_preview_title": "📜 Rule change: {ruleset} (only you see this)",
+    "rc_preview_description": "**Your description:** {text}",
+    "rc_need_section": "Choose the section and the action below.",
+    "rc_need_wording": "Write the wording for {section} with ✏️ **Edit wording**.",
+    "rc_f_reason": "💬 Reason (AI)",
+    "rc_ai_missing_key": "ℹ️ No AI is set up - choose the section and write the wording yourself.",
+    "rc_ai_quota": "ℹ️ The AI is not available right now (limit reached) - choose the section and write the "
+                   "wording yourself.",
+    "rc_ai_bad_answer": "ℹ️ The AI suggestion did not fit the rules - choose the section and write the wording "
+                        "yourself, or ask again.",
+    "rc_ai_unavailable": "ℹ️ The AI is not available right now - choose the section and write the wording yourself.",
+    "rc_none_senate": "ℹ️ No rule set can be changed by a Senate vote yet.",
+    "rc_none_admiral": "ℹ️ No rule set can be changed by an Admiral vote.",
+    # ---------- New proposal: Thema + KI-Prüfung ----------
+    "prop_pick_topic": "What is your proposal about?\n"
+                       "📜 **RoE** - the Rules of Engagement (at most one RoE change every 30 days)\n"
+                       "🚩 **Territory** - the territory rules\n💬 **Other** - anything else",
+    "prop_pick_topic_ai": "What is your proposal about?\n"
+                          "📜 **RoE** - the Rules of Engagement (at most one RoE change every 30 days)\n"
+                          "🚩 **Territory** - the territory rules\n💬 **Other** - anything else\n\n"
+                          "You can write in any language. The AI suggests an English version and checks it against "
+                          "the rules - you see it first and decide what is posted.",
+    "prop_preview_title": "📝 {title} (preview - only you see this)",
+    "prop_f_topic": "📂 Topic", "prop_f_rule": "📜 Rules", "prop_f_original": "✍️ Your original",
+    "prop_b_propose": "Propose", "prop_b_save": "Save changes", "prop_b_edit": "Edit", "prop_b_ai": "Ask AI again",
+    "prop_b_original": "Use my original", "prop_b_cancel": "Cancel", "prop_b_rule": "Make it a rule change",
+    "prop_rule_switch": "The AI thinks this would change the rule text ({rules}). To vote on the exact new wording, "
+                        "use 📜 **Make it a rule change**.",
+    "prop_rule_other_kind": "The AI thinks this would change the rule text ({rules}). Your chamber does not vote on "
+                            "changes to these rules - you can still propose it as a normal vote.",
+    "prop_rule_edit": "The AI thinks this would change the rule text ({rules}).",
+    "prop_card_rule": "The AI thinks this would change the rule text ({rules}).",
+    "prop_rule_note": "A normal proposal does not change the rule text itself.",
+    "prop_preview_footer_ai": "✨ English wording suggested by AI - check it before you propose.",
+    "prop_preview_footer_author": "✍️ Your own wording - the AI only adds notes.",
+    "prop_ai_missing_key": "No AI is set up - your text is used as written.",
+    "prop_ai_quota": "The AI is not available right now (limit reached) - your text is used as written.",
+    "prop_ai_unavailable": "The AI is not available right now - your text is used as written.",
+    "prop_ai_bad_answer": "The AI version did not fit - your text is used as written. Try ✨ **Ask AI again** or ✏️ **Edit**.",
+    "prop_cancelled": "Cancelled - nothing was posted.",
+    "prop_switched": "📜 Switched to a rule change - the new preview follows below.",
+    "prop_wording_ai": "✨ English wording suggested by AI, confirmed by the author",
+    "arch_original": "**Original by the author:** {title}",
+    "rc_rules_changed": "⚠️ The rules were changed in the meantime - please start again.",
+    "vote_card_wording": "📜 Wording",
+    "vote_wording_ai": "✨ wording suggested by AI, confirmed by the author",
+    "vote_wording_author": "✍️ wording by the author",
+    "vote_card_ai_notes": "💡 AI notes (advice only)",
+    "votelog_t_rules_failed": "Rule Change Not Applied",
+    "vote_rules_failed_hint": "The vote passed, but the bot did not change the rules. Please apply it by hand "
+                              "(/rules edit). Archive: {link}",
+    # vorübergehende Verknüpfungskarte (cogs/linking.py)
+    "link_title": "🔗 Member linking",
+    "link_desc": "Verified members without a stfc.pro link: **{left}** · this is **{pos} of {left}**.\n"
+                 "Pick a suggestion or enter the name by hand - the bot links only after you confirm. "
+                 "◀ ▶ browse the list.",
+    "link_done": "✅ All verified members are linked.",
+    "link_pool": "-# Suggestions from {alliances} alliances ({players} players) on stfc.pro, loaded {when}.",
+    "link_pool_loading": "-# Loading the member lists from stfc.pro … suggestions follow in about a minute (🔄).",
+    "link_f_member": "👤 Member", "link_f_profile": "🏷️ Server profile name", "link_f_joined": "📅 Joined",
+    "link_f_roles": "🎭 Roles", "link_f_hints": "💡 Possible stfc.pro players (a guess - please check)",
+    "link_f_player": "🎮 stfc.pro player",
+    "link_no_hints": "No similar name found - use **Enter manually** (stfc.pro link, or name + alliance tag) or "
+                     "skip.",
+    "link_pick": "Pick the matching stfc.pro player",
+    "link_btn_prev": "Back", "link_btn_next": "Next", "link_btn_manual": "Enter manually", "link_btn_refresh": "Refresh",
+    "link_btn_confirm": "Link", "link_btn_cancel": "Cancel",
+    "link_confirm_title": "Link this member?",
+    "link_confirm": "{member} ↔ {player}\nNew nickname: `{nick}`\nAdmiral/Vice Admiral roles follow the sheet.",
+    "link_working": "⏳ Linking …",
+    "link_cancelled": "Cancelled - nothing was changed.",
+    "link_linked": "✅ {member} is now linked with {player}.",
+    "link_gone": "⚠️ This member is no longer on the server.",
+    "link_already": "ℹ️ {member} was linked in the meantime - nothing changed.",
+    "link_player_taken": "⚠️ {player} is already linked with {member} - nothing changed.",
+    "link_stale": "ℹ️ The suggestions were reloaded - please pick again.",
+    "link_manual_title": "Link by hand",
+    "link_manual_link": "stfc.pro link or ID (or name + tag below)",
+    "link_manual_name": "Player name (copy it from stfc.pro)",
+    "link_manual_name_hint": "Exactly as on stfc.pro",
+    "link_manual_tag": "Alliance tag",
+    "link_manual_tag_hint": "e.g. ABC",
+    "link_manual_bad": "⚠️ Please paste a stfc.pro player link, or enter the player name and a valid alliance tag "
+                       "(letters and digits, max. 6).",
+    "link_guest_note": "ℹ️ Player of server {server}: the member becomes a guest (Guest instead of Member).",
+    "link_unavailable": "⚠️ stfc.pro cannot be reached right now - please try again later.",
+    "link_no_alliance": "⚠️ There is no alliance [{tag}] on server 401 on stfc.pro.",
+    "link_not_found": "⚠️ **{name}** is not in [{tag}] on stfc.pro (no similar name either).",
+    "link_not_found_hints": "**{name}** is not in [{tag}] on stfc.pro. Did you mean one of these?",
+    "link_log_title": "Member Linked by Admin",
+    "link_titlen": "🔗 Member linking · no verification role",
+    "link_descn": "Members with neither **Verified** nor **Unverified**: **{left}** · this is **{pos} of {left}**.\n"
+                  "**Enter manually** links them with stfc.pro (stfc.pro link, or name + alliance tag; gives "
+                  "Verified + Member, Guest for other servers) or **Send to verification** (gives Unverified). "
+                  "◀ ▶ browse the list.",
+    "link_donen": "✅ Everybody has Verified or Unverified.",
+    "link_btn_unverify": "Send to verification",
+    "link_verify_note": "ℹ️ Not verified yet: linking also gives **Verified** + **{role}** (like an approved ticket).",
+    "link_verify_log": "verified via the linking card",
+    "link_unverify_note": "sent to verification from the linking card",
+    "link_unverify_done": "✅ {member} has Unverified now and can verify with the Verify button.",
+    "link_log_unverify": "Sent to Verification by Admin",
+    "link_role_failed": "⚠️ Discord refused the role change - please check the bot's role position.",
+}
+
+
+def t(key: str, **kw) -> str:
+    text = T[key]
+    return text.format(**kw) if kw else text
+
+
+# ----------------- Sprache der Person (Formulare, Hinweise) -----------------
+from bot401.texts_i18n import TR  # noqa: E402 - Übersetzungen der Nutzer-Texte
+
+LANGS = ("en", "de", "fr", "es", "it", "ru")          # die Sprachen des 401-Servers
+FLAGS = {"en": "🇬🇧", "de": "🇩🇪", "fr": "🇫🇷", "es": "🇪🇸", "it": "🇮🇹", "ru": "🇷🇺"}
+
+
+def lang_of(locale) -> str:
+    """Discord-Client-Sprache (interaction.locale, z. B. "de", "es-ES", "en-US") -> Sprachkürzel; sonst Englisch."""
+    code = str(getattr(locale, "value", locale) or "").lower()[:2]
+    return code if code in LANGS else "en"
+
+
+def tl(lang: str, key: str, **kw) -> str:
+    """Wie t(), aber in der Sprache der Person - fehlt eine Übersetzung, Englisch."""
+    text = (TR.get(lang) or {}).get(key) or T[key]
+    return text.format(**kw) if kw else text
+
+
+def tu(interaction, key: str, **kw) -> str:
+    """tl() in der Discord-Sprache der Person, die geklickt hat (nur für Antworten, die sie allein sieht)."""
+    return tl(lang_of(getattr(interaction, "locale", None)), key, **kw)
+
+
+def multi(key: str, **kw) -> str:
+    """Alle Sprachen untereinander (öffentliche Panels, die jeder gleich sieht): Englisch zuerst, dann mit Flagge."""
+    parts = [t(key, **kw)] + [f"{FLAGS[lang]} {tl(lang, key, **kw)}" for lang in LANGS[1:] if key in TR.get(lang, {})]
+    return "\n\n".join(parts)

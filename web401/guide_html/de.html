@@ -1,0 +1,243 @@
+<h1>Der 401-Bot - Anleitung</h1>
+<p class="lead">Der 401-Bot kümmert sich auf dem Discord-Server von STFC-Server 401 um Verifizierung, Namen,
+Allianzrollen, RoE, die Gebietswahl, Senatsabstimmungen und die Spiele. Diese Seite erklärt jede Funktion im Detail.
+Die Kurzfassung steht in {ch_bot} auf Discord.</p>
+{toc}
+
+<section id="overview" class="guide">
+<h2>Wer darf was</h2>
+<div class="table-wrap"><table>
+<thead><tr><th>Rolle</th><th>Darf</th><th>Wo</th></tr></thead>
+<tbody>
+<tr><td>👤 Alle</td><td>Verifizieren, Namen aktualisieren, die Spiele spielen, die RoE-Foren lesen</td>
+<td>{ch_verify}, {ch_update_name}</td></tr>
+<tr><td>⚓ Admiral</td><td>Allianzrollen vergeben, den Vice Admiral wählen, die RoE bestätigen, RoE-Verstöße melden,
+Gebietswahl, Verifizierungstickets der Allianz freigeben</td><td><a href="{prefix}/">401.gladi.de</a>, Discord</td></tr>
+<tr><td>⚓ Vice Admiral</td><td>Wie der Admiral, aber ohne Stimme bei Admiral-Abstimmungen und ohne Wahl des Vice
+Admirals</td><td><a href="{prefix}/">401.gladi.de</a>, Discord</td></tr>
+<tr><td>🎖️ Commodore</td><td>Die RoE für die Allianz bestätigen</td><td>{ch_roe_confirm}</td></tr>
+<tr><td>🕊️ Diplomat</td><td>RoE-Verstöße melden, in den RoE-Foren schreiben</td><td>{ch_report}</td></tr>
+<tr><td>🚩 Territory</td><td>Die Gebiete für die Allianz wählen</td><td>{ch_territory_sel}</td></tr>
+<tr><td>🏛️ Senator</td><td>Vorschläge, Abstimmungen und Regeländerungen</td><td>{ch_proposals}</td></tr>
+</tbody></table></div>
+</section>
+
+<section id="verification" class="guide">
+<h2>✅ Verifizierung & Namen</h2>
+<p class="meta"><strong>Wer:</strong> alle<br><strong>Wo:</strong> {ch_verify} · {ch_update_name}</p>
+<h3>Verifizieren</h3>
+<ol>
+<li>Klicke auf <strong>Verify</strong> und fülle das Formular aus: Allianzkürzel, Spielname und ein Screenshot deines
+Spielprofils. Keine Allianz? Lass das Kürzel leer. Spieler anderer Server geben zusätzlich ihren Server an.</li>
+<li>Der Bot prüft den Namen auf <a href="https://stfc.pro">stfc.pro</a>. Passt er nicht, schlägt er ähnliche Namen
+vor.</li>
+<li>Du bekommst ein privates Ticket in einem Thread. Admins und der Admiral / Vice Admiral deiner Allianz sehen es und
+klicken auf <strong>Approve</strong> oder <strong>Reject</strong>. Gäste geben die Admins frei.</li>
+<li>Freigegeben: Dein Nickname wird zu <code>[TAG] Name</code>, du bekommst <strong>Verified</strong> und
+<strong>Member</strong>. Spieler anderer Server bekommen <strong>Guest</strong> und den Nickname
+<code>[server] [TAG] Name</code>. Spieler von Server 401 ohne Allianz sind ebenfalls Member.</li>
+<li>Abgelehnt: Du siehst den Grund im Ticket und kannst es einmal erneut einreichen. Ohne neuen Versuch wird das
+Ticket nach 48 Stunden gelöscht.</li>
+</ol>
+<p>Der Screenshot wird zusammen mit dem Ticket gelöscht - er wird nicht aufbewahrt. Der Bot schickt keine
+Direktnachrichten: Alles passiert im Kanal und in deinem Ticket.</p>
+<h3>Namen aktualisieren</h3>
+<p>Neuer Name oder neue Allianz im Spiel? Klicke in {ch_update_name} auf <strong>Update name</strong>. Ohne Allianz
+lässt du das Kürzel leer; Gäste können auch ihren Server ändern. Mit Kürzel prüft der Bot auf stfc.pro - passt es
+noch nicht, schlägt er ähnliche Namen oder eine manuelle Prüfung mit Screenshot vor.</p>
+<h3>Jeden Tag automatisch</h3>
+<ul>
+<li>Der Bot gleicht die Namen mit stfc.pro ab und übernimmt Umbenennungen und Allianzwechsel.</li>
+<li>Wechselst du die Allianz, werden die Rollen der alten Allianz (Commodore, Diplomat, Territory, Senate)
+entfernt.</li>
+<li>Verlässt du deine Allianz, fällt das Kürzel weg - Member bleibt.</li>
+<li>Wechselst du zwischen Server 401 und einem anderen Server, werden Member und Guest getauscht.</li>
+</ul>
+<p>Formulare und Antworten kommen in deiner Discord-Sprache (Englisch, Deutsch, Französisch, Spanisch, Italienisch,
+Russisch).</p>
+</section>
+
+<section id="roles" class="guide">
+<h2>⭐ Rollen</h2>
+<p class="meta"><strong>Wer:</strong> Admiral und Vice Admiral jeder Allianz<br><strong>Wo:</strong>
+<a href="{prefix}/">401.gladi.de</a> (Anmeldung mit Discord)</p>
+<h3>Rollen auf der Website vergeben</h3>
+<ol>
+<li>Melde dich auf <a href="{prefix}/">401.gladi.de</a> mit Discord an. Die Seite erfährt nur deinen Discord-Namen und
+deine ID.</li>
+<li>Du siehst die Mitglieder mit deinem <code>[TAG]</code> im Discord-Nickname und ob sie auf stfc.pro gefunden
+wurden.</li>
+<li>Schalte die Rollen ein oder aus. Die Änderung gilt sofort auf Discord und wird in {ch_log_roles} protokolliert.
+Spieler, die auf stfc.pro nicht gefunden wurden, brauchen vorher eine Bestätigung.</li>
+</ol>
+<p>Du brauchst keine Discord-Berechtigungen - der Bot vergibt und entfernt die Rollen.</p>
+<h3>Alle Rollen</h3>
+<div class="table-wrap"><table>
+<thead><tr><th>Rolle</th><th>Was sie ist</th><th>Vergeben von</th></tr></thead>
+<tbody>
+<tr><td>Admin</td><td>Verifiziert Spieler und Allianzen und moderiert den Server</td><td>Admins</td></tr>
+<tr><td>VIP</td><td>Selbsterklärend</td><td>Admins</td></tr>
+<tr><td>Admiral</td><td>Leitung der Allianz. Zugang zu den Räumen von Senat, Diplomaten und Territory</td>
+<td>Admins</td></tr>
+<tr><td>Vice Admiral</td><td>Stellvertretung des Admirals, einer pro Allianz, ein verifiziertes Mitglied. Gleiche
+Rechte, aber keine Stimme bei Admiral-Abstimmungen</td><td>Admiral (Website)</td></tr>
+<tr><td>Commodore</td><td>Allianzführung</td><td>Admiral / Vice Admiral (Website)</td></tr>
+<tr><td>Senate</td><td>Zugang zum Senat, zu Vorschlägen und Abstimmungen. Höchstens 2 pro Allianz</td>
+<td>Admiral / Vice Admiral (Website)</td></tr>
+<tr><td>Diplomat</td><td>Diplomatische Räume wie RoE Reports und {ch_war}</td>
+<td>Admiral / Vice Admiral (Website)</td></tr>
+<tr><td>Territory</td><td>Gebietsräume, zuständig für die Gebietswahl</td>
+<td>Admiral / Vice Admiral (Website)</td></tr>
+<tr><td>Member</td><td>Spieler von Server 401</td><td>Verifizierung</td></tr>
+<tr><td>Guest</td><td>Besucher von anderen Servern</td><td>Verifizierung</td></tr>
+</tbody></table></div>
+<p>Alle anderen Änderungen und Anfragen rund um Ränge: {ch_staff_support}.</p>
+</section>
+
+<section id="roe-confirmation" class="guide">
+<h2>📜 RoE-Bestätigung</h2>
+<p class="meta"><strong>Wer:</strong> Admiral, Vice Admiral, Commodore<br><strong>Wo:</strong> {ch_roe_confirm}</p>
+<ol>
+<li>Klicke auf <strong>Confirm RoE for your alliance</strong>. Der Bot kennt deine Allianz aus dem Sheet.</li>
+<li>Hake <em>We have read and follow the RoE</em> an. Ein Kommentar ist freiwillig.</li>
+<li>Der Bot postet die Bestätigung in {ch_roe_verification} und legt das RoE-Forum deiner Allianz
+(<code>✅〢tag</code>) in ⚖️ RoE Reports an.</li>
+</ol>
+<p>Warum das wichtig ist: Nur bestätigte Allianzen bekommen RoE-Meldungen in ihr eigenes Forum, nehmen an der
+Gebietswahl teil und dürfen im Senat abstimmen (mit mindestens 10 Mitgliedern im Spiel). Die Regeln: {ch_roe_en} ·
+das Verfahren: {ch_verification_info}.</p>
+</section>
+
+<section id="roe-reports" class="guide">
+<h2>🚨 RoE-Meldungen</h2>
+<p class="meta"><strong>Wer:</strong> Diplomat, Admiral, Vice Admiral - lesen dürfen alle<br><strong>Wo:</strong>
+{ch_report} → die Allianz-Foren in ⚖️ RoE Reports</p>
+<figure><img src="{prefix}/static/roe-report-flow.gif" width="960" height="640" loading="lazy"
+alt="Animation: Ein Diplomat meldet einen Verstoß, die andere Allianz übernimmt ihn, beide Seiten sprechen sich ab und schließen ihn">
+<figcaption>Der ganze Ablauf - von der Meldung bis zum gelösten Thread.</figcaption></figure>
+<h3>Melden</h3>
+<ol>
+<li>Klicke auf <strong>Report an issue</strong>. Handelst du für mehr als eine Allianz, fragt der Bot, für welche.</li>
+<li>Fülle aus: Allianzkürzel und Spielname des Spielers, Art des Verstoßes, eine kurze Beschreibung und bis zu 5
+Screenshots. Die eigene Allianz kannst du nicht melden. Kürzel oder Name unbekannt? Der Bot schlägt ähnliche vor - du
+kannst die Meldung trotzdem abschicken.</li>
+<li>Die Meldung landet im Forum der gemeldeten Allianz und pingt nur deren Diplomaten. Keine Diplomaten: den Admiral
+und Vice Admiral.</li>
+</ol>
+<p>Kein Forum oder niemand zuständig (keine Diplomaten und kein aktiver Admiral oder Vice Admiral): Die Meldung geht
+nach {ch_unrep}, hat keine Knöpfe zum Abschließen und wird nach 7 Tagen gelöscht.</p>
+<h3>Gemeinsam lösen</h3>
+<ul>
+<li>Sprecht im Thread. Diplomaten, Admirale und Vice Admirals können in den RoE-Foren schreiben, lesen können alle.</li>
+<li><strong>Under investigation</strong> - die gemeldete Allianz übernimmt die Meldung, der Tag ändert sich.</li>
+<li><strong>Mark as resolved</strong> - jede Seite kann das anfragen. Die andere Seite antwortet mit
+<strong>Agree</strong> oder <strong>Decline</strong> (mit optionalem Grund). Agree: Der Tag wechselt auf Resolved, der
+Thread wird geschlossen und gesperrt.</li>
+</ul>
+<h3>Fristen</h3>
+<ul>
+<li>Keine Antwort auf <em>Mark as resolved</em> innerhalb von 7 Tagen gilt als Zustimmung (Erinnerung 3 Tage
+vorher).</li>
+<li>14 Tage ohne Aktivität: Die Meldung wird als ungelöst geschlossen (Warnung 3 Tage vorher).</li>
+<li>Geschlossene Threads werden nach 21 Tagen gelöscht. Jede Meldung bleibt im Sheet und in {ch_log_reports}.</li>
+</ul>
+</section>
+
+<section id="territory" class="guide">
+<h2>🗺️ Gebietswahl</h2>
+<p class="meta"><strong>Wer:</strong> die Territory-Rolle jeder Allianz, Admiral, Vice Admiral<br><strong>Wo:</strong>
+{ch_territory_sel} (Deutsch: {ch_territory_de}) · {ch_qoda} · {ch_final}</p>
+<h3>Reihenfolge</h3>
+<ul>
+<li>Rangliste nach Allianzstärke auf stfc.pro, Stand 14 Tage vor der Saison; die Wahl beginnt 10 Tage vorher
+(Regel 1.3.4). Nur Allianzen mit RoE-Bestätigung nehmen teil.</li>
+<li>Zahl der Gebiete nach Rang: 1-3: fünf · 4-6: vier · 7-10: drei · 11-18: zwei · ab 19: frei für alle.</li>
+<li>Zuerst Qoda: Allianz A und B (Rotation unter den Top 6) werden gefragt, ob sie den Qoda-Anspruch behalten oder
+passen.</li>
+</ul>
+<h3>Du bist dran</h3>
+<ol>
+<li>Der Bot pingt deine Territory-Person. Ohne sie: den Admiral, dann den Vice Admiral.</li>
+<li>Du hast <strong>16 Stunden</strong>. Nach 8 Stunden geht eine Erinnerung an die Territory-Person, den Admiral und
+den Vice Admiral. Wer die Frist verpasst, rutscht einen Rang nach unten, die nächste Allianz rückt auf.</li>
+<li>Klicke auf <strong>Submit territories</strong> und gib die Namen ein (kleine Tippfehler sind in Ordnung) oder einen
+territory.lol-Link (aus dem Link wird nur deine eigene Allianz gelesen) - oder klicke auf <strong>Suggest:
+community</strong> oder <strong>Suggest: isogenite</strong>.</li>
+<li>Der Bot prüft: die Anzahl, freie Gebiete, alle zusammenhängend, mindestens ein T1, die Qoda-Regeln und Regel 4.2
+(kein freies Gebiet ab T2 bleibt isoliert zurück). Vor dem Bestätigen siehst du eine Vorschau mit der Karte.</li>
+</ol>
+<p>Ist kein freies T1-Gebiet mehr übrig, werden die restlichen Allianzen automatisch übersprungen (Admins können die
+Wahl mit <code>/draft undo</code> auch nach dem Ende wieder öffnen; <code>/draft extend</code> geht nur, solange die
+Wahl läuft, nicht in der Pause). Nach jeder Wahl postet der Bot die aktualisierte Karte. Das Endergebnis steht in
+{ch_final}. Regeln: {ch_territory_rules}.</p>
+<figure><img src="{prefix}/static/territory-selection-flow.gif" width="960" height="640" loading="lazy"
+alt="Animation: Der Bot pingt eine Allianz, ein Mitglied darf nicht einreichen, die Territory-Person gibt Namen ein, ein
+vergebenes Gebiet wird abgelehnt, der zweite Versuch wird bestätigt; die nächste Allianz bekommt eine Erinnerung und
+nimmt einen Vorschlag">
+<figcaption>Namen, die Prüfung, die Vorschau und die Erinnerung - am Ende mit dem Isogenit-Vorschlag.</figcaption>
+</figure>
+<figure><img src="{prefix}/static/territory-link-and-suggestion.gif" width="960" height="640" loading="lazy"
+alt="Animation: Eine Allianz reicht einen territory.lol-Link ein, die nächste nimmt den Community-Vorschlag">
+<figcaption>Dasselbe mit einem territory.lol-Link - und mit dem Community-Vorschlag.</figcaption></figure>
+</section>
+
+<section id="senate" class="guide">
+<h2>🏛️ Senat - Vorschläge, Abstimmungen und Regeländerungen</h2>
+<p class="meta"><strong>Wer:</strong> Senatoren berechtigter Allianzen<br><strong>Wo:</strong> {ch_proposals} ·
+{ch_senate_voting} · {ch_archive}</p>
+<h3>1. Vorschlagen</h3>
+<ul>
+<li>Klicke auf <strong>New proposal</strong>: Thema (RoE / Territory / Other), Titel, Text und Optionen (Yes/No oder
+bis zu 5). Schreib in jeder beliebigen Sprache.</li>
+<li>Eine KI erstellt eine englische Fassung und prüft sie gegen die Regeln - Widersprüche, unklare Stellen,
+Änderungen an einem Regeltext. Du siehst eine Vorschau und entscheidest: vorschlagen, bearbeiten, neu fragen oder
+deinen eigenen Text nehmen. Die KI blockiert nie.</li>
+<li><strong>Rule change</strong>: Schlag einen neuen Wortlaut für die RoE oder die Gebietsregeln vor. Nach einer
+angenommenen Abstimmung aktualisiert der Bot die Regel-Posts und ihre Übersetzungen.</li>
+</ul>
+<h3>2. Diskutieren - 4 Tage</h3>
+<p>Andere klicken 👍 <em>I support this</em> oder 👎 <em>Against</em> - die Namen sind sichtbar. Nach 4 Tagen startet
+die Abstimmung automatisch, wenn es mindestens 5 Unterstützer und mindestens 3 👍 mehr als 👎 gibt. Sonst verfällt der
+Vorschlag.</p>
+<h3>3. Abstimmen - 3 Tage</h3>
+<ul>
+<li>Geheim. Ein Knopf pro Option, du kannst deine Stimme bis zum Ende ändern. Bis dahin wird nur die Beteiligung
+angezeigt, 24 Stunden vor dem Ende kommt eine Erinnerung.</li>
+<li>Gültig ab 51 % Beteiligung. Zwei Optionen: Mehr Stimmen gewinnen (&gt; 50 %; ein Gleichstand ist abgelehnt). Mehr
+Optionen: relative Mehrheit (bei Gleichstand eine Stichwahl).</li>
+<li>Stimmberechtigt: Senatoren von Allianzen mit RoE-Bestätigung und mindestens 10 Mitgliedern im Spiel, höchstens 2
+pro Allianz.</li>
+<li>Grenzen: eine laufende Abstimmung gleichzeitig, eine Woche zwischen Abstimmungen, höchstens eine angenommene
+RoE-Änderung alle 30 Tage. Vorschläge warten bei Bedarf in einer Warteschlange.</li>
+</ul>
+<p>Jeder Vorschlag und jede Abstimmung wird in {ch_archive} archiviert. Alle Regeln: {ch_voting_info}.
+Admiral-Abstimmungen folgen später.</p>
+</section>
+
+<section id="games" class="guide">
+<h2>🎮 Spiele</h2>
+<p class="meta"><strong>Wer:</strong> alle<br><strong>Wo:</strong> {ch_counting} · {ch_story} · {ch_gif}</p>
+<h3>🔢 Counting forever</h3>
+<ul>
+<li>Beginne deinen Beitrag mit der nächsten Zahl - oder mit einer Rechnung: <code>+ - * / ^ ( )</code>, auch
+<code>−</code>, <code>×</code> und <code>÷</code> (Leerzeichen vom Handy gehen auch). Nur ganze Ergebnisse zählen
+(<code>98/7</code> = 14).</li>
+<li>Nach der Zahl darfst du einen Kommentar schreiben. Ungültig: <code>1.000</code>, <code>1,000</code>,
+<code>12abc</code>, <code>4x4</code>, <code>12 13</code>.</li>
+<li>Nicht zweimal hintereinander. Links, Anhänge, Sticker und Beiträge über 500 Zeichen werden entfernt (die Kette
+bleibt).</li>
+<li>Eine falsche Zahl beendet die Runde, die nächste beginnt bei 1 - und du landest auf dem angepinnten
+<strong>Leaderboard of Shame</strong>.</li>
+</ul>
+<h3>📨 One-word story</h3>
+<p>Ein Wort pro Beitrag (Satzzeichen und Wörter mit Bindestrich sind in Ordnung, keine Links oder Emojis, höchstens 30
+Zeichen), nicht zweimal hintereinander.</p>
+<h3>👀 GIF battle</h3>
+<p>Nur GIFs. Andere Beiträge werden mit einem kurzen Hinweis entfernt.</p>
+</section>
+
+<section id="questions" class="guide">
+<h2>❓ Fragen</h2>
+<p>Frag in {ch_questions} - dort antworten die Admins. Etwas funktioniert nicht? Schreib auch dort, oder wende dich an
+einen Admin.</p>
+</section>

@@ -1,0 +1,10 @@
+.env*
+__pycache__/
+*.pyc
+*.db
+data/
+
+# Anleitungs-GIFs der Gebietswahl: zeigen Rohstoff-Symbole aus dem Spiel (© Scopely) - nur lokal im Image,
+# nicht im öffentlichen Repo, solange die Nutzungsfrage offen ist
+web401/static/territory-selection-flow.gif
+web401/static/territory-link-and-suggestion.gif

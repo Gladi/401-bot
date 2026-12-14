@@ -1,0 +1,91 @@
+"""
+401-Bot - Vorschläge für die Gebietswahl ("faule" Allianzen): ein Klick statt Namen oder Link (reine Logik).
+
+- community: volle Anzahl, kein T1 isolieren, nichts für Regel 4.2 liegen lassen, und die folgenden Ränge sollen ihre
+  volle Anzahl noch bekommen können (Vorausrechnung, Heuristik); erst dann Isogenit.
+- isogenite: volle Anzahl, zuerst möglichst jede Isogenit-Stufe (1⇴ T1, 2⇴ T2, 3⇴ T3/Qoda), dann die höhere Stufe -
+  ohne Menge (entschieden 2026-10-27). Bei gleicher Abdeckung: mehr Gebiete mit 3⇴, dann mit 2⇴, dann mit 1⇴
+  (Nutzer 2026-12-13, statt Summe der Stufen). Geoden zählen nicht, andere Rohstoffe nur auf der Karte.
+
+Der Vorschlag ist nur eine Vorlage: die Allianz sieht ihn in der Vorschau und bestätigt wie bei einer eigenen Wahl.
+"""
+from typing import Iterable, List, Optional, Sequence, Set, Tuple
+
+from bot401.territory import TerritoryMap
+
+LOOKAHEAD = 12                  # so viele beste Kandidaten bekommen die Vorausrechnung (community)
+
+
+def iso_value(m: TerritoryMap, tids: Iterable[str]) -> Tuple[int, int, int, int]:
+    """(verschiedene Isogenit-Stufen, Gebiete mit 3⇴, mit 2⇴, mit 1⇴) - größer ist besser, z. B. 3⇴+3⇴+2⇴+1⇴ ->
+    (3, 2, 1, 1) schlägt 3⇴+2⇴+2⇴+2⇴+1⇴ -> (3, 1, 3, 1)."""
+    grades = [g for t in tids for g in m.iso.get(t, ())]
+    return (len(set(grades)),) + tuple(grades.count(g) for g in (3, 2, 1))
+
+
+def candidates(m: TerritoryMap, count: int, taken: Set[str], qoda: Optional[str] = None,
+               qoda_taken: Sequence[str] = (), strict: bool = True) -> List[frozenset]:
+    """Alle gültigen Auswahlen genau dieser Anzahl (gleiche Prüfung wie bei der Abgabe)."""
+    return [sub for sub in m._connected_subsets(m.selectable - set(taken), count)
+            if not m.validate(list(sub), count, set(taken), qoda, qoda_taken, strict=strict)[0]]
+
+
+def _quick_pick(m: TerritoryMap, count: int, taken: Set[str]) -> Set[str]:
+    """Für die Vorausrechnung: die erste gültige Auswahl ohne isoliertes T1 (sonst irgendeine, sonst weniger)."""
+    for strict in (True, False):
+        for k in range(count, 0, -1):
+            fallback = None
+            for sub in m._connected_subsets(m.selectable - taken, k):
+                if m.validate(list(sub), k, taken, strict=strict)[0]:
+                    continue
+                if not m.lonely_t1(taken, set(sub)):
+                    return set(sub)
+                fallback = fallback or set(sub)
+            if fallback:
+                return fallback
+    return set()
+
+
+def shortfall(m: TerritoryMap, taken: Set[str], later: Sequence[int]) -> int:
+    """Wie viele Gebiete fehlen den folgenden Rängen am Ende, wenn jede danach einfach gemeinschaftlich wählt."""
+    taken, missing = set(taken), 0
+    for count in later:
+        pick = _quick_pick(m, count, taken)
+        missing += count - len(pick)
+        taken |= pick
+    return missing
+
+
+def suggest(m: TerritoryMap, mode: str, count: int, taken: Set[str], qoda: Optional[str] = None,
+            qoda_taken: Sequence[str] = (), later: Sequence[int] = ()) -> Optional[List[str]]:
+    """Vorschlag für die Allianz am Zug. later: Gebietszahlen der folgenden Ränge in ihrer Reihenfolge."""
+    taken = set(taken)
+    strict = m.max_possible(count, taken) > 0
+    found = candidates(m, count, taken, qoda, qoda_taken, strict)
+    if not found:
+        return None
+    if mode == "isogenite":
+        best = max(found, key=lambda s: (iso_value(m, s), -len(m.lonely_t1(taken, set(s))), _tiers(m, s)))
+        return _ordered(m, best)
+    # community: erst grob (keine isolierten T1, freie Nachbarschaft erhalten), dann die besten vorausrechnen
+    def rough(s):
+        rest = taken | set(s)
+        return len(m.lonely_t1(taken, set(s))), len(m.stranded(taken, set(s))), -_open_t1(m, rest), \
+            tuple(-x for x in iso_value(m, s))
+    short = sorted(found, key=rough)[:LOOKAHEAD]
+    best = min(short, key=lambda s: (shortfall(m, taken | set(s), later),) + rough(s))
+    return _ordered(m, best)
+
+
+def _tiers(m: TerritoryMap, tids: Iterable[str]) -> int:
+    return sum(m.territories[t].tier for t in tids)
+
+
+def _open_t1(m: TerritoryMap, taken: Set[str]) -> int:
+    """Freie T1, die noch einen freien Nachbarn haben - Startpunkte für Allianzen mit 2+ Gebieten."""
+    free = m.selectable - taken
+    return sum(1 for t in free if m.territories[t].tier == 1 and m.territories[t].neighbors & free)
+
+
+def _ordered(m: TerritoryMap, tids: Iterable[str]) -> List[str]:
+    return sorted(tids, key=lambda t: (-m.territories[t].tier, m.territories[t].name))

@@ -1,0 +1,235 @@
+<h1>The 401-Bot - guide</h1>
+<p class="lead">The 401-Bot runs verification, names, alliance roles, RoE, the territory selection, Senate votes and
+the games on the Discord server of STFC server 401. This page explains every function in detail. The short version is
+in {ch_bot} on Discord.</p>
+{toc}
+
+<section id="overview" class="guide">
+<h2>Who can do what</h2>
+<div class="table-wrap"><table>
+<thead><tr><th>Role</th><th>Can do</th><th>Where</th></tr></thead>
+<tbody>
+<tr><td>👤 Everyone</td><td>Verify, update the name, play the games, read the RoE forums</td>
+<td>{ch_verify}, {ch_update_name}</td></tr>
+<tr><td>⚓ Admiral</td><td>Give alliance roles, pick the Vice Admiral, confirm the RoE, report RoE violations, territory
+selection, approve verification tickets of the alliance</td><td><a href="{prefix}/">401.gladi.de</a>, Discord</td></tr>
+<tr><td>⚓ Vice Admiral</td><td>Same as the Admiral, but no vote in Admiral votes and does not pick the Vice
+Admiral</td><td><a href="{prefix}/">401.gladi.de</a>, Discord</td></tr>
+<tr><td>🎖️ Commodore</td><td>Confirm the RoE for the alliance</td><td>{ch_roe_confirm}</td></tr>
+<tr><td>🕊️ Diplomat</td><td>Report RoE violations, write in the RoE forums</td><td>{ch_report}</td></tr>
+<tr><td>🚩 Territory</td><td>Pick the territories for the alliance</td><td>{ch_territory_sel}</td></tr>
+<tr><td>🏛️ Senator</td><td>Proposals, votes and rule changes</td><td>{ch_proposals}</td></tr>
+</tbody></table></div>
+</section>
+
+<section id="verification" class="guide">
+<h2>✅ Verification & names</h2>
+<p class="meta"><strong>Who:</strong> everyone<br><strong>Where:</strong> {ch_verify} · {ch_update_name}</p>
+<h3>Verify</h3>
+<ol>
+<li>Click <strong>Verify</strong> and fill in the form: alliance tag, in-game name and a screenshot of your in-game
+profile. No alliance? Leave the tag empty. Players from other servers also enter their server.</li>
+<li>The bot checks the name with <a href="https://stfc.pro">stfc.pro</a>. If it does not match, it offers similar
+names.</li>
+<li>You get a private ticket in a thread. Admins and the Admiral / Vice Admiral of your alliance see it and click
+<strong>Approve</strong> or <strong>Reject</strong>. Guests are approved by the admins.</li>
+<li>Approved: your nickname becomes <code>[TAG] Name</code>, you get <strong>Verified</strong> and
+<strong>Member</strong>. Players from other servers get <strong>Guest</strong> and the nickname
+<code>[server] [TAG] Name</code>. Players of server 401 without an alliance are Members too.</li>
+<li>Rejected: you see the reason in the ticket and can send it once more. Without a new try the ticket is deleted
+after 48 hours.</li>
+</ol>
+<p>The screenshot is deleted together with the ticket - it is not kept. The bot sends no direct messages: everything
+happens in the channel and in your ticket.</p>
+<h3>Update your name</h3>
+<p>New name or new alliance in the game? Click <strong>Update name</strong> in {ch_update_name}. Leave the tag empty
+if you have no alliance; Guests can also update their server. With a tag, the bot checks it on stfc.pro - if it does
+not match yet, it offers similar names or a manual check with a screenshot.</p>
+<h3>Automatic every day</h3>
+<ul>
+<li>The bot compares the names with stfc.pro and updates renames and alliance changes.</li>
+<li>When you move to another alliance, the roles of the old alliance (Commodore, Diplomat, Territory, Senate) are
+removed.</li>
+<li>When you leave your alliance, the tag goes away - Member stays.</li>
+<li>When you move between server 401 and another server, Member and Guest are swapped.</li>
+</ul>
+<p>Forms and answers come in your Discord language (English, German, French, Spanish, Italian, Russian).</p>
+</section>
+
+<section id="roles" class="guide">
+<h2>⭐ Roles</h2>
+<p class="meta"><strong>Who:</strong> Admiral and Vice Admiral of each alliance<br><strong>Where:</strong>
+<a href="{prefix}/">401.gladi.de</a> (log in with Discord)</p>
+<h3>Give roles on the website</h3>
+<ol>
+<li>Log in on <a href="{prefix}/">401.gladi.de</a> with Discord. The site only learns your Discord name and ID.</li>
+<li>You see the members with your <code>[TAG]</code> in their Discord nickname and whether they were found on
+stfc.pro.</li>
+<li>Switch the roles on or off. The change is live on Discord at once and logged in {ch_log_roles}. Players not
+found on stfc.pro need a confirmation first.</li>
+</ol>
+<p>You need no Discord permissions - the bot gives and removes the roles.</p>
+<h3>All roles</h3>
+<div class="table-wrap"><table>
+<thead><tr><th>Role</th><th>What it is</th><th>Given by</th></tr></thead>
+<tbody>
+<tr><td>Admin</td><td>Verifies players and alliances and moderates the server</td><td>Admins</td></tr>
+<tr><td>VIP</td><td>Self explanatory</td><td>Admins</td></tr>
+<tr><td>Admiral</td><td>Leader of the alliance. Access to the Senate, Diplomat and Territory rooms</td>
+<td>Admins</td></tr>
+<tr><td>Vice Admiral</td><td>Deputy of the Admiral, one per alliance, a verified member. Same rights, but no vote in
+Admiral votes</td><td>Admiral (website)</td></tr>
+<tr><td>Commodore</td><td>Alliance leadership</td><td>Admiral / Vice Admiral (website)</td></tr>
+<tr><td>Senate</td><td>Access to the senate, proposals and votes. At most 2 per alliance</td>
+<td>Admiral / Vice Admiral (website)</td></tr>
+<tr><td>Diplomat</td><td>Diplomatic rooms such as RoE Reports and {ch_war}</td>
+<td>Admiral / Vice Admiral (website)</td></tr>
+<tr><td>Territory</td><td>Territory rooms, in charge of the territory selection</td>
+<td>Admiral / Vice Admiral (website)</td></tr>
+<tr><td>Member</td><td>Players of server 401</td><td>Verification</td></tr>
+<tr><td>Guest</td><td>Visitors from other servers</td><td>Verification</td></tr>
+</tbody></table></div>
+<p>All other rank-related changes and requests: {ch_staff_support}.</p>
+</section>
+
+<section id="roe-confirmation" class="guide">
+<h2>📜 RoE confirmation</h2>
+<p class="meta"><strong>Who:</strong> Admiral, Vice Admiral, Commodore<br><strong>Where:</strong> {ch_roe_confirm}</p>
+<ol>
+<li>Click <strong>Confirm RoE for your alliance</strong>. The bot knows your alliance from the sheet.</li>
+<li>Tick <em>We have read and follow the RoE</em>. A comment is optional.</li>
+<li>The bot posts the confirmation in {ch_roe_verification} and creates the RoE forum of your alliance
+(<code>✅〢tag</code>) in ⚖️ RoE Reports.</li>
+</ol>
+<p>Why it matters: only confirmed alliances get RoE reports in their own forum, take part in the territory selection
+and can vote in the Senate (with at least 10 members in the game). The rules: {ch_roe_en} · the procedure:
+{ch_verification_info}.</p>
+</section>
+
+<section id="roe-reports" class="guide">
+<h2>🚨 RoE reports</h2>
+<p class="meta"><strong>Who:</strong> Diplomat, Admiral, Vice Admiral - everyone can read<br><strong>Where:</strong>
+{ch_report} → the alliance forums in ⚖️ RoE Reports</p>
+<figure><img src="{prefix}/static/roe-report-flow.gif" width="960" height="640" loading="lazy"
+alt="Animation: a Diplomat reports a violation, the other alliance takes it, both sides talk and close it">
+<figcaption>The whole flow - from the report to the resolved thread.</figcaption></figure>
+<h3>Report</h3>
+<ol>
+<li>Click <strong>Report an issue</strong>. If you act for more than one alliance, the bot asks for which one.</li>
+<li>Fill in: alliance tag and in-game name of the player, kind of violation, a short description and up to 5
+screenshots. You cannot report your own alliance. Unknown tag or name? The bot suggests similar ones - you can still
+send the report.</li>
+<li>The report goes to the forum of the reported alliance and pings only its Diplomats. No Diplomats: the Admiral and
+Vice Admiral.</li>
+</ol>
+<p>No forum, or nobody responsible (no Diplomats and no active Admiral or Vice Admiral): the report goes to
+{ch_unrep}, has no closing buttons and is deleted after 7 days.</p>
+<h3>Solve it together</h3>
+<ul>
+<li>Talk in the thread. Diplomats, Admirals and Vice Admirals can write in the RoE forums, everyone can read.</li>
+<li><strong>Under investigation</strong> - the reported alliance takes the report, the tag changes.</li>
+<li><strong>Mark as resolved</strong> - either side can ask. The other side answers <strong>Agree</strong> or
+<strong>Decline</strong> (with an optional reason). Agree: the tag changes to Resolved, the thread is closed and
+locked.</li>
+</ul>
+<h3>Deadlines</h3>
+<ul>
+<li>No answer to <em>Mark as resolved</em> within 7 days counts as agreed (reminder 3 days before).</li>
+<li>14 days without activity: the report is closed as unsolved (warning 3 days before).</li>
+<li>Closed threads are deleted after 21 days. Every report stays in the sheet and in {ch_log_reports}.</li>
+</ul>
+</section>
+
+<section id="territory" class="guide">
+<h2>🗺️ Territory selection</h2>
+<p class="meta"><strong>Who:</strong> the Territory role of each alliance, Admiral, Vice Admiral<br><strong>Where:</strong>
+{ch_territory_sel} (German: {ch_territory_de}) · {ch_qoda} · {ch_final}</p>
+<h3>Order</h3>
+<ul>
+<li>Ranking by alliance power on stfc.pro, snapshot 14 days before the season; the selection starts 10 days before
+(rule 1.3.4). Only alliances with RoE confirmation take part.</li>
+<li>Number of territories by rank: 1-3: five · 4-6: four · 7-10: three · 11-18: two · from 19: free for all.</li>
+<li>Qoda first: Alliance A and B (rotation among the top 6) are asked to keep the Qoda claim or to pass.</li>
+</ul>
+<h3>Your turn</h3>
+<ol>
+<li>The bot pings your Territory person. Without one: the Admiral, then the Vice Admiral.</li>
+<li>You have <strong>16 hours</strong>. After 8 hours a reminder goes to the Territory person, Admiral and Vice
+Admiral. Missing the deadline moves your alliance down one rank and the next alliance up.</li>
+<li>Click <strong>Submit territories</strong> and enter the names (small typos are fine) or a territory.lol link (only
+your own alliance is read from the link) - or click <strong>Suggest: community</strong> or <strong>Suggest:
+isogenite</strong>.</li>
+<li>The bot checks: the number, free territories, all connected, at least one T1, the Qoda rules and rule 4.2 (no
+free territory T2 or higher left isolated). You see a preview with the map before you confirm.</li>
+</ol>
+<p>If no free T1 territory is left, remaining alliances are skipped automatically (admins can reopen the selection
+with <code>/draft undo</code> even after the end; <code>/draft extend</code> only works while running, not while
+paused). After each pick the bot posts the updated map. The final result goes to {ch_final}. Rules:
+{ch_territory_rules}.</p>
+<figure><img src="{prefix}/static/territory-selection-flow.gif" width="960" height="640" loading="lazy"
+alt="Animation: the bot pings an alliance, a member cannot submit, the Territory person enters names, a taken
+territory is rejected, the second try is confirmed; the next alliance gets a reminder and takes a suggestion">
+<figcaption>Names, the check, the preview and the reminder - with the isogenite suggestion at the end.</figcaption>
+</figure>
+<figure><img src="{prefix}/static/territory-link-and-suggestion.gif" width="960" height="640" loading="lazy"
+alt="Animation: one alliance submits a territory.lol link, the next one takes the community suggestion">
+<figcaption>The same with a territory.lol link - and with the community suggestion.</figcaption></figure>
+</section>
+
+<section id="senate" class="guide">
+<h2>🏛️ Senate - proposals, votes and rule changes</h2>
+<p class="meta"><strong>Who:</strong> Senators of eligible alliances<br><strong>Where:</strong> {ch_proposals} ·
+{ch_senate_voting} · {ch_archive}</p>
+<h3>1. Propose</h3>
+<ul>
+<li>Click <strong>New proposal</strong>: topic (RoE / Territory / Other), title, text and options (Yes/No or up to
+5). Write in any language.</li>
+<li>An AI makes an English version and checks it against the rules - contradictions, unclear points, changes to a
+rule text. You see a preview and decide: propose, edit, ask again or use your own text. The AI never blocks.</li>
+<li><strong>Rule change</strong>: propose new wording for the RoE or the territory rules. After a passed vote the bot
+updates the rule posts and their translations.</li>
+</ul>
+<h3>2. Discuss - 4 days</h3>
+<p>Others click 👍 <em>I support this</em> or 👎 <em>Against</em> - names are shown. After 4 days the vote starts
+automatically with at least 5 supporters and at least 3 more 👍 than 👎. Otherwise the proposal expires.</p>
+<h3>3. Vote - 3 days</h3>
+<ul>
+<li>Secret. One button per option, you can change your vote until the end. Until then only the turnout is shown,
+a reminder comes 24 hours before the end.</li>
+<li>Valid with at least 51 % turnout. Two options: more votes win (&gt; 50 %; a tie fails). More options: relative
+majority (a tie gets one run-off).</li>
+<li>Eligible: Senators of alliances with RoE confirmation and at least 10 members in the game, at most 2 per
+alliance.</li>
+<li>Limits: one active vote at a time, one week between votes, at most one passed RoE change every 30 days. Proposals
+wait in a queue if needed.</li>
+</ul>
+<p>Every proposal and vote is archived in {ch_archive}. Full rules: {ch_voting_info}. Admiral votes follow
+later.</p>
+</section>
+
+<section id="games" class="guide">
+<h2>🎮 Games</h2>
+<p class="meta"><strong>Who:</strong> everyone<br><strong>Where:</strong> {ch_counting} · {ch_story} · {ch_gif}</p>
+<h3>🔢 Counting forever</h3>
+<ul>
+<li>Start your post with the next number - or with a calculation: <code>+ - * / ^ ( )</code>, also
+<code>−</code>, <code>×</code> and <code>÷</code> (phone spaces work too). Only whole results count
+(<code>98/7</code> = 14).</li>
+<li>After the number you can write a comment. Not valid: <code>1.000</code>, <code>1,000</code>, <code>12abc</code>,
+<code>4x4</code>, <code>12 13</code>.</li>
+<li>Not twice in a row. Links, attachments, stickers and posts over 500 characters are removed (the chain stays).</li>
+<li>A wrong number ends the round, the next one starts at 1 - and you land on the pinned <strong>Leaderboard of
+Shame</strong>.</li>
+</ul>
+<h3>📨 One-word story</h3>
+<p>One word per post (punctuation and hyphenated words are fine, no links or emojis, at most 30 characters), not twice
+in a row.</p>
+<h3>👀 GIF battle</h3>
+<p>Only GIFs. Other posts are removed with a short note.</p>
+</section>
+
+<section id="questions" class="guide">
+<h2>❓ Questions</h2>
+<p>Ask in {ch_questions} - the admins answer there. Something does not work? Write there too, or contact an
+admin.</p>
+</section>
