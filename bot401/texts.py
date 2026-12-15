@@ -644,8 +644,7 @@ T = {
     "vote_f_duration": "Duration", "vote_f_duration_desc": "A reminder is sent 24 hours before the end (if longer "
                                                            "than 1 day).",
     "vote_f_quorum": "51 % rule",
-    "vote_f_quorum_desc": "Ticked: like the Senate - at least 51 % must vote, run-off on a tie. Not ticked: most "
-                          "votes win, a tie is reported.",
+    "vote_f_quorum_desc": "Ticked: like the Senate - 51 % must vote, run-off on a tie. Unticked: most votes win.",
     "vote_quorum_on": "51 % rule", "vote_quorum_off": "most votes win",
     "vote_hours": "{n} hours", "vote_days": "{n} days",
     "vote_admin_footer": "Admin vote #{id} · {mode} · {quorum}",

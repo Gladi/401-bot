@@ -17,6 +17,8 @@ LIMITS = {"rename_title": 45, "verify_title": 45, "rename_manual_title": 45, "ve
           "vote_modal_senate": 45, "vote_modal_admiral": 45, "vote_modal_edit": 45, "rc_wording_title": 45,
           "vote_f_title": 45, "vote_f_text": 45, "vote_f_options": 45, "rules_f_wording": 45, "rc_f_describe": 45,
           "vote_f_text_hint": 100, "vote_f_text_hint_ai": 100, "vote_f_options_desc": 100,
+          "vote_f_options_hint": 100, "vote_f_duration": 45, "vote_f_duration_desc": 100, "vote_f_quorum": 45,
+          "vote_f_quorum_desc": 100, "vote_modal_admin": 45,
           "rc_f_describe_hint": 100, "rc_f_wording_hint": 100, "rc_pick_section": 150, "rc_pick_action": 150,
           "rc_action_change": 100, "rc_action_add": 100, "rc_action_remove": 100,
           **{f"prop_b_{b}": 80 for b in ("propose", "save", "edit", "ai", "original", "cancel", "rule")},
