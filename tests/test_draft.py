@@ -16,6 +16,12 @@ def slots(*specs):
 
 
 class OrderTests(unittest.TestCase):
+    def test_reach_is_the_largest_count_still_to_pick(self):
+        s = [{"rank": 1, "count": 5, "status": "done"}, {"rank": 2, "count": 3, "status": "active"},
+             {"rank": 3, "count": 2, "status": "waiting"}, {"rank": 4, "count": 4, "status": "skipped"}]
+        self.assertEqual(draft.reach_of(s), 3)
+        self.assertEqual(draft.reach_of(s[:1]), 0)
+
     def test_qoda_first_then_rank(self):
         d = {"qoda_a": "CRN", "qoda_b": "DLT", "a_choice": "keep", "b_choice": "keep"}
         s = slots((1, "ALP", "waiting", []), (2, "BRV", "waiting", []), (3, "CRN", "waiting", []),

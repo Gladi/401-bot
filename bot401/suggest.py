@@ -24,10 +24,10 @@ def iso_value(m: TerritoryMap, tids: Iterable[str]) -> Tuple[int, int, int, int]
 
 
 def candidates(m: TerritoryMap, count: int, taken: Set[str], qoda: Optional[str] = None,
-               qoda_taken: Sequence[str] = (), strict: bool = True) -> List[frozenset]:
+               qoda_taken: Sequence[str] = (), strict: bool = True, reach: Optional[int] = None) -> List[frozenset]:
     """Alle gültigen Auswahlen genau dieser Anzahl (gleiche Prüfung wie bei der Abgabe)."""
     return [sub for sub in m._connected_subsets(m.selectable - set(taken), count)
-            if not m.validate(list(sub), count, set(taken), qoda, qoda_taken, strict=strict)[0]]
+            if not m.validate(list(sub), count, set(taken), qoda, qoda_taken, strict=strict, reach=reach)[0]]
 
 
 def _quick_pick(m: TerritoryMap, count: int, taken: Set[str]) -> Set[str]:
@@ -57,11 +57,13 @@ def shortfall(m: TerritoryMap, taken: Set[str], later: Sequence[int]) -> int:
 
 
 def suggest(m: TerritoryMap, mode: str, count: int, taken: Set[str], qoda: Optional[str] = None,
-            qoda_taken: Sequence[str] = (), later: Sequence[int] = ()) -> Optional[List[str]]:
-    """Vorschlag für die Allianz am Zug. later: Gebietszahlen der folgenden Ränge in ihrer Reihenfolge."""
+            qoda_taken: Sequence[str] = (), later: Sequence[int] = (),
+            reach: Optional[int] = None) -> Optional[List[str]]:
+    """Vorschlag für die Allianz am Zug. later: Gebietszahlen der folgenden Ränge in ihrer Reihenfolge.
+    reach: Regel 4.2 wie bei der Abgabe (siehe TerritoryMap.isolated)."""
     taken = set(taken)
-    strict = m.max_possible(count, taken) > 0
-    found = candidates(m, count, taken, qoda, qoda_taken, strict)
+    strict = m.max_possible(count, taken, reach=reach) > 0
+    found = candidates(m, count, taken, qoda, qoda_taken, strict, reach)
     if not found:
         return None
     if mode == "isogenite":
@@ -70,7 +72,7 @@ def suggest(m: TerritoryMap, mode: str, count: int, taken: Set[str], qoda: Optio
     # community: erst grob (keine isolierten T1, freie Nachbarschaft erhalten), dann die besten vorausrechnen
     def rough(s):
         rest = taken | set(s)
-        return len(m.lonely_t1(taken, set(s))), len(m.stranded(taken, set(s))), -_open_t1(m, rest), \
+        return len(m.lonely_t1(taken, set(s))), len(m.stranded(taken, set(s), reach)), -_open_t1(m, rest), \
             tuple(-x for x in iso_value(m, s))
     short = sorted(found, key=rough)[:LOOKAHEAD]
     best = min(short, key=lambda s: (shortfall(m, taken | set(s), later),) + rough(s))

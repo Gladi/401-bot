@@ -104,6 +104,21 @@ class RuleTests(unittest.TestCase):
         self.assertEqual(M.stranded(taken, {I["A"], I["B"]}), [I["C"]])
         self.assertTrue(M.validate([I["B"], I["C"]], 2, taken, strict=False)[0])     # T1 bleibt Pflicht
 
+    def test_rule_4_2_only_protects_what_someone_can_still_reach(self):
+        # frei nur noch D1 - C3 - G2 - Q4: G2 liegt 3 Gebiete vom T1 entfernt
+        taken = {I["A"], I["B"], I["E"], I["F"], I["H"]}
+        self.assertTrue(any("Rule 4.2" in e for e in M.validate([I["D"], I["C"]], 2, taken)[0]))
+        self.assertEqual(M.max_possible(2, taken), 0)
+        # wählen nur noch Allianzen mit 2 Gebieten, kann G2 ohnehin keiner nehmen: D1 + C3 ist erlaubt
+        self.assertEqual(M.validate([I["D"], I["C"]], 2, taken, reach=2)[0], [])
+        self.assertEqual(M.max_possible(2, taken, reach=2), 2)
+        self.assertEqual(M.stranded(taken, {I["D"], I["C"]}, reach=2), [])
+        self.assertEqual(M.isolated(taken, reach=2), {I["G"], I["Q"]})
+        # wählt noch jemand 3, bleibt G2 geschützt
+        self.assertTrue(any("Rule 4.2" in e and "Gamma" in e
+                            for e in M.validate([I["D"], I["C"]], 2, taken, reach=3)[0]))
+        self.assertEqual(M.isolated(taken, reach=3), {I["Q"]})
+
     def test_qoda(self):
         errors = M.validate([I["A"], I["B"], I["C"], I["G"], I["Q"]], 5, set(), qoda="A")[0]
         self.assertEqual(errors, [])                                    # Qoda + Framtid

@@ -176,6 +176,11 @@ def changes(m: tt.TerritoryMap, slots: List[dict], new: Dict[str, List[str]]) ->
     return out
 
 
+def reach_of(slots: List[dict]) -> int:
+    """Regel 4.2 schützt nur Gebiete, die noch jemand nehmen kann: höchste Gebietszahl, die noch gewählt wird."""
+    return max((s["count"] for s in slots if s["status"] in ("active", "waiting")), default=0)
+
+
 def upcoming(draft: dict, slots: List[dict], rank: int) -> List[int]:
     """Gebietszahlen der Ränge, die nach diesem Zug noch wählen - in der Reihenfolge des Bots (Qoda zuerst)."""
     rest = [dict(s, status="done" if s["rank"] == rank else s["status"]) for s in slots]
@@ -882,7 +887,7 @@ class DraftCog(commands.GroupCog, group_name="draft", group_description="Territo
             return
         role = qoda_role(draft, slot["tag"])
         rank_count = tt.count_for_rank(slot["rank"])
-        possible = self.map.max_possible(rank_count, taken_by(slots))
+        possible = self.map.max_possible(rank_count, taken_by(slots), reach=reach_of(slots))
         unavoidable = not possible                          # Regel 4.2 nicht mehr einzuhalten: trotzdem wählen lassen
         if unavoidable:
             possible = self.map.max_possible(rank_count, taken_by(slots), strict=False)
@@ -982,7 +987,7 @@ class DraftCog(commands.GroupCog, group_name="draft", group_description="Territo
         qoda_taken = [tid for s in slots if s["qoda"] == "A" and s["status"] == "done" for tid in picks_of(s)]
         async with self.search:
             picks = await asyncio.to_thread(suggest.suggest, self.map, mode, slot["count"], taken_by(slots),
-                                            slot["qoda"], qoda_taken, upcoming(draft, slots, rank))
+                                            slot["qoda"], qoda_taken, upcoming(draft, slots, rank), reach_of(slots))
         if not picks:
             await interaction.followup.send(tu(interaction, "draft_suggest_none"), ephemeral=True)
             return
@@ -1003,14 +1008,16 @@ class DraftCog(commands.GroupCog, group_name="draft", group_description="Territo
             await interaction.followup.send(_fit("\n".join(problems)), ephemeral=True)
             return
         qoda_taken = [tid for s in slots if s["qoda"] == "A" and s["status"] == "done" for tid in picks_of(s)]
-        strict = self.map.max_possible(slot["count"], taken) > 0
-        errors, hints = self.map.validate(picks, slot["count"], taken, slot["qoda"], qoda_taken, strict=strict)
+        reach = reach_of(slots)
+        strict = self.map.max_possible(slot["count"], taken, reach=reach) > 0
+        errors, hints = self.map.validate(picks, slot["count"], taken, slot["qoda"], qoda_taken, strict=strict,
+                                          reach=reach)
         if errors:
             await interaction.followup.send(_fit(tu(interaction, "draft_invalid", names=self.map.names(picks) or "–",
                                                    errors="\n".join(f"❌ {e}" for e in errors))), ephemeral=True)
             return
         lonely = self.map.lonely_t1(taken, set(picks))
-        stranded = [] if strict else self.map.stranded(taken, set(picks))
+        stranded = [] if strict else self.map.stranded(taken, set(picks), reach)
         embed = discord.Embed(title=tu(interaction, "draft_preview_title", tag=slot["tag"]),
                               description=(intro + "\n" if intro else "") +
                               tu(interaction, "draft_preview_text", names=self.map.names(picks)),
@@ -1044,9 +1051,12 @@ class DraftCog(commands.GroupCog, group_name="draft", group_description="Territo
                 return
             qoda_taken = [tid for s in slots if s["qoda"] == "A" and s["status"] == "done" for tid in picks_of(s)]
             taken = taken_by(slots)
-            strict = self.map.max_possible(slot["count"], taken) > 0
-            errors, _hints = self.map.validate(picks, slot["count"], taken, slot["qoda"], qoda_taken, strict=strict)
-            warn = self.map.lonely_t1(taken, set(picks)) + ([] if strict else self.map.stranded(taken, set(picks)))
+            reach = reach_of(slots)
+            strict = self.map.max_possible(slot["count"], taken, reach=reach) > 0
+            errors, _hints = self.map.validate(picks, slot["count"], taken, slot["qoda"], qoda_taken, strict=strict,
+                                               reach=reach)
+            warn = self.map.lonely_t1(taken, set(picks)) + ([] if strict else self.map.stranded(taken, set(picks),
+                                                                                                 reach))
             if errors or not set(warn) <= set(isolates):     # Stand hat sich geändert: neu prüfen lassen
                 await interaction.followup.send("\n".join(f"❌ {e}" for e in errors) or tu(interaction, "draft_recheck"),
                                                 ephemeral=True)
