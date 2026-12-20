@@ -65,6 +65,7 @@ class TranslationTest(unittest.TestCase):
             self.assertIn(f"**{tl(lang, 'btn_resubmit')}**", tl(lang, "reject_first"), lang)
             # Senat/Admirale/Regeländerung: Knopfnamen in den Hinweisen wie auf dem Knopf
             self.assertIn(f"**{tl(lang, 'rc_b_wording')}**", tl(lang, "rc_need_wording", section="1A"), lang)
+            self.assertIn(f'"{tl(lang, "rc_action_add")}"', tl(lang, "rules_err_label_changed"), lang)
             self.assertIn(f"**{tl(lang, 'prop_b_ai')}**", tl(lang, "prop_ai_bad_answer"), lang)
             self.assertIn(f"**{tl(lang, 'prop_b_edit')}**", tl(lang, "prop_ai_bad_answer"), lang)
             self.assertIn(f"**{tl(lang, 'prop_b_rule')}**", tl(lang, "prop_rule_switch", rules="RoE"), lang)

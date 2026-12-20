@@ -714,7 +714,7 @@ T = {
     "rules_err_empty_text": "the wording is empty.",
     "rules_err_unchanged": "the wording is the same as now.",
     "rules_err_label_taken": "this label already exists.",
-    "rules_err_label_changed": "a change keeps the section's label - to add a new point use \"Add a new section\".",
+    "rules_err_label_changed": "a change keeps the section's label - to add a new point use \"Add a new section after it\".",
     "rules_err_code_fence": "no code blocks (```) in the wording.",
     "rules_err_block_too_long": "a section does not fit into one Discord post.",
     "rules_err_unknown_section": "unknown section.",
