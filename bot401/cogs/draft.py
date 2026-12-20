@@ -924,6 +924,8 @@ class DraftCog(commands.GroupCog, group_name="draft", group_description="Territo
                 await self._admin(guild, t("draft_log_no_pick", tag=slot["tag"], rank=slot["rank"]))
                 await self.write_sheet(draft_id)
                 continue
+            if await self.auto_assign(guild, draft, slots, slot, role, possible, strict=not unavoidable):
+                continue
             deadline = time.time() + self.hours() * HOUR
             if not await db.update_slot(draft_id, slot["rank"], only_if={"status": "waiting"},
                                         status="active", deadline=deadline, qoda=role,
@@ -935,6 +937,38 @@ class DraftCog(commands.GroupCog, group_name="draft", group_description="Territo
                                  note=("draft_turn_unavoidable", {}) if unavoidable and possible else None)
             await self.write_sheet(draft_id)
             return
+
+    async def auto_assign(self, guild: discord.Guild, draft: dict, slots: List[dict], slot: dict, role: Optional[str],
+                          count: int, strict: bool) -> bool:
+        """Letzte Allianz mit genau einer gültigen Auswahl: ohne Zug, Ping und Frist direkt zuteilen (To-do 38,
+        Nutzer 2026-12-19: nur der letzte Rang). Gleiche Prüfung wie bei einer Abgabe (strict/reach, Qoda)."""
+        if any(s["status"] == "waiting" and s["rank"] != slot["rank"] for s in slots):
+            return False
+        taken = taken_by(slots)
+        qoda_taken = [tid for s in slots if s["qoda"] == "A" and s["status"] == "done" for tid in picks_of(s)]
+        options = await asyncio.to_thread(suggest.candidates, self.map, count, taken, role, qoda_taken,
+                                          strict=strict, reach=reach_of(slots))
+        if len(options) != 1:
+            return False
+        picks = sorted(options[0])
+        if not await db.update_slot(draft["id"], slot["rank"], only_if={"status": "waiting"}, status="done",
+                                    picks=json.dumps(picks), picked_at=time.time(), picked_by=None, deadline=None,
+                                    qoda=role, count=count):
+            return False
+        slots = await db.draft_slots(draft["id"])
+        names = self.map.names(picks)
+        await self._admin(guild, t("draft_log_auto", tag=slot["tag"], rank=slot["rank"], names=names))
+
+        def build(lang):
+            lines = [tl(lang, "draft_auto_text", names=names), tl(lang, "draft_map_link", url=self.link(draft, slots))]
+            embed = discord.Embed(title=tl(lang, "draft_auto_title", tag=slot["tag"], rank=slot["rank"]),
+                                  description="\n".join(lines), color=discord.Color.green())
+            embed.set_image(url="attachment://map.png")
+            return None, embed
+
+        await self.post(guild, build, image=await self.image(slots, picks, f"Season {draft['season']}"))
+        await self.write_sheet(draft["id"])
+        return True
 
     async def post_turn(self, guild: discord.Guild, draft: dict, slot: dict, slots: List[dict], reduced=False,
                         note: Optional[Tuple[str, dict]] = None):

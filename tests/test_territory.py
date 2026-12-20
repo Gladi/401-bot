@@ -159,10 +159,11 @@ class RuleTests(unittest.TestCase):
         self.assertEqual(M.lonely_t1(set(), {I["A"], I["B"]}), [])
         self.assertEqual(M.lonely_t1({I["A"]}, {I["E"], I["F"]}), [I["H"]])
 
-    def test_capture_order_hint(self):
-        hints = M.validate([I["D"], I["C"], I["B"]], 3, set())[1]
-        self.assertFalse(any("Capture order" in h for h in hints))
-        self.assertEqual(M.capture_order_problems({I["A"], I["B"], I["C"]}), [])
+    def test_no_capture_order_hint(self):
+        """To-do 33: im Spiel reicht T1 + zusammenhängend, es gibt keine Tier-Stufen-Regel -> kein Hinweis mehr."""
+        for picks in ([I["D"], I["C"], I["B"]], [I["A"], I["B"], I["C"]]):
+            hints = M.validate(picks, 3, set())[1]
+            self.assertFalse(any("Capture order" in h for h in hints), picks)
 
 
 if __name__ == "__main__":

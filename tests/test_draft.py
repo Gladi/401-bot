@@ -274,6 +274,47 @@ class NoPickTests(unittest.TestCase):
         c.post_turn.assert_not_awaited()
         c.finish.assert_awaited_once()
 
+    def test_last_rank_with_one_choice_is_assigned_without_turn(self):
+        """To-do 38: letzte Allianz, genau eine gültige Auswahl -> direkt zugeteilt, kein Ping, keine Frist."""
+        db.init()
+        did = db.create_draft_sync(54, "14", "202612242000", [(17, "VQN", 2), (18, "DZG", 2)])
+        db.update_draft_sync(did, status="running")
+        db.update_slot_sync(did, 17, status="done", picks=json.dumps(["10", "11"]), picked_at=1.0)
+        c, ch = self.cog(1), self.channel()
+        c.post, c.image, c.link = AsyncMock(), AsyncMock(return_value=None), MagicMock(return_value="x")
+        c.map.names = MagicMock(return_value="Qeyma")
+        with unittest.mock.patch.object(draft, "_channel", return_value=ch), \
+                unittest.mock.patch.object(draft.suggest, "candidates", return_value=[frozenset({"30"})]):
+            asyncio.run(c.next_turn(MagicMock(id=54), did))
+        s = {x["rank"]: (x["status"], x["picks"], x["picked_by"], x["deadline"]) for x in db.draft_slots_sync(did)}
+        self.assertEqual(s[18], ("done", '["30"]', None, None))
+        c.post_turn.assert_not_awaited()
+        c.post.assert_awaited_once()
+        self.assertIn("only one valid selection", c._admin.await_args.args[1])
+        c.finish.assert_awaited_once()
+
+    def test_one_choice_but_others_still_waiting_gets_a_normal_turn(self):
+        db.init()
+        did = db.create_draft_sync(55, "14", "202612242000", [(16, "NOX", 2), (17, "VQN", 2), (18, "DZG", 2)])
+        db.update_draft_sync(did, status="running")
+        db.update_slot_sync(did, 16, status="done", picks=json.dumps(["10"]), picked_at=1.0)
+        for options in ([frozenset({"30"})], [frozenset({"30"}), frozenset({"31"})]):
+            c = self.cog(1)
+            with unittest.mock.patch.object(draft, "_channel", return_value=self.channel()), \
+                    unittest.mock.patch.object(draft.suggest, "candidates", return_value=options):
+                asyncio.run(c.next_turn(MagicMock(id=55), did))
+            c.post_turn.assert_awaited_once()                         # Rang 17: 18 wartet noch -> normaler Zug
+            db.update_slot_sync(did, 17, status="done", picks=json.dumps(["20"]), picked_at=2.0)
+            if len(options) == 1:
+                db.update_slot_sync(did, 17, status="waiting", picks="[]", picked_at=None)
+        c = self.cog(1)                                               # letzter Rang mit zwei Möglichkeiten: Zug
+        with unittest.mock.patch.object(draft, "_channel", return_value=self.channel()), \
+                unittest.mock.patch.object(draft.suggest, "candidates",
+                                           return_value=[frozenset({"30"}), frozenset({"31"})]):
+            asyncio.run(c.next_turn(MagicMock(id=55), did))
+        c.post_turn.assert_awaited_once()
+        self.assertEqual(db.draft_slots_sync(did)[-1]["status"], "active")
+
     def undo(self, c, did, ch, gid):
         inter = MagicMock(guild_id=gid, guild=MagicMock(id=gid), user=MagicMock(mention="<@1>"))
         inter.response.send_message = AsyncMock()

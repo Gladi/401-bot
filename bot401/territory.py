@@ -217,26 +217,6 @@ class TerritoryMap:
                     todo.append(n)
         return {t for t in free - set(dist) if self.territories[t].tier >= 2}
 
-    def capture_order_problems(self, tids: Set[str]) -> List[str]:
-        """Einnahme-Reihenfolge wie auf territory.lol: von einem T1 aus, jedes weitere angrenzend und höchstens ein Tier
-        über dem bisher höchsten (Qoda ausgenommen). Liefert Gebiete, die so nicht erreichbar sind (nur Hinweis)."""
-        if not tids:
-            return []
-        best: Set[str] = set()
-        for start in (t for t in tids if self.territories[t].tier == 1):
-            done, top = {start}, 1
-            while True:
-                cand = [t for t in tids - done if self.territories[t].neighbors & done
-                        and (t == QODA_ID or self.territories[t].tier <= top + 1)]
-                if not cand:
-                    break
-                pick = min(cand, key=lambda t: self.territories[t].tier)
-                done.add(pick)
-                top = max(top, self.territories[pick].tier)
-            if len(done) > len(best):
-                best = done
-        return sorted(tids - best) if best else []
-
     def validate(self, picks: Sequence[str], count: int, taken: Set[str], qoda: Optional[str] = None,
                  qoda_taken: Iterable[str] = (), strict: bool = True,
                  reach: Optional[int] = None) -> Tuple[List[str], List[str]]:
@@ -274,10 +254,7 @@ class TerritoryMap:
             errors.append(f"Rule 4.2: {self.names(new_isolated)} would be left isolated - nobody could claim it.")
         if not errors:
             hints += self.hints(taken, chosen)
-            late = self.capture_order_problems(chosen)
-            if late:
-                hints.append(f"Capture order: {self.names(late)} can only be taken after a neighbouring territory of "
-                             f"the tier below.")
+            # Keine Einnahme-Reihenfolge nach Tiers mehr (To-do 33, Nutzer 2026-12-18): im Spiel reicht T1 + zusammenhängend.
         return errors, hints
 
     def stranded(self, taken: Set[str], chosen: Set[str], reach: Optional[int] = None) -> List[str]:

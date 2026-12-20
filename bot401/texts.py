@@ -319,6 +319,9 @@ T = {
                            "the name or your territory.lol link - or let the bot suggest a selection (🤝 community or "
                            "⛏️ isogenite), you confirm it afterwards.",
     "draft_turn_reduced_one": "ℹ️ Only 1 territory is still possible for rank {rank} with the free territories.",
+    "draft_auto_title": "🗺️ [{tag}] - assigned automatically (rank {rank})",
+    "draft_auto_text": "Only one valid selection was left: **{names}**. The bot assigned it directly, without a turn.",
+    "draft_log_auto": "🤖 [{tag}] (rank {rank}) had only one valid selection left and got it automatically: {names}.",
     "draft_turn_qoda_a": "👑 Alliance A (rule 3.5.2): Qoda + Framtid **or** Duportas, then the rest.",
     "draft_turn_qoda_b": "👑 Alliance B (rule 3.5.3): Nujord + the remaining one of Framtid/Duportas, then the rest.",
     "draft_turn_qoda_first": "👑 You hold the Qoda claim and pick first.",

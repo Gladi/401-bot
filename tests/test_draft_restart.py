@@ -149,7 +149,7 @@ class MidSlotRestartTests(unittest.TestCase):
         async def scenario():
             await db.set_config(guild.id, {"channel_territory": "9001"})
             did = await db.create_draft(guild.id, "14", "2026-12-14",
-                                        [(5, "HAV", 1), (6, "KØRN", 1)], None, None)
+                                        [(5, "HAV", 1), (6, "KØRN", 1), (7, "FOX", 1)], None, None)
             await db.update_draft(did, status="running")
             await db.update_slot(did, 5, status="done", picks=json.dumps(["101"]), picked_at=time.time() - 10)
 
