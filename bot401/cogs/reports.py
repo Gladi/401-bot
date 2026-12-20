@@ -14,6 +14,8 @@ Abschluss (Paket 5, nur Allianz-Foren): Buttons unter der Meldung - "Under inves
 Tag "Under Investigation") und "Mark as resolved" (beide Seiten). Danach fragt der Bot die andere Seite im Thread
 (Ping ihrer Diplomaten) mit "Agree"/"Decline"; erst mit Zustimmung ist die Meldung gelöst: Tag "Resolved", Blatt
 "RoE Reports" Status/Datum, Thread archiviert und gesperrt. Decline (Grund optional) verwirft die Anfrage.
+Wer "Mark as resolved" drückt, wählt einen Grund (RESOLUTIONS, bei "Other" mit eigenem Text, To-do 35); er steht in der
+Anfrage, im Thread, im Log und in Spalte "Resolution" - automatische Abschlüsse: "No answer" / "Inactive".
 
 Fristen (Paket 6, Blatt Config): ohne Antwort auf "Mark as resolved" nach 7 Tagen gelöst (3 Tage vorher Erinnerung);
 14 Tage ohne Aktivität (Nachricht eines Menschen oder Button) -> als "unsolved" geschlossen (3 Tage vorher Warnung an
@@ -45,6 +47,10 @@ MAX_FILES = 5
 MAX_BYTES = MAX_UPLOAD_BYTES
 NOTICE_DAYS = 3                      # so viele Tage vor Ablauf einer Frist warnt/erinnert der Bot
 DAY = 86400
+RESOLUTIONS = {                      # Wert (Sheet/Log, Englisch) -> Textschlüssel der Auswahl
+    "Apology Sent": "res_apology", "False Report/Unrelated": "res_false", "Player Kicked/Left Alliance": "res_kicked",
+    "Proven 0-Node": "res_zero", "Other": "res_other"}
+OTHER_MAX = 200
 
 
 @dataclass
@@ -216,6 +222,42 @@ class DeclineModal(discord.ui.Modal):
         log.exception("Ablehnen fehlgeschlagen", exc_info=error)
         send = interaction.followup.send if interaction.response.is_done() else interaction.response.send_message
         await send(tu(interaction, "error"), ephemeral=True)
+
+
+class ResolveModal(discord.ui.Modal):
+    """Grund für "Mark as resolved" - Pflicht; bei "Other" auch ein eigener Text."""
+
+    def __init__(self, cog: "ReportsCog", report_id: int, lang: str = "en"):
+        super().__init__(title=tl(lang, "resolve_title"), timeout=600)
+        self.cog, self.report_id, self.lang = cog, report_id, lang
+        self.reason = discord.ui.Select(required=True, min_values=1, max_values=1, options=[
+            discord.SelectOption(label=tl(lang, key), value=value) for value, key in RESOLUTIONS.items()])
+        self.details = discord.ui.TextInput(style=discord.TextStyle.short, required=False, max_length=OTHER_MAX)
+        self.add_item(discord.ui.Label(text=tl(lang, "resolve_reason"), component=self.reason))
+        self.add_item(discord.ui.Label(text=tl(lang, "resolve_details"), description=tl(lang, "resolve_details_hint"),
+                                       component=self.details))
+
+    async def on_submit(self, interaction: discord.Interaction):
+        details = " ".join((self.details.value or "").split())
+        reason = self.reason.values[0] if self.reason.values else ""
+        if reason not in RESOLUTIONS or (reason == "Other" and not details):
+            await interaction.response.send_message(tu(interaction, "resolve_other_missing"), ephemeral=True)
+            return
+        await interaction.response.defer()
+        await self.cog.create_close(interaction, self.report_id, resolution_text(reason, details))
+
+    async def on_error(self, interaction: discord.Interaction, error: Exception):
+        log.exception("Abschluss-Anfrage fehlgeschlagen", exc_info=error)
+        send = interaction.followup.send if interaction.response.is_done() else interaction.response.send_message
+        await send(tu(interaction, "error"), ephemeral=True)
+
+
+def resolution_text(reason: str, details: str = "") -> str:
+    """Gespeicherter Grund: fester Wert, bei "Other" der eigene Text ("Other: …"); Zusatztext sonst angehängt."""
+    details = plain(details)[:OTHER_MAX]
+    if reason == "Other":
+        return f"Other: {details}"
+    return f"{reason} - {details}" if details else reason
 
 
 def other(side: str) -> str:
@@ -442,11 +484,26 @@ class ReportsCog(commands.Cog):
             await interaction.response.send_message(
                 tu(interaction, "resolve_denied", a=report["reporter_tag"], b=report["target_tag"]), ephemeral=True)
             return
-        request_id = await db.create_close_request(report_id, side, interaction.user.id)
-        if request_id is None:
+        if await db.open_close_request(report_id):
             await interaction.response.send_message(tu(interaction, "resolve_pending"), ephemeral=True)
             return
-        await interaction.response.defer()
+        await interaction.response.send_modal(ResolveModal(self, report_id, lang_of(interaction.locale)))
+
+    async def create_close(self, interaction: discord.Interaction, report_id: int, resolution: str):
+        """Nach dem Formular: Rechte und Status erneut prüfen, dann die andere Seite fragen."""
+        report = await db.get_report(report_id)
+        if report is None or report["status"] not in ("open", "progress"):
+            await interaction.followup.send(tu(interaction, "report_closed"), ephemeral=True)
+            return
+        side = await self.side_of(interaction.guild_id, interaction.user.id, report)
+        if side is None:
+            await interaction.followup.send(
+                tu(interaction, "resolve_denied", a=report["reporter_tag"], b=report["target_tag"]), ephemeral=True)
+            return
+        request_id = await db.create_close_request(report_id, side, interaction.user.id, resolution)
+        if request_id is None:
+            await interaction.followup.send(tu(interaction, "resolve_pending"), ephemeral=True)
+            return
         await db.update_report(report_id, last_activity=time.time())
         guild = interaction.guild
         other_tag = self.side_tag(report, other(side))
@@ -457,7 +514,7 @@ class ReportsCog(commands.Cog):
         thread = await self._thread(guild, report)
         message = await thread.send(
             t("resolve_asked", user=interaction.user.mention, tag=self.side_tag(report, side), other=other_tag,
-              ping=" ".join(f"<@{u}>" for u in ping) or f"[{other_tag}]"),
+              ping=" ".join(f"<@{u}>" for u in ping) or f"[{other_tag}]", reason=resolution),
             view=view, allowed_mentions=discord.AllowedMentions(everyone=False, roles=False, users=[discord.Object(u) for u in ping]))
         await db.set_close_message(request_id, message.id)
 
@@ -525,6 +582,8 @@ class ReportsCog(commands.Cog):
         silent = user is None
         other_tag = self.side_tag(report, other(request["side"]))
         days = self.setting("answer_days")
+        proposed = request.get("resolution") or "not given"
+        resolution = f"No answer (proposed: {proposed})" if silent else proposed
         if message is not None:
             note = t("resolve_no_answer") if silent else t("resolve_agreed", user=user.mention)
             try:
@@ -539,7 +598,7 @@ class ReportsCog(commands.Cog):
                 pass
             text = t("resolved_silent", other=other_tag, days=days) if silent else \
                 t("resolved_posted", a=report["reporter_tag"], b=report["target_tag"])
-            await thread.send(text, allowed_mentions=NONE_MENTIONS)
+            await thread.send(text + "\n" + t("resolution_line", reason=resolution), allowed_mentions=NONE_MENTIONS)
             await self._set_status_tag(thread, "resolved")
             try:
                 await thread.edit(archived=True, locked=True, reason=f"401-Bot: {db.public_id(report['id'])} resolved")
@@ -547,12 +606,14 @@ class ReportsCog(commands.Cog):
                 log.warning("Thread %s nicht archivierbar: %s", thread.id, exc)
         if self.sheet:
             await self.sheet.queue_cells(sheets.REPORTS, db.public_id(report["id"]), {
-                "Status": "resolved (no answer)" if silent else "resolved", "Resolved on": now.strftime("%Y-%m-%d")})
+                "Status": "resolved (no answer)" if silent else "resolved", "Resolved on": now.strftime("%Y-%m-%d"),
+                "Resolution": resolution})
         how = t("rlog_how_silent", other=other_tag, days=days) if silent else t("rlog_how_agreed")
         await self._log(guild, await db.get_config(guild.id), logs.embed(t("rlog_t_resolved"), logs.GREEN, [
             (t("rlog_f_id"), db.public_id(report["id"]), True),
             (t("rlog_f_sides"), f"[{report['reporter_tag']}] ↔ [{report['target_tag']}]", True),
-            (t("rlog_f_thread"), thread.mention if thread else None, True), (t("rlog_f_how"), how, False)]))
+            (t("rlog_f_thread"), thread.mention if thread else None, True), (t("rlog_f_how"), how, False),
+            (t("rlog_f_resolution"), resolution, False)]))
 
     @property
     def unrepresented_days(self) -> int:
@@ -675,11 +736,13 @@ class ReportsCog(commands.Cog):
             log.warning("Thread %s nicht archivierbar: %s", thread.id, exc)
         if self.sheet:
             await self.sheet.queue_cells(sheets.REPORTS, db.public_id(report["id"]),
-                                         {"Status": f"unsolved (no activity for {days} days)"})
+                                         {"Status": f"unsolved (no activity for {days} days)",
+                                          "Resolution": "Inactive"})
         await self._log(guild, await db.get_config(guild.id), logs.embed(t("rlog_t_unsolved"), logs.GREY, [
             (t("rlog_f_id"), db.public_id(report["id"]), True),
             (t("rlog_f_sides"), f"[{report['reporter_tag']}] ↔ [{report['target_tag']}]", True),
-            (t("rlog_f_thread"), thread.mention, True), (t("vlog_f_reason"), t("rlog_why_inactive", days=days), False)]))
+            (t("rlog_f_thread"), thread.mention, True), (t("vlog_f_reason"), t("rlog_why_inactive", days=days), False),
+            (t("rlog_f_resolution"), "Inactive", False)]))
 
     async def delete_closed(self, now: float) -> int:
         """Gelöste/ungelöste Beiträge nach der Frist löschen - Sheet und Log behalten die Meldung."""

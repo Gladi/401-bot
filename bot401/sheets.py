@@ -28,7 +28,7 @@ HEADERS = {
                 "Deputy Discord ID"],
     ROLES: ["Alliance", "Discord name", "Discord ID", "Role", "Given by", "Given on"],
     REPORTS: ["ID", "Date", "Reporting alliance", "Reporter", "Offending alliance", "Player", "Has forum", "Rule",
-              "Status", "Resolved on"],                   # kein Link: der Thread wird nach dem Abschluss gelöscht
+              "Status", "Resolved on", "Resolution"],                   # kein Link: der Thread wird nach dem Abschluss gelöscht
     MEMBERS: ["Discord name", "Discord ID", "In-game name", "Alliance", "Server", "Verified on", "Verified by"],
     TERRITORY: ["Rank", "Territories", "Alliance", "Picks", "Status"],
     QODA: ["Season", "Alliance A", "Alliance B", "Passed", "Note"],

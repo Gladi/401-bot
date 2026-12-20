@@ -158,7 +158,8 @@ MIGRATIONS = {                                           # neue Spalten in vorha
     "verifications": {"kind": "TEXT NOT NULL DEFAULT 'verify'",       # verify / name (manuelle Prüfung)
                       "lang": "TEXT"},                                  # Discord-Sprache der Person (en, de, ...)
     "reports": {"last_activity": "REAL", "warned_at": "REAL", "deleted_at": "REAL"},
-    "close_requests": {"reminded_at": "REAL"},
+    "close_requests": {"reminded_at": "REAL",
+                       "resolution": "TEXT"},                     # Grund des Abschlusses (vom Antragsteller)
     "drafts": {"final_message_id": "INTEGER", "corrected_at": "REAL",     # Abschluss-Post, letzte Korrektur
                "begin_at": "REAL",                                   # geplanter Start (/draft start draft_start)
                "paused_remind": "REAL",                     # Pause: Restzeit bis zur Erinnerung des Zugs
@@ -572,13 +573,13 @@ def set_reminded_sync(request_id: int, when: float):
         conn.execute("UPDATE close_requests SET reminded_at = ? WHERE id = ?", (when, request_id))
 
 
-def create_close_request_sync(report_id: int, side: str, requested_by: int) -> Optional[int]:
-    """Neue Abschluss-Anfrage; None, wenn schon eine offen ist."""
+def create_close_request_sync(report_id: int, side: str, requested_by: int, resolution: str = "") -> Optional[int]:
+    """Neue Abschluss-Anfrage mit Grund; None, wenn schon eine offen ist."""
     with _conn() as conn:
         if conn.execute("SELECT 1 FROM close_requests WHERE report_id = ? AND state = 'open'", (report_id,)).fetchone():
             return None
-        cur = conn.execute("INSERT INTO close_requests (report_id, side, requested_by, created_at) VALUES (?, ?, ?, ?)",
-                           (report_id, side, requested_by, time.time()))
+        cur = conn.execute("INSERT INTO close_requests (report_id, side, requested_by, created_at, resolution) "
+                           "VALUES (?, ?, ?, ?, ?)", (report_id, side, requested_by, time.time(), resolution))
         return cur.lastrowid
 
 

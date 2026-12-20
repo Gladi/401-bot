@@ -225,7 +225,7 @@ T = {
     "progress_posted": "🔎 **[{tag}]** is looking into this ({user}).",
     "resolve_denied": "🔒 Only the Diplomats, Admiral or Vice Admiral of **[{a}]** or **[{b}]** can close this report.",
     "resolve_pending": "ℹ️ There is already an open request to close this report - waiting for the other side.",
-    "resolve_asked": "✅ {user} (**[{tag}]**) proposes to close this report as resolved.\n{ping} - "
+    "resolve_asked": "✅ {user} (**[{tag}]**) proposes to close this report as resolved.\n📋 Reason: **{reason}**\n{ping} - "
                      "**[{other}]**, do you agree?",
     "resolve_self": "🔒 You asked to close this report - someone else from the other alliance has to answer.",
     "resolve_other_side": "🔒 Only **[{tag}]** (the other side) can answer this request.",
@@ -241,6 +241,12 @@ T = {
                         "{left} day(s) - write here or use the buttons to keep it open.",
     "inactive_closed": "⌛ Closed as **unsolved** - no activity for {days} days. The thread is locked now.",
     "decline_title": "Decline closing", "decline_reason": "Reason (optional)",
+    "resolution_line": "📋 Reason: **{reason}**",
+    "resolve_title": "Mark as resolved", "resolve_reason": "Why is this report resolved?",
+    "resolve_details": "Details", "resolve_details_hint": "Required for \"Other\", optional otherwise.",
+    "resolve_other_missing": "⚠️ Please describe the reason when you pick **Other** - nothing was sent.",
+    "res_apology": "Apology sent", "res_false": "False report / unrelated", "res_kicked": "Player kicked / left alliance",
+    "res_zero": "Proven 0-node", "res_other": "Other (describe below)",
     # RoE-Bestätigung
     "roe_not_configured": "⚠️ The RoE confirmation is not set up yet - please contact an admin.",
     "roe_denied": "🔒 Only the Admiral or Vice Admiral of an alliance registered with the bot, or a Commodore assigned by "
@@ -480,7 +486,7 @@ T = {
     "rlog_f_todo": "🛠️ To do",
     "rlog_forum": "alliance forum", "rlog_unrepresented": "unrepresented forum",
     "rlog_unrep_nobody": "unrepresented forum (alliance has nobody registered - not RoE compliant)",
-    "rlog_how_agreed": "both sides agreed", "rlog_how_silent": "no answer from [{other}] within {days} days",
+    "rlog_f_resolution": "📋 Resolution", "rlog_how_agreed": "both sides agreed", "rlog_how_silent": "no answer from [{other}] within {days} days",
     "rlog_why_inactive": "no activity for {days} days", "rlog_why_deleted": "closed {days} days ago - the sheet keeps it",
     "rlog_forum_todo": "create `{name}` by hand in the RoE reports category",
     "rolelog_member_ranked": "main rank replaces Member", "rolelog_member_unranked": "no main rank anymore",
