@@ -60,6 +60,12 @@ class NameAndLinkTests(unittest.TestCase):
             return "https://territory.lol/?d=" + base64.urlsafe_b64encode(raw.encode()).decode().rstrip("=")
         first = tt._b36(M.order.index(I["A"]))
         self.assertEqual(M.decode_link(link(f"401|000000000000|A,B,0,0,{first}")), {"A,B": [I["A"]]})
+        saved = M.order                                  # Basis 36 in Großbuchstaben ("B" = 11, Gemini R28 d)
+        try:
+            M.order = list(saved) + [f"X{i}" for i in range(5)]
+            self.assertEqual(M.decode_link(link("401|000000000000|A,0,0,B"))["A"], ["X1"])
+        finally:
+            M.order = saved
         for bad in ("-1--2", "1--2", "zz", "1-", "x!"):
             with self.assertRaises(ValueError, msg=bad):
                 M.decode_link(link(f"401|000000000000|ABC,0,0,{bad}"))

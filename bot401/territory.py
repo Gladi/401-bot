@@ -175,7 +175,7 @@ class TerritoryMap:
             name = unquote(",".join(cols[:-3]))         # Name mit rohem Komma: die letzten drei Spalten sind fest
             tids = []
             for token in cols[-1].split("-") if cols[-1] else []:
-                token = re.sub(r"[({].*$", "", token)
+                token = re.sub(r"[({].*$", "", token).lower()  # Basis 36: Groß-/Kleinschreibung egal
                 if not re.fullmatch(r"[0-9a-z]+", token):   # "-1--2", leere Stücke, Fremdzeichen: kaputter Link
                     raise ValueError("index")
                 number = int(token, 36)

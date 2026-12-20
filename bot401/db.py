@@ -702,12 +702,16 @@ def draft_slots_sync(draft_id: int) -> List[dict]:
                                                     (draft_id,))]
 
 
-def update_slot_sync(draft_id: int, rank: int, **fields):
-    if set(fields) - SLOT_FIELDS:
+def update_slot_sync(draft_id: int, rank: int, only_if: Optional[dict] = None, **fields) -> bool:
+    """only_if: Spalte -> erwarteter Wert; nur dann ändern (verhindert doppelte Zug-Aktivierung)."""
+    only_if = only_if or {}
+    if set(fields) - SLOT_FIELDS or set(only_if) - SLOT_FIELDS:
         raise ValueError(fields)
     with _conn() as conn:
-        conn.execute(f"UPDATE draft_slots SET {', '.join(f'{k} = ?' for k in fields)} WHERE draft_id = ? AND rank = ?",
-                     (*fields.values(), draft_id, rank))
+        cur = conn.execute(f"UPDATE draft_slots SET {', '.join(f'{k} = ?' for k in fields)} WHERE draft_id = ? AND rank = ?"
+                           + "".join(f" AND {k} = ?" for k in only_if),
+                           (*fields.values(), draft_id, rank, *only_if.values()))
+        return cur.rowcount == 1
 
 
 def swap_slots_sync(draft_id: int, rank_a: int, rank_b: int):

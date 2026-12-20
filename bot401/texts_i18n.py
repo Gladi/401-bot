@@ -1173,6 +1173,10 @@ TR_MIRROR = {
                            "die Namen oder euren territory.lol-Link ein – oder lasst den Bot eine Auswahl vorschlagen "
                            "(🤝 community oder ⛏️ isogenite), die ihr danach bestätigt.",
         "draft_turn_reduced": "ℹ️ Mit den freien Gebieten sind für Rang {rank} nur noch {count} Gebiete möglich.",
+        "draft_turn_text_one": "Bitte wählt **1 Gebiet** bis {when} ({rel}). Klickt auf **Submit territories** und gebt "
+                               "den Namen oder euren territory.lol-Link ein – oder lasst den Bot eine Auswahl vorschlagen "
+                               "(🤝 community oder ⛏️ isogenite), die ihr danach bestätigt.",
+        "draft_turn_reduced_one": "ℹ️ Mit den freien Gebieten ist für Rang {rank} nur noch 1 Gebiet möglich.",
         "draft_turn_qoda_a": "👑 Allianz A (Regel 3.5.2): Qoda + Framtid **oder** Duportas, danach der Rest.",
         "draft_turn_qoda_b": "👑 Allianz B (Regel 3.5.3): Nujord + das übrige von Framtid/Duportas, danach der Rest.",
         "draft_turn_qoda_first": "👑 Ihr habt den Qoda-Anspruch und wählt zuerst.",

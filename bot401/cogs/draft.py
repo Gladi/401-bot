@@ -663,15 +663,18 @@ class DraftCog(commands.GroupCog, group_name="draft", group_description="Territo
                 did = await db.create_draft(guild.id, plan["season"], plan["when"], plan["slots"], plan["a"], plan["b"],
                                             launching=True)
                 self.launching.add(did)
-        when = f"<t:{int(plan['begin_at'])}:F>" if plan["begin_at"] else ""
-        if plan["early"]:
-            await self._admin(guild, t("draft_log_early", season=plan["season"], user=user,
-                                       day=f"<t:{int(plan['rule_day'])}:D>"))
         if plan["begin_at"]:
+            when = f"<t:{int(plan['begin_at'])}:F>"
+            if plan["early"]:
+                await self._admin(guild, t("draft_log_early", season=plan["season"], user=user,
+                                           day=f"<t:{int(plan['rule_day'])}:D>"))
             await self._admin(guild, t("draft_log_scheduled", season=plan["season"], user=user, when=when))
             await interaction.followup.send(t("draft_scheduled", when=when), ephemeral=True)
             return
         try:
+            if plan["early"]:
+                await self._admin(guild, t("draft_log_early", season=plan["season"], user=user,
+                                           day=f"<t:{int(plan['rule_day'])}:D>"))
             await self._admin(guild, t("draft_log_started", season=plan["season"], user=user))
             await self.kickoff(guild, did, cleared)
         except Exception as exc:  # noqa: BLE001
@@ -690,13 +693,12 @@ class DraftCog(commands.GroupCog, group_name="draft", group_description="Territo
                 return
             self.launching.add(draft["id"])
         try:
-            async with self.start_lock:
-                try:
-                    await self.load_map(refresh=True)
-                    cleared = await self.reset_channels(guild, await db.get_config(guild.id))
-                except Exception as exc:  # noqa: BLE001 - nicht still hängen bleiben und nicht wiederholen
-                    await self.start_failed(guild, draft, exc)
-                    return
+            try:
+                await self.load_map(refresh=True)
+                cleared = await self.reset_channels(guild, await db.get_config(guild.id))
+            except Exception as exc:  # noqa: BLE001 - nicht still hängen bleiben und nicht wiederholen
+                await self.start_failed(guild, draft, exc)
+                return
             await self._admin(guild, t("draft_log_launched", season=draft["season"]))
             try:
                 await self.kickoff(guild, draft["id"], cleared)
@@ -895,37 +897,44 @@ class DraftCog(commands.GroupCog, group_name="draft", group_description="Territo
 
     # ---------- Zug ----------
     async def next_turn(self, guild: discord.Guild, draft_id: int):
-        draft = await db.get_draft(draft_id)
-        if draft["status"] != "running":
-            return
-        slots = await db.draft_slots(draft_id)
-        if any(s["status"] == "active" for s in slots):
-            return
-        slot = next_slot(draft, slots)
-        if slot is None:
-            await self.finish(guild, draft_id)
-            return
-        role = qoda_role(draft, slot["tag"])
-        rank_count = tt.count_for_rank(slot["rank"])
-        possible = self.map.max_possible(rank_count, taken_by(slots), reach=reach_of(slots))
-        unavoidable = not possible                          # Regel 4.2 nicht mehr einzuhalten: trotzdem wählen lassen
-        if unavoidable:
-            possible = self.map.max_possible(rank_count, taken_by(slots), strict=False)
-        if not possible:                    # kein freies T1 mehr: kein Zug, den niemand lösen kann (/draft undo holt zurück)
-            await db.update_slot(draft_id, slot["rank"], status=NO_T1, deadline=None, qoda=role)
-            await self.say(guild, "draft_no_pick", tag=slot["tag"], rank=slot["rank"])
-            await self._admin(guild, t("draft_log_no_pick", tag=slot["tag"], rank=slot["rank"]))
+        """Nächsten Zug öffnen. Ein Platz wird nur aktiviert, wenn er noch wartet (only_if) - so öffnen ein Neustart
+        und eine parallele Aktion nie denselben Zug zweimal (Gemini R28/R29). Schleife statt Rekursion bei NO_T1."""
+        while True:
+            draft = await db.get_draft(draft_id)
+            if not draft or draft["status"] != "running":
+                return
+            slots = await db.draft_slots(draft_id)
+            if any(s["status"] == "active" for s in slots):
+                return
+            slot = next_slot(draft, slots)
+            if slot is None:
+                await self.finish(guild, draft_id)
+                return
+            role = qoda_role(draft, slot["tag"])
+            rank_count = tt.count_for_rank(slot["rank"])
+            possible = self.map.max_possible(rank_count, taken_by(slots), reach=reach_of(slots))
+            unavoidable = not possible                      # Regel 4.2 nicht mehr einzuhalten: trotzdem wählen lassen
+            if unavoidable:
+                possible = self.map.max_possible(rank_count, taken_by(slots), strict=False)
+            if not possible:                # kein freies T1 mehr: kein Zug, den niemand lösen kann (/draft undo holt zurück)
+                if not await db.update_slot(draft_id, slot["rank"], only_if={"status": "waiting"},
+                                            status=NO_T1, deadline=None, qoda=role):
+                    return
+                await self.say(guild, "draft_no_pick", tag=slot["tag"], rank=slot["rank"])
+                await self._admin(guild, t("draft_log_no_pick", tag=slot["tag"], rank=slot["rank"]))
+                await self.write_sheet(draft_id)
+                continue
+            deadline = time.time() + self.hours() * HOUR
+            if not await db.update_slot(draft_id, slot["rank"], only_if={"status": "waiting"},
+                                        status="active", deadline=deadline, qoda=role,
+                                        count=possible, remind_at=self.remind_at()):
+                return
+            slots = await db.draft_slots(draft_id)
+            await self.post_turn(guild, draft, next(s for s in slots if s["rank"] == slot["rank"]), slots,
+                                 reduced=possible < rank_count,
+                                 note=("draft_turn_unavoidable", {}) if unavoidable and possible else None)
             await self.write_sheet(draft_id)
-            await self.next_turn(guild, draft_id)
             return
-        deadline = time.time() + self.hours() * HOUR
-        await db.update_slot(draft_id, slot["rank"], status="active", deadline=deadline, qoda=role,
-                             count=possible, remind_at=self.remind_at())
-        slots = await db.draft_slots(draft_id)
-        await self.post_turn(guild, draft, next(s for s in slots if s["rank"] == slot["rank"]), slots,
-                             reduced=possible < rank_count,
-                             note=("draft_turn_unavoidable", {}) if unavoidable and possible else None)
-        await self.write_sheet(draft_id)
 
     async def post_turn(self, guild: discord.Guild, draft: dict, slot: dict, slots: List[dict], reduced=False,
                         note: Optional[Tuple[str, dict]] = None):
@@ -934,12 +943,12 @@ class DraftCog(commands.GroupCog, group_name="draft", group_description="Territo
         role = slot["qoda"]
 
         def build(lang):
-            lines = [tl(lang, "draft_turn_text", count=slot["count"], when=f"<t:{int(slot['deadline'])}:F>",
+            lines = [tl(lang, "draft_turn_text" + ("_one" if slot["count"] == 1 else ""), count=slot["count"], when=f"<t:{int(slot['deadline'])}:F>",
                         rel=f"<t:{int(slot['deadline'])}:R>")]
             if note:
                 lines.insert(0, tl(lang, note[0], **note[1]))
             if reduced:
-                lines.append(tl(lang, "draft_turn_reduced", count=slot["count"], rank=slot["rank"]))
+                lines.append(tl(lang, "draft_turn_reduced" + ("_one" if slot["count"] == 1 else ""), count=slot["count"], rank=slot["rank"]))
             if role == "A":
                 lines.append(tl(lang, "draft_turn_qoda_a"))
             elif role == "B":
@@ -1424,8 +1433,11 @@ class DraftCog(commands.GroupCog, group_name="draft", group_description="Territo
 
     # ---------- Abschluss ----------
     async def finish(self, guild: discord.Guild, draft_id: int):
-        first = (await db.get_draft(draft_id))["finished_at"] is None   # nach /draft undo: Qoda-Zeile nicht doppelt
-        await db.update_draft(draft_id, status="done", finished_at=time.time())
+        before = await db.get_draft(draft_id)
+        if not before or not await db.update_draft(draft_id, only_if={"status": "running"},
+                                                   status="done", finished_at=time.time()):
+            return
+        first = before["finished_at"] is None   # nach /draft undo: Qoda-Zeile nicht doppelt
         draft = await db.get_draft(draft_id)
         await self.post_final(guild, draft, await db.draft_slots(draft_id))
         if first and (draft["qoda_a"] or draft["qoda_b"]):
