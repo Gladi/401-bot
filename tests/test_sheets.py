@@ -162,6 +162,19 @@ class TerritorySheetTests(unittest.TestCase):
         self.assertEqual((done, held, start), (["ZEST", "QRK", "ZA", "VXN"], {"ZEST", "ZA", "VXN"}, "13"))
         self.assertEqual(sheets.qoda_rotation(history, top), ([], {"ZA", "VXN", "HUTS", "KØRN"}, None))
 
+    def test_qoda_history_deduplicates_season(self):
+        """Gemini R35: eine doppelte Saisonzeile (z. B. doppelt geschrieben) darf die Rotation nicht verfälschen."""
+        top = ["ZEST", "QRK", "ZA", "VXN", "HUTS", "KØRN"]
+        raw = [sheets.HEADERS[sheets.QODA],
+               ["13", "ZEST", "QRK", "", ""],
+               ["14", "ZA", "VXN", "", ""],
+               ["15", "HUTS", "KØRN", "", "added by the bot"],
+               ["15", "HUTS", "KØRN", "", "added by the bot"]]
+        history = sheets.parse_qoda_history(raw)
+        self.assertEqual(len(history), 3)
+        self.assertEqual(sheets.qoda_rotation(history, top), ([], {"ZA", "VXN", "HUTS", "KØRN"}, None))
+        self.assertEqual(sheets.qoda_proposal(history, ["ZA", "VXN", "ZEST", "QRK", "HUTS", "KØRN"]), ("ZEST", "QRK"))
+
 
 class RankingTests(unittest.TestCase):
     """Blatt Server Ranking: stfc.pro-Serverseite -> Zeilen, geschrieben nur bei Änderung."""

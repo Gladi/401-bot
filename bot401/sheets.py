@@ -222,14 +222,24 @@ def parse_ranking(rows: List[List[str]]) -> Tuple[List[Tuple[int, str]], List[st
 
 
 def parse_qoda_history(rows: List[List[str]]) -> List[Tuple[str, str, str, List[str]]]:
-    """Blatt Qoda History -> [(Saison, A, B, gepasst)] in Reihenfolge."""
+    """Blatt Qoda History -> [(Saison, A, B, gepasst)] in Reihenfolge.
+    Steht dieselbe Saison mehrfach im Blatt (z. B. doppelt angehängt), ersetzt der spätere Eintrag den früheren."""
     out = []
+    index = {}
     for row in rows[1:]:
         cells = (row + [""] * 4)[:4]
         if not any(c.strip() for c in cells):
             continue
+        season = cells[0].strip()
         passed = [p.strip().strip("[]").upper() for p in re.split(r"[,;/ ]+", cells[3]) if p.strip()]
-        out.append((cells[0].strip(), cells[1].strip().strip("[]").upper(), cells[2].strip().strip("[]").upper(), passed))
+        entry = (season, cells[1].strip().strip("[]").upper(), cells[2].strip().strip("[]").upper(), passed)
+        key = season.casefold()
+        if key and key in index:
+            out[index[key]] = entry
+        else:
+            if key:
+                index[key] = len(out)
+            out.append(entry)
     return out
 
 

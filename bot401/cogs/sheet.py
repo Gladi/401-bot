@@ -47,6 +47,7 @@ class SheetCog(commands.Cog):
         self.report_types: List[str] = []
         self.settings: Dict[str, int] = {}
         self.pro = stfc.StfcPro()
+        self._flush_lock = asyncio.Lock()
 
     async def cog_load(self):
         await self._load_snapshot()
@@ -77,24 +78,27 @@ class SheetCog(commands.Cog):
         False, wenn Google nicht erreichbar war."""
         if self.client is None:
             return False
-        pending = await db.pending_rows()
-        by_tab: Dict[str, list] = {}
-        for row_id, tab, row in pending:
-            by_tab.setdefault(tab, []).append((row_id, row))
-        for tab, items in sorted(by_tab.items(), key=lambda kv: kv[0].startswith(UPDATE)):  # erst anhängen, dann ändern
-            try:
-                if tab.startswith(UPDATE):
-                    for row_id, (key, values) in items:
-                        if not await self.client.set_cells(tab[len(UPDATE):], key, json.loads(values)):
-                            log.warning("Sheet %s: %s nicht gefunden - Änderung verworfen", tab[len(UPDATE):], key)
-                        await db.drop_rows([row_id])
-                    continue
-                await self.client.append_rows(tab, [row for _, row in items])
-            except Exception as exc:  # noqa: BLE001 - beim nächsten Lauf erneut
-                log.warning("Sheet %s nicht beschreibbar (%d Zeilen warten): %s", tab, len(items), exc)
-                return False
-            await db.drop_rows([row_id for row_id, _ in items])
-        return True
+        if not hasattr(self, "_flush_lock"):          # auch für Instanzen ohne __init__ (Tests)
+            self._flush_lock = asyncio.Lock()
+        async with self._flush_lock:          # Schreiber (1 min) und Abgleich (10 min) nie gleichzeitig (Gemini R34)
+            pending = await db.pending_rows()
+            by_tab: Dict[str, list] = {}
+            for row_id, tab, row in pending:
+                by_tab.setdefault(tab, []).append((row_id, row))
+            for tab, items in sorted(by_tab.items(), key=lambda kv: kv[0].startswith(UPDATE)):  # erst anhängen, dann ändern
+                try:
+                    if tab.startswith(UPDATE):
+                        for row_id, (key, values) in items:
+                            if not await self.client.set_cells(tab[len(UPDATE):], key, json.loads(values)):
+                                log.warning("Sheet %s: %s nicht gefunden - Änderung verworfen", tab[len(UPDATE):], key)
+                            await db.drop_rows([row_id])
+                        continue
+                    await self.client.append_rows(tab, [row for _, row in items])
+                except Exception as exc:  # noqa: BLE001 - beim nächsten Lauf erneut
+                    log.warning("Sheet %s nicht beschreibbar (%d Zeilen warten): %s", tab, len(items), exc)
+                    return False
+                await db.drop_rows([row_id for row_id, _ in items])
+            return True
 
     async def replace_alliance(self, alliance: sheets.Alliance):
         """Allianz sofort mit neuem Stand verwenden (das Sheet wird getrennt über die Warteschlange geändert)."""
