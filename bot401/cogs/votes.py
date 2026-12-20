@@ -53,6 +53,7 @@ SIZES_RETRY = 30 * 60           # nach einem Fehlschlag
 SIZES_NOTICE_GAP = 24 * 3600
 SUPPORT_RETRY_MAX = 3           # verdächtiger Unterstützer-Check (leer / >50 % weg): so oft neu versuchen, dann Fallback
 CHUNK = 1900
+OPEN_PROPOSAL = ("discussion", "queued", "voting")
 
 PROPOSAL_BUTTONS = {
     "yes": ("vote_b_second", "👍", discord.ButtonStyle.success),
@@ -60,6 +61,14 @@ PROPOSAL_BUTTONS = {
     "edit": ("vote_b_edit", "✏️", discord.ButtonStyle.secondary),
     "withdraw": ("vote_b_withdraw", "↩️", discord.ButtonStyle.secondary),
 }
+
+
+async def _delete_quietly(channel, message_id: Optional[int]):
+    if message_id:
+        try:
+            await channel.get_partial_message(message_id).delete()
+        except discord.HTTPException:
+            pass
 
 
 def _ts(value: float, style: str = "f") -> str:
@@ -813,7 +822,7 @@ class VotesCog(commands.GroupCog, group_name="votes", group_description="Senate 
         if p["note"]:
             e.add_field(name="⚠️", value=p["note"][:1024], inline=False)
         e.add_field(name=t("vote_card_status"), value=await self._status(guild, p), inline=False)
-        e.set_footer(text=t("vote_card_footer", id=p["id"], kind=st.VOTE_KINDS[p["kind"]]))
+        e.set_footer(text=t("vote_card_footer", id=vt.prop_ref(p["id"]), kind=st.VOTE_KINDS[p["kind"]]))
         fit_embed(e, prose_names={t("vote_card_ai_notes"), "⚠️"},
                   protect_names={t("vote_card_author"), t("vote_f_options"), t("vote_card_status"),
                                  t("vote_card_wording"), t("vote_card_edited"), t("prop_f_topic"),
@@ -858,8 +867,64 @@ class VotesCog(commands.GroupCog, group_name="votes", group_description="Senate 
         embed, view = await self.card(guild, p)
         try:
             await channel.get_partial_message(p["message_id"]).edit(embed=embed, view=view)
+        except discord.NotFound:
+            if p["status"] in OPEN_PROPOSAL:
+                await self.card_missing(guild, p, None)
+            else:
+                await db.update_proposal(pid, message_id=None)
         except discord.HTTPException as exc:
             log.warning("Vorschlagskarte %s nicht aktualisierbar: %s", pid, exc)
+
+    async def repost_card(self, guild: discord.Guild, p: dict) -> Optional[discord.Message]:
+        """Vorschlagskarte neu posten (Buttons hängen an der ID, nicht an der Nachricht); alte Karte löschen."""
+        channel = _channel(guild, await db.get_config(guild.id), CHANNELS[p["kind"]][0])
+        if channel is None:
+            return None
+        embed, view = await self.card(guild, p)
+        message = await channel.send(embed=embed, view=view, allowed_mentions=NONE)
+        await db.update_proposal(p["id"], message_id=message.id)
+        await _delete_quietly(channel, p["message_id"])
+        return message
+
+    async def repost_vote(self, guild: discord.Guild, v: dict) -> Optional[discord.Message]:
+        """Abstimmungskarte neu posten (Stimmen, Frist und Buttons bleiben); alte Karte löschen."""
+        channel = self.vote_channel(guild, v, await db.get_config(guild.id))
+        if channel is None:
+            return None
+        embed, view = await self.vote_message(guild, v, await db.get_proposal(v["proposal_id"]),
+                                              json.loads(v["result"]) if v["result"] else None)
+        message = await channel.send(embed=embed, view=view, allowed_mentions=NONE)
+        await db.update_vote(v["id"], message_id=message.id)
+        await _delete_quietly(channel, v["message_id"])
+        return message
+
+    async def card_missing(self, guild: discord.Guild, p: dict, v: Optional[dict]):
+        """Karte in Discord gelöscht: neu posten und die Admins informieren."""
+        message = await (self.repost_vote(guild, v) if v is not None else self.repost_card(guild, p))
+        if message is None:
+            return
+        ref = vt.vote_ref(v["id"]) if v is not None else vt.prop_ref(p["id"])
+        await self._admin(guild, logs.embed(t("votelog_t_card_missing"), logs.ORANGE, [
+            (t("votelog_f_vote"), f"{ref} {plain((v or p)['title'])}", False)],
+            f"{t('vote_card_missing')}\n{message.jump_url}"))
+
+    async def check_card(self, guild: discord.Guild, p: dict, v: Optional[dict]):
+        """Gibt es die Karte noch? (alle 10 Minuten für offene Vorschläge und laufende Abstimmungen)"""
+        item = v if v is not None else p
+        channel = self.vote_channel(guild, v, await db.get_config(guild.id)) if v is not None else \
+            _channel(guild, await db.get_config(guild.id), CHANNELS[p["kind"]][0])
+        if channel is None:
+            return
+        if item["message_id"]:
+            try:
+                await channel.fetch_message(item["message_id"])
+                return
+            except discord.NotFound:
+                pass
+            except discord.HTTPException as exc:          # z. B. fehlende Rechte: nicht raten, nichts posten
+                log.warning("Karte %s nicht prüfbar: %s", item["id"], exc)
+                return
+        await self.card_missing(guild, p, v)
 
     async def on_proposal_button(self, interaction: discord.Interaction, act: str, pid: int):
         lang = lang_of(interaction.locale)
@@ -933,7 +998,7 @@ class VotesCog(commands.GroupCog, group_name="votes", group_description="Senate 
                     self._error_notice[key] = time.time()
                     await self._admin(guild, logs.embed(
                         t("votelog_t_support_retry"), logs.ORANGE, [],
-                        t("vote_support_retry", id=p["id"], title=plain(p["title"]), reason=reason,
+                        t("vote_support_retry", id=vt.prop_ref(p["id"]), title=plain(p["title"]), reason=reason,
                           attempt=tries, max_tries=SUPPORT_RETRY_MAX)))
                 return None
             retries.pop(p["id"], None)
@@ -1093,6 +1158,10 @@ class VotesCog(commands.GroupCog, group_name="votes", group_description="Senate 
             try:
                 if check:
                     await self.check_seats(guild, v)
+                    try:                                    # fehlende Karte: darf die Auswertung nie aufhalten
+                        await self.check_card(guild, await db.get_proposal(v["proposal_id"]), v)
+                    except Exception:  # noqa: BLE001
+                        log.exception("Karte der Abstimmung %s nicht geprüft", v["id"])
                 if now >= v["end_at"]:
                     await self.end_vote(guild, await db.get_vote(v["id"]))
                 elif not v["reminded"] and now >= v["end_at"] - vt.REMIND_BEFORE and \
@@ -1100,6 +1169,13 @@ class VotesCog(commands.GroupCog, group_name="votes", group_description="Senate 
                     await self.remind(guild, v)
             except Exception as exc:  # noqa: BLE001
                 await self.step_failed(guild, "vote", v["id"], v["title"], exc)
+        if check and kind in CHANNELS:
+            for p in await db.proposals(guild.id):
+                if p["kind"] == kind and p["status"] in OPEN_PROPOSAL:
+                    try:
+                        await self.check_card(guild, p, None)
+                    except Exception as exc:  # noqa: BLE001
+                        await self.step_failed(guild, "proposal", p["id"], p["title"], exc)
         if check and kind == "admin":
             self._seat_check[guild.id] = now
         if kind != "admin":
@@ -1185,8 +1261,10 @@ class VotesCog(commands.GroupCog, group_name="votes", group_description="Senate 
             e.add_field(name=t(f"vote_who_{o['voters']}"), inline=False,
                         value=", ".join(f"[{a}]" for a in alliances)[:1024] or t("vote_nobody_eligible"))
         if v["kind"] == "admin":
-            e.set_footer(text=t("vote_admin_footer", id=p["id"], mode=t(f"vote_mode_{o['mode']}"),
+            e.set_footer(text=t("vote_admin_footer", id=vt.vote_ref(v["id"]), mode=t(f"vote_mode_{o['mode']}"),
                                 quorum=t("vote_quorum_on") if o.get("quorum") else t("vote_quorum_off")))
+        else:
+            e.set_footer(text=t("vote_footer", vote=vt.vote_ref(v["id"]), prop=vt.prop_ref(v["proposal_id"])))
         if result is None:
             count = len(await db.ballots(v["id"]))
             eligible = vt.eligible_at_end(o["voters"], json.loads(v["seats"]))
@@ -1247,6 +1325,11 @@ class VotesCog(commands.GroupCog, group_name="votes", group_description="Senate 
                                               json.loads(v["result"]) if v["result"] else None)
         try:
             await channel.get_partial_message(v["message_id"]).edit(embed=embed, view=view)
+        except discord.NotFound:
+            if v["status"] == "running":
+                await self.card_missing(guild, await db.get_proposal(v["proposal_id"]), v)
+            else:
+                await db.update_vote(v["id"], message_id=None)
         except discord.HTTPException as exc:
             log.warning("Abstimmung %s nicht aktualisierbar: %s", v["id"], exc)
 
@@ -1344,7 +1427,7 @@ class VotesCog(commands.GroupCog, group_name="votes", group_description="Senate 
         changes = json.loads(v["seat_changes"]) + [f"{stamp} {line}" for line in lines]
         await db.update_vote(v["id"], seats=json.dumps(after), seat_changes=json.dumps(changes))
         await self._admin(guild, logs.embed(t("votelog_t_seats"), logs.ORANGE, [
-            (t("votelog_f_vote"), f"#{v['id']} {plain(v['title'])}", False), (t("votelog_f_changes"), "\n".join(lines), False)]))
+            (t("votelog_f_vote"), f"{vt.vote_ref(v['id'])} {plain(v['title'])}", False), (t("votelog_f_changes"), "\n".join(lines), False)]))
         await self.refresh_vote(guild, await db.get_vote(v["id"]))
         return lines
 
@@ -1355,7 +1438,7 @@ class VotesCog(commands.GroupCog, group_name="votes", group_description="Senate 
             if v["status"] == "running":
                 await db.update_vote(v["id"], status="blocked")
                 await self._admin(guild, logs.embed(t("votelog_t_key_missing"), logs.RED, [
-                    (t("votelog_f_vote"), f"#{v['id']} {plain(v['title'])}", False)], t("vote_key_mismatch")))
+                    (t("votelog_f_vote"), f"{vt.vote_ref(v['id'])} {plain(v['title'])}", False)], t("vote_key_mismatch")))
             return
         await self.check_seats(guild, v)
         v = await db.get_vote(v["id"])
@@ -1406,12 +1489,12 @@ class VotesCog(commands.GroupCog, group_name="votes", group_description="Senate 
                                  link=await rules_cog.channel_link(guild, ruleset))
             else:
                 await self._admin(guild, logs.embed(t("votelog_t_rules_failed"), logs.RED, [
-                    (t("votelog_f_vote"), f"#{p['id']} {plain(v['title'])}", False),
+                    (t("votelog_f_vote"), f"{vt.prop_ref(p['id'])} {plain(v['title'])}", False),
                     (t("votelog_f_reason"), text[:1000], False)], t("vote_rules_failed_hint", link=link)))
         if result.get("tie") and not result.get("runoff") and (v["runoff_of"] or v["kind"] == "admin"):
             again = bool(v["runoff_of"])
             await self._admin(guild, logs.embed(t("votelog_t_tie" if again else "votelog_t_admin_tie"), logs.ORANGE, [
-                (t("votelog_f_vote"), f"#{p['id']} {plain(v['title'])}", False)],
+                (t("votelog_f_vote"), f"{vt.prop_ref(p['id'])} {plain(v['title'])}", False)],
                 t("vote_tie_admins" if again else "vote_tie_admin", link=link)))
         if result.get("runoff"):
             new = await self.start_vote(guild, p, [options[i] for i in result["runoff"]], runoff_of=v["id"],
@@ -1469,6 +1552,7 @@ class VotesCog(commands.GroupCog, group_name="votes", group_description="Senate 
         else:
             lines = [t("arch_proposal", author=f"<@{p['author_id']}>", tag=p["author_tag"],
                        date=_date(p["created_at"]))]
+        lines.append("🆔 " + " · ".join([vt.prop_ref(p["id"])] + ([vt.vote_ref(v["id"])] if v else [])))
         if p["roe"]:
             lines.append(t("arch_roe"))
         lines += ["", t("arch_text")] + [f"> {line}" if line else ">" for line in plain(p["text"]).splitlines()]
@@ -1565,7 +1649,7 @@ class VotesCog(commands.GroupCog, group_name="votes", group_description="Senate 
             return
         self._error_notice[(what, item_id)] = now
         await self._admin(guild, logs.embed(t(f"votelog_t_failed_{what}"), logs.RED, [
-            (t("votelog_f_vote"), f"#{item_id} {plain(title)}", False),
+            (t("votelog_f_vote"), f"{(vt.vote_ref if what == 'vote' else vt.prop_ref)(item_id)} {plain(title)}", False),
             (t("votelog_f_reason"), f"{type(exc).__name__}: {exc}"[:1000], False)], t("vote_step_failed_hint")))
 
     async def _admin(self, guild: discord.Guild, entry: discord.Embed):
@@ -1639,11 +1723,11 @@ class VotesCog(commands.GroupCog, group_name="votes", group_description="Senate 
         link = channel.get_partial_message(v["message_id"]).jump_url
         if menu is not None:
             menu.stop()
-        await interaction.followup.send(t("vote_admin_started", link=link, end=_ts(v["end_at"]), id=pid),
+        await interaction.followup.send(t("vote_admin_started", link=link, end=_ts(v["end_at"]), id=vt.vote_ref(vid)),
                                         ephemeral=True)
         who = f"<@&{o['role']}>" if o["voters"] == "role" else t(f"vote_voters_{o['voters']}")
         await self._admin(guild, logs.embed(t("votelog_t_admin_started"), logs.BLUE, [
-            (t("votelog_f_vote"), f"#{pid} {plain(title)}", False),
+            (t("votelog_f_vote"), f"{vt.prop_ref(pid)} {plain(title)}", False),
             (t("vote_menu_mode"), t(f"vote_mode_{o['mode']}"), True),
             (t("vote_menu_voters"), who, True),
             (t("vote_f_quorum"), t("vote_quorum_on") if o.get("quorum") else t("vote_quorum_off"), True),
@@ -1654,11 +1738,58 @@ class VotesCog(commands.GroupCog, group_name="votes", group_description="Senate 
     async def start(self, interaction: discord.Interaction):
         await self.open_admin_menu(interaction)
 
-    @app_commands.command(name="cancel", description="Cancel a proposal or a running vote (admins)")
-    @app_commands.describe(proposal="Number of the proposal (footer of its card)")
-    async def cancel(self, interaction: discord.Interaction, proposal: int):
+    @app_commands.command(name="repost", description="Post the card of a proposal or vote again, e.g. after it was "
+                                                     "deleted (admins)")
+    @app_commands.rename(item="id")
+    @app_commands.describe(item="PROP-0001 or VOTE-0001 (footer of the card); a plain number is a proposal")
+    async def repost(self, interaction: discord.Interaction, item: str):
         guild = interaction.guild
-        p = await db.get_proposal(proposal)
+        if vt.parse_ref(item) is None:
+            await interaction.response.send_message(t("vote_ref_invalid"), ephemeral=True)
+            return
+        p, v = await self._by_ref(guild, item)
+        ref = vt.vote_ref(v["id"]) if v is not None else vt.prop_ref(p["id"]) if p is not None else item
+        if p is not None and v is None and p["kind"] not in CHANNELS:
+            await interaction.response.send_message(t("vote_repost_admin", id=ref), ephemeral=True)
+            return
+        # nur, solange die Karte im Kanal stehen soll (offen oder bis CARD_KEEP nach dem Abschluss)
+        recent = p is not None and (p["status"] in OPEN_PROPOSAL or not p.get("closed_at") or
+                                    time.time() - p["closed_at"] < vt.CARD_KEEP)
+        if not recent or (v is not None and v["status"] not in ("running", "done")):
+            await interaction.response.send_message(t("vote_repost_none", id=ref), ephemeral=True)
+            return
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        message = await (self.repost_vote(guild, v) if v is not None else self.repost_card(guild, p))
+        if message is None:
+            await interaction.followup.send(t("vote_repost_none", id=ref), ephemeral=True)
+            return
+        await self._admin(guild, logs.embed(t("votelog_t_reposted"), logs.BLUE, [
+            (t("votelog_f_vote"), f"{ref} {plain((v or p)['title'])}", False),
+            (t("rolelog_f_by"), interaction.user.mention, True)], message.jump_url))
+        await interaction.followup.send(t("vote_repost_done", id=ref, link=message.jump_url), ephemeral=True)
+
+    async def _by_ref(self, guild: discord.Guild, text: str) -> Tuple[Optional[dict], Optional[dict]]:
+        """(Vorschlag, Abstimmung) zu PROP-/VOTE-Nummer oder Zahl; Abstimmung nur bei VOTE-Nummer."""
+        ref = vt.parse_ref(text)
+        if ref is None:
+            return None, None
+        if ref[0] == "vote":
+            v = await db.get_vote(ref[1])
+            if v is None or v["guild_id"] != guild.id:
+                return None, None
+            return await db.get_proposal(v["proposal_id"]), v
+        p = await db.get_proposal(ref[1])
+        return (p, None) if p is not None and p["guild_id"] == guild.id else (None, None)
+
+    @app_commands.command(name="cancel", description="Cancel a proposal or a running vote (admins)")
+    @app_commands.rename(item="id")
+    @app_commands.describe(item="PROP-0001 or VOTE-0001 (footer of the card); a plain number is a proposal")
+    async def cancel(self, interaction: discord.Interaction, item: str):
+        guild = interaction.guild
+        if vt.parse_ref(item) is None:
+            await interaction.response.send_message(t("vote_ref_invalid"), ephemeral=True)
+            return
+        p, _v = await self._by_ref(guild, item)
         if p is None or p["guild_id"] != guild.id or p["status"] not in ("discussion", "queued", "voting"):
             await interaction.response.send_message(t("vote_cancel_none"), ephemeral=True)
             return
@@ -1689,9 +1820,9 @@ class VotesCog(commands.GroupCog, group_name="votes", group_description="Senate 
             await self.notes(guild, p["kind"], "result", title=p["title"], result=("cancelled", {}),
                              link=thread.jump_url if thread else "–")
         await self._admin(guild, logs.embed(t("votelog_t_cancelled"), logs.ORANGE, [
-            (t("votelog_f_vote"), f"#{p['id']} {plain(p['title'])}", False),
+            (t("votelog_f_vote"), f"{vt.prop_ref(p['id'])} {plain(p['title'])}", False),
             (t("rolelog_f_by"), interaction.user.mention, True)]))
-        await interaction.followup.send(t("vote_cancel_done", id=p["id"]), ephemeral=True)
+        await interaction.followup.send(t("vote_cancel_done", id=vt.prop_ref(p["id"])), ephemeral=True)
 
 
 async def setup(bot: commands.Bot):

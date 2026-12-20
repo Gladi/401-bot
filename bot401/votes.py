@@ -114,6 +114,28 @@ def seat_changes(before: Dict[str, str], after: Dict[str, str]) -> Tuple[List[Tu
     return lost, gained
 
 
+# ---------- sichtbare IDs ----------
+REF_RE = re.compile(r"^\s*(?:(prop|vote)\s*[-#]?\s*|#\s*)?0*(\d+)\s*$", re.I)
+
+
+def prop_ref(pid: int) -> str:
+    """Sichtbare Nummer eines Vorschlags, z. B. PROP-0001 (wie ROE-0001 bei Meldungen)."""
+    return f"PROP-{int(pid):04d}"
+
+
+def vote_ref(vid: int) -> str:
+    """Sichtbare Nummer einer Abstimmung, z. B. VOTE-0001."""
+    return f"VOTE-{int(vid):04d}"
+
+
+def parse_ref(text: str) -> Optional[Tuple[str, int]]:
+    """'PROP-0003', 'vote-2', '#3' oder '3' -> ('prop'|'vote', Nummer); eine nackte Zahl ist wie bisher ein Vorschlag."""
+    m = REF_RE.match(text or "")
+    if not m or int(m.group(2)) == 0:
+        return None
+    return (m.group(1) or "prop").lower(), int(m.group(2))
+
+
 # ---------- Zeitplan ----------
 def earliest_start(kind: str, roe: bool, history: Iterable[dict], now: float,
                    gap_days: float = GAP_DAYS) -> Optional[float]:

@@ -107,7 +107,7 @@ class EmbedFitV2Tests(unittest.TestCase):
             for opt in OPTS_5:
                 self.assertIn(opt, by_name[t("vote_f_options")])
             self.assertNotIn("…", by_name[t("vote_card_status")])
-            self.assertIn(f"#{pid}", e.footer.text)
+            self.assertIn(f"PROP-{pid:04d}", e.footer.text)
 
         asyncio.run(run())
 
@@ -143,7 +143,7 @@ class EmbedFitV2Tests(unittest.TestCase):
                 self.assertIn(opt, by_name[t("vote_f_result")])
             self.assertIn("250", by_name[t("vote_f_participation")])
             self.assertNotIn("…", by_name[t("vote_f_outcome")])
-            self.assertIn(f"#{pid}", e.footer.text)
+            self.assertIn("VOTE-", e.footer.text)
             open_vals = [f.value for f in e.fields if any(opt[:15] in f.name for opt in OPTS_5)]
             self.assertTrue(any("… (+" in val for val in open_vals), f"Missing '… (+N)' in {open_vals}")
 
