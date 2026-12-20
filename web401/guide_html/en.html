@@ -17,7 +17,7 @@ selection, approve verification tickets of the alliance</td><td><a href="{prefix
 Admiral</td><td><a href="{prefix}/">401.gladi.de</a>, Discord</td></tr>
 <tr><td>🎖️ Commodore</td><td>Confirm the RoE for the alliance</td><td>{ch_roe_confirm}</td></tr>
 <tr><td>🕊️ Diplomat</td><td>Report RoE violations, write in the RoE forums</td><td>{ch_report}</td></tr>
-<tr><td>🚩 Territory</td><td>Pick the territories for the alliance</td><td>{ch_territory_sel}</td></tr>
+<tr><td>🚩 Territory</td><td>Pick the territories for the alliance</td><td>{ch_territory_draft}</td></tr>
 <tr><td>🏛️ Senator</td><td>Proposals, votes and rule changes</td><td>{ch_proposals}</td></tr>
 </tbody></table></div>
 </section>
@@ -45,6 +45,10 @@ happens in the channel and in your ticket.</p>
 <p>New name or new alliance in the game? Click <strong>Update name</strong> in {ch_update_name}. Leave the tag empty
 if you have no alliance; Guests can also update their server. With a tag, the bot checks it on stfc.pro - if it does
 not match yet, it offers similar names or a manual check with a screenshot.</p>
+<h3>Pronouns</h3>
+<p>Click <strong>Pronouns</strong> in {ch_update_name} and pick she/her, he/him, they/them, any or none. The bot adds
+them behind your name, e.g. <code>[TAG] Name (she/her)</code>, as long as the nickname fits into Discord's 32
+characters. They stay with every rename and the daily check.</p>
 <h3>Automatic every day</h3>
 <ul>
 <li>The bot compares the names with stfc.pro and updates renames and alliance changes.</li>
@@ -128,9 +132,10 @@ Vice Admiral.</li>
 <ul>
 <li>Talk in the thread. Diplomats, Admirals and Vice Admirals can write in the RoE forums, everyone can read.</li>
 <li><strong>Under investigation</strong> - the reported alliance takes the report, the tag changes.</li>
-<li><strong>Mark as resolved</strong> - either side can ask. The other side answers <strong>Agree</strong> or
-<strong>Decline</strong> (with an optional reason). Agree: the tag changes to Resolved, the thread is closed and
-locked.</li>
+<li><strong>Mark as resolved</strong> - either side can ask and picks the reason: apology sent, false report /
+unrelated, player kicked / left alliance, proven 0-node or other (with an own text). The other side answers <strong>Agree</strong> or <strong>Decline</strong> (with an optional reason). Agree: the
+tag changes to Resolved, the thread is closed and locked. The reason is shown in the thread, in {ch_log_reports} and in
+the sheet.</li>
 </ul>
 <h3>Deadlines</h3>
 <ul>
@@ -143,7 +148,7 @@ locked.</li>
 <section id="territory" class="guide">
 <h2>🗺️ Territory selection</h2>
 <p class="meta"><strong>Who:</strong> the Territory role of each alliance, Admiral, Vice Admiral<br><strong>Where:</strong>
-{ch_territory_sel} (German: {ch_territory_de}) · {ch_qoda} · {ch_final}</p>
+{ch_territory_draft} · discussion: {ch_territory_sel} · {ch_territory_de} · {ch_qoda} · {ch_final}</p>
 <h3>Order</h3>
 <ul>
 <li>Ranking by alliance power on stfc.pro, snapshot 14 days before the season; the selection starts 10 days before
@@ -164,8 +169,13 @@ free territory T2 or higher left isolated). You see a preview with the map befor
 </ol>
 <p>If no free T1 territory is left, remaining alliances are skipped automatically (admins can reopen the selection
 with <code>/draft undo</code> even after the end; <code>/draft extend</code> only works while running, not while
-paused). After each pick the bot posts the updated map. The final result goes to {ch_final}. Rules:
+paused). If only one choice is left for the last alliance, the bot assigns it directly. After each pick the bot posts
+the updated map in {ch_territory_draft} and a short notice with a link in both discussion channels - talk there, the
+draft channel is only for the bot's cards and the buttons. The final result goes to {ch_final}. Rules:
 {ch_territory_rules}.</p>
+<p>Two alliances want to change confirmed picks during the selection, e.g. swap territories? An admin posts the change
+with <code>/draft amend</code>. It applies as soon as a leader (Territory, Admiral or Vice Admiral) of every affected
+alliance clicked <strong>Agree</strong> - and only if the map still allows it.</p>
 <figure><img src="{prefix}/static/territory-selection-flow.gif" width="960" height="640" loading="lazy"
 alt="Animation: the bot pings an alliance, a member cannot submit, the Territory person enters names, a taken
 territory is rejected, the second try is confirmed; the next alliance gets a reminder and takes a suggestion">

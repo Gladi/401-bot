@@ -414,11 +414,11 @@ SOURCE_HASH = {'al_back': 'a9260eb18fdf',
  'toggle_give_role': '4c9a9d513086',
  'toggle_remove': 'c3812fc4acb8'}
 
-GUIDE_HASH = {'es': ['7a8017a2288d', '8a10b6f0f57c', '5e4f6704ae42', 'c63deee52b14', '548e587948c9', 'd746e55fd3b5', '80b858e05fad',
+GUIDE_HASH = {'es': ['7a8017a2288d', '55f508ad095d', 'f321030ba4c0', 'c63deee52b14', '548e587948c9', '12c77beb2ac9', '46821846b2c3',
         'c3df25858874', 'f340a3b9f7df', 'c30ce27f06c2'],
- 'fr': ['7a8017a2288d', '8a10b6f0f57c', '5e4f6704ae42', 'c63deee52b14', '548e587948c9', 'd746e55fd3b5', '80b858e05fad',
+ 'fr': ['7a8017a2288d', '55f508ad095d', 'f321030ba4c0', 'c63deee52b14', '548e587948c9', '12c77beb2ac9', '46821846b2c3',
         'c3df25858874', 'f340a3b9f7df', 'c30ce27f06c2'],
- 'it': ['7a8017a2288d', '8a10b6f0f57c', '5e4f6704ae42', 'c63deee52b14', '548e587948c9', 'd746e55fd3b5', '80b858e05fad',
+ 'it': ['7a8017a2288d', '55f508ad095d', 'f321030ba4c0', 'c63deee52b14', '548e587948c9', '12c77beb2ac9', '46821846b2c3',
         'c3df25858874', 'f340a3b9f7df', 'c30ce27f06c2'],
- 'ru': ['7a8017a2288d', '8a10b6f0f57c', '5e4f6704ae42', 'c63deee52b14', '548e587948c9', 'd746e55fd3b5', '80b858e05fad',
+ 'ru': ['7a8017a2288d', '55f508ad095d', 'f321030ba4c0', 'c63deee52b14', '548e587948c9', '12c77beb2ac9', '46821846b2c3',
         'c3df25858874', 'f340a3b9f7df', 'c30ce27f06c2']}

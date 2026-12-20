@@ -10,16 +10,16 @@ in {ch_bot} su Discord.</p>
 <div class="table-wrap"><table>
 <thead><tr><th>Ruolo</th><th>Cosa può fare</th><th>Dove</th></tr></thead>
 <tbody>
-<tr><td>👤 Tutti</td><td>Verificarsi, aggiornare il nome, partecipare ai giochi, leggere i forum RoE</td>
+<tr><td>👤 Tutti</td><td>Verificarsi, aggiornare il nome, giocare ai giochi, leggere i forum RoE</td>
 <td>{ch_verify}, {ch_update_name}</td></tr>
-<tr><td>⚓ Admiral</td><td>Assegnare ruoli di alleanza, scegliere il Vice Admiral, confermare le RoE, segnalare violazioni RoE, selezione dei
-territori, approvare i ticket di verifica dell'alleanza</td><td><a href="{prefix}/">401.gladi.de</a>, Discord</td></tr>
-<tr><td>⚓ Vice Admiral</td><td>Come l'Admiral, ma senza diritto di voto nei voti tra Admiral e non sceglie il Vice
+<tr><td>⚓ Admiral</td><td>Assegnare ruoli dell'alleanza, scegliere il Vice Admiral, confermare le RoE, segnalare violazioni delle RoE, selezione dei territori,
+approvare i ticket di verifica dell'alleanza</td><td><a href="{prefix}/">401.gladi.de</a>, Discord</td></tr>
+<tr><td>⚓ Vice Admiral</td><td>Come l'Admiral, ma non vota nelle votazioni degli Admiral e non sceglie il Vice
 Admiral</td><td><a href="{prefix}/">401.gladi.de</a>, Discord</td></tr>
 <tr><td>🎖️ Commodore</td><td>Confermare le RoE per l'alleanza</td><td>{ch_roe_confirm}</td></tr>
-<tr><td>🕊️ Diplomat</td><td>Segnalare violazioni RoE, scrivere nei forum RoE</td><td>{ch_report}</td></tr>
-<tr><td>🚩 Territory</td><td>Scegliere i territori per l'alleanza</td><td>{ch_territory_sel}</td></tr>
-<tr><td>🏛️ Senator</td><td>Proposte, voti e modifiche alle regole</td><td>{ch_proposals}</td></tr>
+<tr><td>🕊️ Diplomat</td><td>Segnalare violazioni delle RoE, scrivere nei forum RoE</td><td>{ch_report}</td></tr>
+<tr><td>🚩 Territory</td><td>Scegliere i territori per l'alleanza</td><td>{ch_territory_draft}</td></tr>
+<tr><td>🏛️ Senator</td><td>Proposte, votazioni e modifiche alle regole</td><td>{ch_proposals}</td></tr>
 </tbody></table></div>
 </section>
 
@@ -30,31 +30,35 @@ Admiral</td><td><a href="{prefix}/">401.gladi.de</a>, Discord</td></tr>
 <ol>
 <li>Clicca su <strong>Verify</strong> e compila il modulo: tag dell'alleanza, nome in gioco e uno screenshot del tuo
 profilo in gioco. Nessuna alleanza? Lascia vuoto il tag. I giocatori di altri server inseriscono anche il loro server.</li>
-<li>Il bot controlla il nome su <a href="https://stfc.pro">stfc.pro</a>. Se non corrisponde, propone nomi
+<li>Il bot confronta il nome con <a href="https://stfc.pro">stfc.pro</a>. Se non corrisponde, propone nomi
 simili.</li>
 <li>Ricevi un ticket privato in un thread. Gli Admin e l'Admiral / Vice Admiral della tua alleanza lo vedono e cliccano su
-<strong>Approve</strong> o <strong>Reject</strong>. I Guest vengono approvati dagli admin.</li>
+<strong>Approve</strong> o <strong>Reject</strong>. I Guest vengono approvati dagli Admin.</li>
 <li>Approvato: il tuo nickname diventa <code>[TAG] Name</code>, ricevi <strong>Verified</strong> e
 <strong>Member</strong>. I giocatori di altri server ricevono <strong>Guest</strong> e il nickname
-<code>[server] [TAG] Name</code>. Anche i giocatori del server 401 senza alleanza sono Member.</li>
-<li>Rifiutato: vedi il motivo nel ticket e puoi inviarlo ancora una volta. Senza un nuovo tentativo, il ticket viene eliminato
+<code>[server] [TAG] Name</code>. Anche i giocatori del server 401 senza un'alleanza sono Member.</li>
+<li>Rifiutato: vedi il motivo nel ticket e puoi inviarlo di nuovo. Senza un nuovo tentativo, il ticket viene eliminato
 dopo 48 ore.</li>
 </ol>
 <p>Lo screenshot viene cancellato insieme al ticket: non viene conservato. Il bot non invia messaggi diretti: tutto
 avviene nel canale e nel tuo ticket.</p>
 <h3>Aggiorna il tuo nome</h3>
 <p>Nuovo nome o nuova alleanza nel gioco? Clicca su <strong>Update name</strong> in {ch_update_name}. Lascia vuoto il tag
-se non hai un'alleanza; i Guest possono anche aggiornare il loro server. Con un tag, il bot lo controlla su stfc.pro: se non
-corrisponde ancora, propone nomi simili o una verifica manuale con screenshot.</p>
+se non hai un'alleanza; i Guest possono anche aggiornare il loro server. Con un tag, il bot esegue una verifica su stfc.pro: se non
+corrisponde ancora, propone nomi simili o una verifica manuale con uno screenshot.</p>
+<h3>Pronomi</h3>
+<p>Clicca su <strong>Pronouns</strong> in {ch_update_name} e scegli she/her, he/him, they/them, any o none. Il bot li aggiunge
+dopo il tuo nome, ad es. <code>[TAG] Name (she/her)</code>, purché il nickname non superi il limite di 32
+caratteri di Discord. Rimangono invariati a ogni cambio di nome e al controllo giornaliero.</p>
 <h3>Automatico ogni giorno</h3>
 <ul>
-<li>Il bot confronta i nomi con stfc.pro e aggiorna cambi di nome e di alleanza.</li>
+<li>Il bot confronta i nomi con stfc.pro e applica i cambi di nome e di alleanza.</li>
 <li>Quando passi a un'altra alleanza, i ruoli della vecchia alleanza (Commodore, Diplomat, Territory, Senate) vengono
 rimossi.</li>
-<li>Quando lasci la tua alleanza, il tag scompare: Member rimane.</li>
+<li>Quando lasci la tua alleanza, il tag viene rimosso: Member rimane.</li>
 <li>Quando ti sposti tra il server 401 e un altro server, Member e Guest vengono scambiati.</li>
 </ul>
-<p>Moduli e risposte arrivano nella lingua del tuo Discord (inglese, tedesco, francese, spagnolo, italiano, russo).</p>
+<p>I moduli e le risposte arrivano nella tua lingua di Discord (inglese, tedesco, francese, spagnolo, italiano, russo).</p>
 </section>
 
 <section id="roles" class="guide">
@@ -113,66 +117,73 @@ dei territori e possono votare nel Senate (con almeno 10 membri in gioco). Le re
 {ch_report} → i forum dell'alleanza in ⚖️ RoE Reports</p>
 <figure><img src="{prefix}/static/roe-report-flow.gif" width="960" height="640" loading="lazy"
 alt="Animazione: un Diplomat segnala una violazione, l'altra alleanza la prende in carico, entrambe le parti discutono e la chiudono">
-<figcaption>L'intero flusso: dalla segnalazione al thread risolto.</figcaption></figure>
-<h3>Segnalare</h3>
+<figcaption>L'intero flusso - dalla segnalazione al thread risolto.</figcaption></figure>
+<h3>Segnala</h3>
 <ol>
-<li>Clicca su <strong>Report an issue</strong>. Se rappresenti più di un'alleanza, il bot ti chiederà per quale.</li>
+<li>Clicca su <strong>Report an issue</strong>. Se agisci per più di un'alleanza, il bot ti chiederà per quale.</li>
 <li>Compila: tag alleanza e nome in-game del giocatore, tipo di violazione, una breve descrizione e fino a 5
-screenshot. Non puoi segnalare la tua stessa alleanza. Tag o nome sconosciuto? Il bot ne suggerisce di simili; puoi comunque
+screenshot. Non puoi segnalare la tua stessa alleanza. Tag o nome sconosciuto? Il bot ne suggerirà di simili - potrai comunque
 inviare la segnalazione.</li>
-<li>La segnalazione va al forum dell'alleanza segnalata e menziona solo i suoi Diplomat. Senza Diplomat: Admiral e
+<li>La segnalazione va nel forum dell'alleanza segnalata e tagga solo i suoi Diplomat. Nessun Diplomat presente: tagga Admiral e
 Vice Admiral.</li>
 </ol>
-<p>Senza forum o senza responsabili (nessun Diplomat e nessun Admiral o Vice Admiral attivo): la segnalazione va in
-{ch_unrep}, non ha pulsanti di chiusura e viene cancellata dopo 7 giorni.</p>
-<h3>Risolvere insieme</h3>
+<p>Nessun forum, o nessun responsabile (nessun Diplomat e nessun Admiral o Vice Admiral attivo): la segnalazione va su
+{ch_unrep}, non ha pulsanti di chiusura e viene eliminata dopo 7 giorni.</p>
+<h3>Risolvetelo insieme</h3>
 <ul>
 <li>Discutete nel thread. Diplomat, Admiral e Vice Admiral possono scrivere nei forum RoE, tutti possono leggere.</li>
-<li><strong>Under investigation</strong>: l'alleanza segnalata prende in carico il caso, il tag cambia.</li>
-<li><strong>Mark as resolved</strong>: ciascuna parte può richiederlo. L'altra parte risponde con <strong>Agree</strong> o
-<strong>Decline</strong> (con un motivo facoltativo). Con Agree: il tag cambia in Resolved, il thread viene chiuso e
-bloccato.</li>
+<li><strong>Under investigation</strong> - l'alleanza segnalata prende in carico la segnalazione, il tag cambia.</li>
+<li><strong>Mark as resolved</strong> - ciascuna delle due parti può richiederlo e sceglie il motivo: scuse inviate, falsa segnalazione /
+non pertinente, giocatore espulso / ha lasciato l'alleanza, nodo a 0 comprovato o altro (con un testo personalizzato). L'altra parte risponde <strong>Agree</strong> o <strong>Decline</strong> (con un motivo facoltativo). Agree: il
+tag cambia in Risolto, il thread viene chiuso e bloccato. Il motivo viene mostrato nel thread, in {ch_log_reports} e nel
+foglio.</li>
 </ul>
 <h3>Scadenze</h3>
 <ul>
-<li>Nessuna risposta a <em>Mark as resolved</em> entro 7 giorni è considerata come accettata (promemoria 3 giorni prima).</li>
+<li>Nessuna risposta a <em>Mark as resolved</em> entro 7 giorni vale come accordo (promemoria 3 giorni prima).</li>
 <li>14 giorni senza attività: la segnalazione viene chiusa come non risolta (avviso 3 giorni prima).</li>
-<li>I thread chiusi vengono cancellati dopo 21 giorni. Ogni segnalazione rimane nel foglio e in {ch_log_reports}.</li>
+<li>I thread chiusi vengono eliminati dopo 21 giorni. Ogni segnalazione rimane nel foglio e in {ch_log_reports}.</li>
 </ul>
 </section>
 
 <section id="territory" class="guide">
 <h2>🗺️ Selezione dei territori</h2>
-<p class="meta"><strong>Chi:</strong> il ruolo Territory di ogni alleanza, Admiral, Vice Admiral<br><strong>Dove:</strong>
-{ch_territory_sel} (tedesco: {ch_territory_de}) · {ch_qoda} · {ch_final}</p>
+<p class="meta"><strong>Chi:</strong> il ruolo Territory di ciascuna alleanza, Admiral, Vice Admiral<br><strong>Dove:</strong>
+{ch_territory_draft} · discussione: {ch_territory_sel} · {ch_territory_de} · {ch_qoda} · {ch_final}</p>
 <h3>Ordine</h3>
 <ul>
-<li>Classifica per potenza alleanza su stfc.pro, snapshot 14 giorni prima della stagione; la selezione inizia 10 giorni prima
-(regola 1.3.4). Partecipano solo le alleanze con conferma RoE.</li>
-<li>Numero di territori per posizione: 1-3: cinque · 4-6: quattro · 7-10: tre · 11-18: due · dal 19: libera conquista per tutti.</li>
-<li>Qoda per prima: all'alleanza A e B (rotazione tra le prime 6) viene chiesto se intendono mantenere il diritto su Qoda o passare.</li>
+<li>Classifica in base alla potenza dell'alleanza su stfc.pro, snapshot 14 giorni prima della stagione; la selezione inizia 10 giorni
+prima (regola 1.3.4). Partecipano solo le alleanze con conferma RoE.</li>
+<li>Numero di territori per posizione in classifica: 1-3: cinque · 4-6: quattro · 7-10: tre · 11-18: due · da 19: liberi per tutti.</li>
+<li>Prima Qoda: all'Alleanza A e B (a rotazione tra le prime 6) viene chiesto di mantenere la rivendicazione su Qoda o di passare.</li>
 </ul>
 <h3>Il tuo turno</h3>
 <ol>
 <li>Il bot menziona il tuo responsabile Territory. Se manca: l'Admiral, poi il Vice Admiral.</li>
-<li>Hai <strong>16 ore</strong>. Dopo 8 ore viene inviato un promemoria al responsabile Territory, all'Admiral e al Vice
-Admiral. Superare il tempo limite fa scendere la tua alleanza di una posizione e salire la successiva.</li>
-<li>Clicca su <strong>Submit territories</strong> e inserisci i nomi (piccoli errori di battitura non sono un problema) o un link a territory.lol (dal link viene letta solo la tua alleanza), oppure clicca su <strong>Suggest: community</strong> o <strong>Suggest:
+<li>Hai a disposizione <strong>16 ore</strong>. Dopo 8 ore viene inviato un promemoria al responsabile Territory, all'Admiral e al Vice
+Admiral. Il mancato rispetto della scadenza fa retrocedere la tua alleanza di una posizione e fa avanzare l'alleanza successiva.</li>
+<li>Clicca su <strong>Submit territories</strong> e inserisci i nomi (piccoli errori di battitura non sono un problema) o un link a territory.lol (dal
+link viene letta solo la tua alleanza) - oppure clicca su <strong>Suggest: community</strong> o <strong>Suggest:
 isogenite</strong>.</li>
-<li>Il bot verifica: il numero, i territori liberi, che siano tutti collegati, almeno un T1, le regole di Qoda e la regola 4.2 (nessun
+<li>Il bot controlla: il numero, i territori liberi, che siano tutti collegati, almeno un T1, le regole di Qoda e la regola 4.2 (nessun
 territorio libero T2 o superiore lasciato isolato). Visualizzi un'anteprima con la mappa prima di confermare.</li>
 </ol>
-<p>Se non rimangono territori T1 liberi, le alleanze restanti vengono saltate automaticamente (gli Admin possono riaprire la selezione
-con <code>/draft undo</code> anche dopo la fine; <code>/draft extend</code> funziona solo mentre è in corso, non quando è
-in pausa). Dopo ogni scelta il bot pubblica la mappa aggiornata. Il risultato finale va in {ch_final}. Regole:
+<p>Se non rimangono territori T1 liberi, le alleanze restanti vengono saltate automaticamente (gli admin possono riaprire la selezione
+con <code>/draft undo</code> anche dopo la fine; <code>/draft extend</code> funziona solo mentre è in corso, non durante
+la pausa). Se per l'ultima alleanza rimane una sola scelta, il bot la assegna direttamente. Dopo ogni scelta, il bot pubblica
+la mappa aggiornata in {ch_territory_draft} e una breve notifica con un link in entrambi i canali di discussione: parla lì, il
+canale di draft serve solo per le schede e i pulsanti del bot. Il risultato finale va in {ch_final}. Regole:
 {ch_territory_rules}.</p>
+<p>Due alleanze vogliono modificare scelte confermate durante la selezione, ad es. scambiare territori? Un admin invia la modifica
+con <code>/draft amend</code>. Viene applicata non appena un responsabile (Territory, Admiral o Vice Admiral) di ogni alleanza interessata
+ha cliccato su <strong>Agree</strong> - e solo se la mappa lo consente ancora.</p>
 <figure><img src="{prefix}/static/territory-selection-flow.gif" width="960" height="640" loading="lazy"
-alt="Animazione: il bot menziona un'alleanza, un membro non può inviare, la persona con ruolo Territory inserisce i nomi, un territorio occupato viene respinto, il secondo tentativo viene confermato; l'alleanza successiva riceve un promemoria e accetta un suggerimento">
-<figcaption>Nomi, verifica, anteprima e promemoria, con il suggerimento per l'isogenite alla fine.</figcaption>
+alt="Animazione: il bot menziona un'alleanza, un membro non può inviare, la persona Territory inserisce i nomi, un territorio già occupato viene rifiutato, il secondo tentativo viene confermato; l'alleanza successiva riceve un promemoria e accetta un suggerimento">
+<figcaption>Nomi, controllo, anteprima e promemoria - con il suggerimento isogenite alla fine.</figcaption>
 </figure>
 <figure><img src="{prefix}/static/territory-link-and-suggestion.gif" width="960" height="640" loading="lazy"
-alt="Animazione: un'alleanza invia un link di territory.lol, la successiva accetta il suggerimento della community">
-<figcaption>La stessa procedura con un link di territory.lol e con il suggerimento della community.</figcaption></figure>
+alt="Animazione: un'alleanza invia un link di territory.lol, quella successiva accetta il suggerimento della community">
+<figcaption>Lo stesso con un link territory.lol - e con il suggerimento della community.</figcaption></figure>
 </section>
 
 <section id="senate" class="guide">

@@ -21,8 +21,9 @@ CHANNELS = {
     "report": (1581380500684153004, "🚨〢report-roe-violation"),
     "unrep": (1484972298938355763, "❌〢unrepresented-roe-violations"),
     "log_reports": (1561889225916420156, "📒〢roe-reports-log"), "log_roles": (1549401057107382332, "📒〢role-change-log"),
-    "territory_sel": (1487246553075945685, "🇬🇧💬〢territory-allocations-eng"),
-    "territory_de": (1507765804450578584, "🇩🇪💬〢territory-allocations-deut"),
+    "territory_draft": (1584304563869974528, "🗺️〢territory-draft"),
+    "territory_sel": (1487246553075945685, "🇬🇧💬〢draft-discussion-eng"),       # Diskussion (seit 2026-12-20)
+    "territory_de": (1507765804450578584, "🇩🇪💬〢draft-discussion-deut"),
     "qoda": (1549713787324731392, "ℹ️〢qoda"), "final": (1516426066863063091, "🏁〢final-allocations"),
     "territory_rules": (1542588132715790499, "🚩〢territory"),
     "proposals": (1485231156516487308, "🏛️👀〢current-vote-proposal"),

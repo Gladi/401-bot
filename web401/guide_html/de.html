@@ -17,7 +17,7 @@ Gebietswahl, Verifizierungstickets der Allianz freigeben</td><td><a href="{prefi
 Admirals</td><td><a href="{prefix}/">401.gladi.de</a>, Discord</td></tr>
 <tr><td>🎖️ Commodore</td><td>Die RoE für die Allianz bestätigen</td><td>{ch_roe_confirm}</td></tr>
 <tr><td>🕊️ Diplomat</td><td>RoE-Verstöße melden, in den RoE-Foren schreiben</td><td>{ch_report}</td></tr>
-<tr><td>🚩 Territory</td><td>Die Gebiete für die Allianz wählen</td><td>{ch_territory_sel}</td></tr>
+<tr><td>🚩 Territory</td><td>Die Gebiete für die Allianz wählen</td><td>{ch_territory_draft}</td></tr>
 <tr><td>🏛️ Senator</td><td>Vorschläge, Abstimmungen und Regeländerungen</td><td>{ch_proposals}</td></tr>
 </tbody></table></div>
 </section>
@@ -45,6 +45,10 @@ Direktnachrichten: Alles passiert im Kanal und in deinem Ticket.</p>
 <p>Neuer Name oder neue Allianz im Spiel? Klicke in {ch_update_name} auf <strong>Update name</strong>. Ohne Allianz
 lässt du das Kürzel leer; Gäste können auch ihren Server ändern. Mit Kürzel prüft der Bot auf stfc.pro - passt es
 noch nicht, schlägt er ähnliche Namen oder eine manuelle Prüfung mit Screenshot vor.</p>
+<h3>Pronomen</h3>
+<p>Klicke in {ch_update_name} auf <strong>Pronouns</strong> und wähle she/her, he/him, they/them, any oder keine. Der
+Bot hängt sie an deinen Namen an, z. B. <code>[TAG] Name (she/her)</code>, solange der Nickname in die 32 Zeichen von
+Discord passt. Sie bleiben bei jeder Umbenennung und beim täglichen Abgleich erhalten.</p>
 <h3>Jeden Tag automatisch</h3>
 <ul>
 <li>Der Bot gleicht die Namen mit stfc.pro ab und übernimmt Umbenennungen und Allianzwechsel.</li>
@@ -130,9 +134,11 @@ nach {ch_unrep}, hat keine Knöpfe zum Abschließen und wird nach 7 Tagen gelös
 <ul>
 <li>Sprecht im Thread. Diplomaten, Admirale und Vice Admirals können in den RoE-Foren schreiben, lesen können alle.</li>
 <li><strong>Under investigation</strong> - die gemeldete Allianz übernimmt die Meldung, der Tag ändert sich.</li>
-<li><strong>Mark as resolved</strong> - jede Seite kann das anfragen. Die andere Seite antwortet mit
-<strong>Agree</strong> oder <strong>Decline</strong> (mit optionalem Grund). Agree: Der Tag wechselt auf Resolved, der
-Thread wird geschlossen und gesperrt.</li>
+<li><strong>Mark as resolved</strong> - jede Seite kann das anfragen und wählt den Grund: Entschuldigung
+erfolgt, Falschmeldung / nicht zutreffend, Spieler gekickt / Allianz verlassen, 0-Node nachgewiesen oder Sonstiges (mit
+eigenem Text). Die andere Seite antwortet mit <strong>Agree</strong> oder
+<strong>Decline</strong> (mit optionalem Grund). Agree: Der Tag wechselt auf Resolved, der Thread wird geschlossen und
+gesperrt. Der Grund steht im Thread, in {ch_log_reports} und im Sheet.</li>
 </ul>
 <h3>Fristen</h3>
 <ul>
@@ -146,7 +152,7 @@ vorher).</li>
 <section id="territory" class="guide">
 <h2>🗺️ Gebietswahl</h2>
 <p class="meta"><strong>Wer:</strong> die Territory-Rolle jeder Allianz, Admiral, Vice Admiral<br><strong>Wo:</strong>
-{ch_territory_sel} (Deutsch: {ch_territory_de}) · {ch_qoda} · {ch_final}</p>
+{ch_territory_draft} · Diskussion: {ch_territory_sel} · {ch_territory_de} · {ch_qoda} · {ch_final}</p>
 <h3>Reihenfolge</h3>
 <ul>
 <li>Rangliste nach Allianzstärke auf stfc.pro, Stand 14 Tage vor der Saison; die Wahl beginnt 10 Tage vorher
@@ -168,8 +174,13 @@ community</strong> oder <strong>Suggest: isogenite</strong>.</li>
 </ol>
 <p>Ist kein freies T1-Gebiet mehr übrig, werden die restlichen Allianzen automatisch übersprungen (Admins können die
 Wahl mit <code>/draft undo</code> auch nach dem Ende wieder öffnen; <code>/draft extend</code> geht nur, solange die
-Wahl läuft, nicht in der Pause). Nach jeder Wahl postet der Bot die aktualisierte Karte. Das Endergebnis steht in
-{ch_final}. Regeln: {ch_territory_rules}.</p>
+Wahl läuft, nicht in der Pause). Bleibt für die letzte Allianz nur eine Möglichkeit, teilt der Bot sie direkt zu.
+Nach jeder Wahl postet der Bot die aktualisierte Karte in {ch_territory_draft} und einen kurzen Hinweis mit Link in
+beiden Diskussionskanälen - diskutiert wird dort, der Draft-Kanal ist nur für die Karten des Bots und die Knöpfe. Das
+Endergebnis steht in {ch_final}. Regeln: {ch_territory_rules}.</p>
+<p>Zwei Allianzen wollen während der Wahl bestätigte Gebiete ändern, z. B. tauschen? Ein Admin stellt die Änderung mit
+<code>/draft amend</code> ein. Sie gilt, sobald je eine Führungsperson (Territory, Admiral oder Vice Admiral) jeder
+betroffenen Allianz auf <strong>Agree</strong> geklickt hat - und nur, wenn die Karte es dann noch zulässt.</p>
 <figure><img src="{prefix}/static/territory-selection-flow.gif" width="960" height="640" loading="lazy"
 alt="Animation: Der Bot pingt eine Allianz, ein Mitglied darf nicht einreichen, die Territory-Person gibt Namen ein, ein
 vergebenes Gebiet wird abgelehnt, der zweite Versuch wird bestätigt; die nächste Allianz bekommt eine Erinnerung und
