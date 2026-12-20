@@ -1027,8 +1027,10 @@ class VotesCog(commands.GroupCog, group_name="votes", group_description="Senate 
         if not queued:
             return
         history, now = await db.votes(guild.id), time.time()
+        _types, settings = await db.load_config_sheet()
+        gap = settings.get("vote_gap_days", vt.GAP_DAYS)
         for p in queued:
-            earliest = vt.earliest_start(kind, bool(p["roe"]), history, now)
+            earliest = vt.earliest_start(kind, bool(p["roe"]), history, now, gap)
             if earliest is not None and earliest <= now:
                 try:
                     if await self.start_vote(guild, p) is not None:

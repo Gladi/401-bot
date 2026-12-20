@@ -83,6 +83,11 @@ class ScheduleTests(unittest.TestCase):
         done = self.v(start_at=now - 5 * DAY, end_at=now - 2 * DAY, roe=1, result='{"tag": "Passed"}')
         self.assertEqual(vt.earliest_start("senate", False, [done], now), now + 5 * DAY)
         self.assertEqual(vt.earliest_start("senate", True, [done], now), now + 25 * DAY)
+        # Abstand aus dem Blatt Config (Ende vor 2 Tagen): 2 Tage -> sofort, 3 -> 1 Tag, 10 -> 8 Tage; RoE-Sperre bleibt
+        self.assertEqual(vt.earliest_start("senate", False, [done], now, gap_days=2), now)
+        self.assertEqual(vt.earliest_start("senate", False, [done], now, gap_days=3), now + 1 * DAY)
+        self.assertEqual(vt.earliest_start("senate", False, [done], now, gap_days=10), now + 8 * DAY)
+        self.assertEqual(vt.earliest_start("senate", True, [done], now, gap_days=0), now + 25 * DAY)
         # die 30-Tage-Sperre gilt nur für erfolgreiche RoE-Änderungen
         for result, blocks in (('{"tag": "Declined"}', False), ('{"tag": "51% Rule Fail"}', False),
                                ('{"tag": "Finished", "winner": 1}', True), ('{"tag": "Finished", "winner": null}', False)):

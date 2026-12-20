@@ -56,6 +56,7 @@ SETTINGS = {   # Name im Sheet -> (Schlüssel, Standard, kleinster, größter We
     "Votes: discussion days": ("vote_discussion_days", 4, 1, 30),
     "Votes: minimum supporters": ("vote_min_support", 5, 1, 100),
     "Votes: supporters more than opponents": ("vote_min_margin", 3, 0, 100),
+    "Votes: days between votes": ("vote_gap_days", 7, 0, 60),
     "Rules RoE: changed by (1 Senate, 2 Admirals, 3 both)": ("rules_roe_votes", 1, 1, 3),
     "Rules Territory: changed by (1 Senate, 2 Admirals, 3 both)": ("rules_territory_votes", 1, 1, 3),
 }

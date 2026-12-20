@@ -21,7 +21,7 @@ KINDS = ("senate", "admiral")
 DAY = 86400.0
 DISCUSSION_DAYS = 4             # Standard; gilt ist der Wert im Blatt Config (Nutzer 2026-12-12)
 VOTE_DAYS = 3
-GAP_DAYS = 7
+GAP_DAYS = 7                    # Standard; gilt ist der Wert im Blatt Config (Nutzer 2026-12-20)
 ROE_GAP_DAYS = 30
 REMIND_BEFORE = 1 * DAY
 MIN_SUPPORT = 5                 # Standard; gilt ist der Wert im Blatt Config (Nutzer 2026-12-12)
@@ -115,11 +115,13 @@ def seat_changes(before: Dict[str, str], after: Dict[str, str]) -> Tuple[List[Tu
 
 
 # ---------- Zeitplan ----------
-def earliest_start(kind: str, roe: bool, history: Iterable[dict], now: float) -> Optional[float]:
+def earliest_start(kind: str, roe: bool, history: Iterable[dict], now: float,
+                   gap_days: float = GAP_DAYS) -> Optional[float]:
     """Frühester Start einer Abstimmung dieser Art; None, solange eine läuft. history: Abstimmungen (dict mit kind,
     status, start_at, end_at, roe, runoff_of). Die RoE-Sperre gilt kammerübergreifend (Nutzer 2026-12-07): eine
     RoE-Änderung des Senats sperrt auch die Admirale und umgekehrt, und eine laufende RoE-Abstimmung der anderen
-    Kammer lässt eine neue RoE-Abstimmung warten."""
+    Kammer lässt eine neue RoE-Abstimmung warten. gap_days: Abstand zwischen zwei Abstimmungen derselben Art (Blatt
+    Config)."""
     start = now
     for v in history:
         same = v["kind"] == kind
@@ -128,7 +130,7 @@ def earliest_start(kind: str, roe: bool, history: Iterable[dict], now: float) ->
         if v["status"] in ("running", "blocked"):      # blocked: wartet auf den passenden Schlüssel
             return None
         if same and v["status"] == "done" and not v.get("runoff_of"):
-            start = max(start, v["end_at"] + GAP_DAYS * DAY)
+            start = max(start, v["end_at"] + gap_days * DAY)
         if roe and v.get("roe") and roe_changed(v):
             start = max(start, v["start_at"] + ROE_GAP_DAYS * DAY)
     return start
