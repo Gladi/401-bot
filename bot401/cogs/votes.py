@@ -51,6 +51,7 @@ ERROR_NOTICE_GAP = 3600         # Hinweis "Schritt gescheitert" je Vorschlag/Abs
 SIZES_EVERY = 6 * 3600          # Mitgliederzahlen der Allianzen (stfc.pro) für die Berechtigung
 SIZES_RETRY = 30 * 60           # nach einem Fehlschlag
 SIZES_NOTICE_GAP = 24 * 3600
+SUPPORT_RETRY_MAX = 3           # verdächtiger Unterstützer-Check (leer / >50 % weg): so oft neu versuchen, dann Fallback
 CHUNK = 1900
 
 PROPOSAL_BUTTONS = {
@@ -479,6 +480,7 @@ class VotesCog(commands.GroupCog, group_name="votes", group_description="Senate 
         self.pro = stfc.StfcPro()
         self._sizes_at, self._sizes_notice = 0.0, 0.0
         self._sizes_task: Optional[asyncio.Task] = None
+        self._support_retry: Dict[int, int] = {}
         super().__init__()
 
     async def cog_load(self):
@@ -523,19 +525,33 @@ class VotesCog(commands.GroupCog, group_name="votes", group_description="Senate 
         """Mitgliederzahlen im Spiel (stfc.pro) für alle Allianzen im Sheet speichern - nur die Zahl. Nicht
         erreichbar: die zuletzt bekannten Zahlen bleiben, Hinweis an die Admins höchstens einmal am Tag."""
         alliances = self.sheet.alliances if self.sheet else {}
-        found = await self.pro.alliances(stale_ok=False) if alliances else None
+        if not alliances:                               # Neuinstallation / Sheet noch nicht geladen: sofort bereit
+            self._sizes_at = 0.0
+            return
+        found = await self.pro.alliances(stale_ok=False)
         if found is None:
             self._sizes_at = time.time() - SIZES_EVERY + SIZES_RETRY
-            if alliances and time.time() - self._sizes_notice > SIZES_NOTICE_GAP:
+            if time.time() - self._sizes_notice > SIZES_NOTICE_GAP:
                 self._sizes_notice = time.time()
                 await self._admin(guild, logs.embed(t("votelog_t_sizes"), logs.ORANGE, [], t("vote_sizes_unavailable")))
             return
+        matched, saved, failed = 0, 0, 0
         for tag in alliances:
             info = found.get(tag)
-            players = await self.pro.players(info.alliance_id, stale_ok=False) if info else None
-            if players is not None:
-                await db.save_alliance_size(tag, len(players))
+            if info:
+                matched += 1
+                players = await self.pro.players(info.alliance_id, stale_ok=False)
+                if players is not None:
+                    await db.save_alliance_size(tag, len(players))
+                    saved += 1
+                else:
+                    failed += 1
             await asyncio.sleep(1)                      # stfc.pro schonen
+        if failed > 0 or matched == 0:
+            self._sizes_at = time.time() - SIZES_EVERY + SIZES_RETRY
+        if saved == 0 and time.time() - self._sizes_notice > SIZES_NOTICE_GAP:
+            self._sizes_notice = time.time()
+            await self._admin(guild, logs.embed(t("votelog_t_sizes"), logs.ORANGE, [], t("vote_sizes_unavailable")))
 
     async def seats(self, guild: discord.Guild, kind: str, eligible: List[str]) -> Dict[str, str]:
         """Senat: {Person: Allianz}; Admirale: {Allianz: Person} - IDs als Text (so stehen sie im JSON)."""
@@ -769,8 +785,9 @@ class VotesCog(commands.GroupCog, group_name="votes", group_description="Senate 
     async def card(self, guild: discord.Guild, p: dict):
         """(Embed, View) der Vorschlagskarte."""
         support = await db.support(p["id"])
-        pro = [s for s in support if s["side"] == "for"]
-        contra = [s for s in support if s["side"] == "against"]
+        pro = [s for s in support if s["side"] == "for" and s.get("valid", 1)]
+        contra = [s for s in support if s["side"] == "against" and s.get("valid", 1)]
+        dropped = [s for s in support if not s.get("valid", 1)]
         options = json.loads(p["options"])
         e = discord.Embed(title=f"📝 {plain(p['title'])}"[:256], description=self.describe(p),
                           color=discord.Color.gold() if p["status"] == "discussion" else discord.Color.dark_grey())
@@ -787,6 +804,9 @@ class VotesCog(commands.GroupCog, group_name="votes", group_description="Senate 
                     value=", ".join(f"<@{s['user_id']}>" for s in pro)[:1024] or "–")
         e.add_field(name=t("vote_card_against", n=len(contra)), inline=True,
                     value=", ".join(f"<@{s['user_id']}>" for s in contra)[:1024] or "–")
+        if dropped:
+            e.add_field(name=t("vote_card_not_counted", n=len(dropped)), inline=False,
+                        value=", ".join(f"<@{s['user_id']}>" for s in dropped)[:1024])
         if p["edits"]:
             e.add_field(name=t("vote_card_edited"), value=t("vote_card_edited_value", n=p["edits"]), inline=False)
         if p["note"]:
@@ -879,6 +899,62 @@ class VotesCog(commands.GroupCog, group_name="votes", group_description="Senate 
             await self.close_proposal(guild, p, "withdrawn")
             await interaction.followup.send(tl(lang, "vote_withdrawn"), ephemeral=True)
 
+    async def recheck_support(self, guild: discord.Guild, p: dict) -> Optional[Tuple[int, int]]:
+        """Unterstützer (👍) und Gegner (👎) am Diskussionsende mit derselben Sitz-Quelle wie beim Klick neu prüfen.
+        Fail-safe gegen kurzfristig leere Quellen: ist eligible leer oder würden >50 % wegfallen, erst erneut
+        versuchen (mit Admin-Hinweis), nach SUPPORT_RETRY_MAX Versuchen Fallback ohne Streichung. Zeilen werden nie
+        gelöscht, sondern nur als valid=0 markiert (Nachvollziehbarkeit in Karte und Archiv)."""
+        support = await db.support(p["id"])
+        if not support:
+            return 0, 0
+        eligible = await self.eligible(guild)
+        seats = await self.seats(guild, p["kind"], eligible)
+        valid_rows, dropped_rows = [], []
+        for s in support:
+            seat = self.seat_of(p["kind"], seats, s["user_id"])
+            if seat is None:
+                dropped_rows.append(s)
+            else:
+                valid_rows.append((s, seat[1]))
+        retries = self._support_retry
+        suspicious = (not eligible) or (len(dropped_rows) > len(support) / 2)
+        if suspicious:
+            tries = retries.get(p["id"], 0) + 1
+            reason = "eligible list is empty" if not eligible else f"{len(dropped_rows)}/{len(support)} clicks would drop"
+            if tries < SUPPORT_RETRY_MAX:
+                retries[p["id"]] = tries
+                key = ("support_retry", p["id"])
+                if time.time() - self._error_notice.get(key, 0) >= ERROR_NOTICE_GAP:
+                    self._error_notice[key] = time.time()
+                    await self._admin(guild, logs.embed(
+                        t("votelog_t_support_retry"), logs.ORANGE, [],
+                        t("vote_support_retry", id=p["id"], title=plain(p["title"]), reason=reason,
+                          attempt=tries, max_tries=SUPPORT_RETRY_MAX)))
+                return None
+            retries.pop(p["id"], None)
+            note = t("vote_support_fallback", n=SUPPORT_RETRY_MAX)
+            combined = f"{p['note']}\n{note}" if p.get("note") else note
+            await db.update_proposal(p["id"], note=combined[:1000])
+            pro = sum(1 for s in support if s["side"] == "for")
+            return pro, len(support) - pro
+        retries.pop(p["id"], None)
+        for s in dropped_rows:
+            await db.mark_support(p["id"], s["user_id"], False)
+        pro, contra = 0, 0
+        for s, cur_tag in valid_rows:
+            if cur_tag != s["tag"] or not s.get("valid", 1):
+                await db.mark_support(p["id"], s["user_id"], True, tag=cur_tag)
+            if s["side"] == "for":
+                pro += 1
+            else:
+                contra += 1
+        if dropped_rows:
+            who = ", ".join(f"<@{s['user_id']}> [{s['tag']}]" for s in dropped_rows)
+            note = t("vote_support_dropped", n=len(dropped_rows), who=who)
+            combined = f"{p['note']}\n{note}" if p.get("note") else note
+            await db.update_proposal(p["id"], note=combined[:1000])
+        return pro, contra
+
     async def queue(self, guild: discord.Guild, p: dict):
         await db.update_proposal(p["id"], status="queued", requested_at=time.time())
         await self.refresh_card(guild, p["id"])
@@ -902,7 +978,7 @@ class VotesCog(commands.GroupCog, group_name="votes", group_description="Senate 
     @loop_safe
     async def tick(self):
         for guild in self.bot.guilds:
-            if time.time() - self._sizes_at > SIZES_EVERY and (self._sizes_task is None or self._sizes_task.done()):
+            if self.sheet and self.sheet.alliances and time.time() - self._sizes_at > SIZES_EVERY and                     (self._sizes_task is None or self._sizes_task.done()):
                 self._sizes_at = time.time()
                 self._sizes_task = asyncio.create_task(self._refresh_sizes_safe(guild))
             config = await db.get_config(guild.id)
@@ -988,9 +1064,12 @@ class VotesCog(commands.GroupCog, group_name="votes", group_description="Senate 
         for p in await db.proposals(guild.id, status="discussion"):
             if p["kind"] == kind and now >= await self.discussion_end(p):
                 try:
-                    support = await db.support(p["id"])
-                    pro = sum(1 for s in support if s["side"] == "for")
-                    if vt.support_ok(pro, len(support) - pro, *await self.support_rule()):
+                    counted = await self.recheck_support(guild, p)
+                    if counted is None:
+                        continue
+                    pro, contra = counted
+                    p = await db.get_proposal(p["id"])
+                    if vt.support_ok(pro, contra, *await self.support_rule()):
                         await self.queue(guild, p)
                     else:
                         await self.close_proposal(guild, p, "expired")
@@ -1410,11 +1489,17 @@ class VotesCog(commands.GroupCog, group_name="votes", group_description="Senate 
         if p["kind"] != "admin":
             lines += ["", t("arch_support",
                             pro=", ".join(f"<@{s['user_id']}> [{s['tag']}]" for s in support
-                                          if s["side"] == "for") or "–",
+                                          if s["side"] == "for" and s.get("valid", 1)) or "–",
                             contra=", ".join(f"<@{s['user_id']}> [{s['tag']}]" for s in support
-                                             if s["side"] == "against") or "–")]
+                                             if s["side"] == "against" and s.get("valid", 1)) or "–")]
+            dropped = [s for s in support if not s.get("valid", 1)]
+            if dropped:
+                lines.append(t("arch_support_dropped",
+                               dropped=", ".join(f"<@{s['user_id']}> [{s['tag']}]" for s in dropped)))
         if v is None:
             lines += ["", t(f"arch_closed_{p['status']}", note=p["note"] or "")]
+            if p.get("note") and p["status"] != "cancelled":
+                lines.append(f"⚠️ {p['note']}")
             return lines
         o = self.opts(v)
         who = f"<@&{o.get('role')}>" if o["voters"] == "role" else \

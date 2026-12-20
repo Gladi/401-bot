@@ -332,14 +332,19 @@ class SheetClient:
         nächsten freien Zeilen der Spalten E-F; vorhandene Einträge bleiben unangetastet."""
         import gspread
         rows = ws.get_all_values()
+        have = {_norm(r[4]) for r in rows[1:] if len(r) > 4 and r[4].strip()}
         renames = {_norm(old): new for old, new in SETTING_RENAMES.items()}
-        renamed = [gspread.Cell(i, 5, renames[_norm(r[4])]) for i, r in enumerate(rows[1:], start=2)
-                   if len(r) > 4 and _norm(r[4]) in renames]
+        renamed = []
+        for i, r in enumerate(rows[1:], start=2):
+            if len(r) > 4 and _norm(r[4]) in renames:
+                target = renames[_norm(r[4])]
+                if _norm(target) not in have:        # nicht umbenennen, wenn der neue Name schon existiert
+                    renamed.append(gspread.Cell(i, 5, target))
+                    have.add(_norm(target))
         if renamed:                                  # Wert bleibt, nur der Name ändert sich
             ws.update_cells(renamed, value_input_option="RAW")
             for cell in renamed:
                 rows[cell.row - 1][4] = cell.value
-        have = {_norm(r[4]) for r in rows[1:] if len(r) > 4 and r[4].strip()}
         missing = [(name, str(default)) for name, (_k, default, *_r) in SETTINGS.items() if _norm(name) not in have]
         if not missing:
             return

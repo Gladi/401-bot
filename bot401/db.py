@@ -98,6 +98,7 @@ CREATE TABLE IF NOT EXISTS vote_proposals (
     note TEXT NOT NULL DEFAULT '', archive_id INTEGER);
 CREATE TABLE IF NOT EXISTS vote_support (
     proposal_id INTEGER NOT NULL, user_id INTEGER NOT NULL, tag TEXT NOT NULL, side TEXT NOT NULL, at REAL NOT NULL,
+    valid INTEGER NOT NULL DEFAULT 1,
     PRIMARY KEY (proposal_id, user_id));
 CREATE TABLE IF NOT EXISTS votes (
     id INTEGER PRIMARY KEY AUTOINCREMENT, guild_id INTEGER NOT NULL, kind TEXT NOT NULL, proposal_id INTEGER NOT NULL,
@@ -157,6 +158,7 @@ MIGRATIONS = {                                           # neue Spalten in vorha
                "paused_remind": "REAL",                     # Pause: Restzeit bis zur Erinnerung des Zugs
                "qoda_remind_at": "REAL"},                   # Erinnerung zur offenen Qoda-Frage
     "draft_slots": {"remind_at": "REAL"},                  # Erinnerung des Zugs (Territory, Admiral, Vize)
+    "vote_support": {"valid": "INTEGER NOT NULL DEFAULT 1"},            # 0 = am Diskussionsende nicht mehr gewertet
     "vote_proposals": {"rule_change": "TEXT",                          # Regeländerung (Paket 9b), JSON
                        "review": "TEXT",              # KI-Prüfung eines normalen Vorschlags (Thema, Original), JSON
                        "closed_at": "REAL"},          # abgeschlossen (Karte wird CARD_KEEP danach gelöscht)
@@ -819,15 +821,26 @@ def set_support_sync(pid: int, user_id: int, tag: str, side: Optional[str]):
         if side is None:
             conn.execute("DELETE FROM vote_support WHERE proposal_id = ? AND user_id = ?", (pid, user_id))
         else:
-            conn.execute("INSERT INTO vote_support (proposal_id, user_id, tag, side, at) VALUES (?, ?, ?, ?, ?) "
+            conn.execute("INSERT INTO vote_support (proposal_id, user_id, tag, side, at, valid) VALUES (?, ?, ?, ?, ?, 1) "
                          "ON CONFLICT (proposal_id, user_id) DO UPDATE SET side = excluded.side, tag = excluded.tag, "
-                         "at = excluded.at", (pid, user_id, tag, side, time.time()))
+                         "valid = 1, at = excluded.at", (pid, user_id, tag, side, time.time()))
+
+
+def mark_support_sync(pid: int, user_id: int, valid: bool, tag: Optional[str] = None):
+    """Markiert einen Klick als gewertet/nicht gewertet (ohne ihn zu löschen), zieht bei Bedarf das Kürzel nach."""
+    with _conn() as conn:
+        if tag is not None:
+            conn.execute("UPDATE vote_support SET valid = ?, tag = ? WHERE proposal_id = ? AND user_id = ?",
+                         (1 if valid else 0, tag, pid, user_id))
+        else:
+            conn.execute("UPDATE vote_support SET valid = ? WHERE proposal_id = ? AND user_id = ?",
+                         (1 if valid else 0, pid, user_id))
 
 
 def support_sync(pid: int) -> List[dict]:
     with _conn() as conn:
         return [dict(r) for r in _row(conn).execute(
-            "SELECT user_id, tag, side FROM vote_support WHERE proposal_id = ? ORDER BY at", (pid,))]
+            "SELECT user_id, tag, side, valid FROM vote_support WHERE proposal_id = ? ORDER BY at", (pid,))]
 
 
 def clear_support_sync(pid: int):
@@ -1008,6 +1021,7 @@ get_proposal = _async(get_proposal_sync)
 update_proposal = _async(update_proposal_sync)
 proposals = _async(proposals_sync)
 set_support = _async(set_support_sync)
+mark_support = _async(mark_support_sync)
 support = _async(support_sync)
 clear_support = _async(clear_support_sync)
 create_vote = _async(create_vote_sync)
