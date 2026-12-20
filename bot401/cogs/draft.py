@@ -24,7 +24,7 @@ import json
 import logging
 import os
 import time
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, Iterable, List, Optional, Tuple
 
 import aiohttp
 import discord
@@ -353,11 +353,11 @@ class SubmitModal(discord.ui.Modal):
 
 class ConfirmView(SafeView):
     def __init__(self, cog: "DraftCog", user_id: int, draft_id: int, rank: int, picks: List[str],
-                 isolates: List[str] = ()):
+                 isolates: List[str] = (), short: bool = False):
         super().__init__(timeout=900)
         self.cog, self.user_id, self.draft_id, self.rank, self.picks = cog, user_id, draft_id, rank, picks
-        self.isolates = list(isolates)
-        if self.isolates:                      # isoliert ein T1: bewusst bestätigen
+        self.isolates, self.short, self.asked = list(isolates), short, 0
+        if self.isolates or short:             # isoliert ein T1 / nicht alle bekommen ihre Anzahl: bewusst bestätigen
             self.confirm.label, self.confirm.style = "Confirm anyway", discord.ButtonStyle.danger
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
@@ -365,9 +365,15 @@ class ConfirmView(SafeView):
 
     @discord.ui.button(label="Confirm", emoji="✅", style=discord.ButtonStyle.success)
     async def confirm(self, interaction: discord.Interaction, button: discord.ui.Button):
-        await interaction.response.edit_message(view=None)
+        if self.short and self.asked < 2:      # To-do 34: "Bist du sicher?" - ja - "Wirklich?" - ja
+            self.asked += 1
+            button.label = "Yes, I'm sure" if self.asked == 1 else "Yes, really"
+            await interaction.response.edit_message(
+                content=tu(interaction, "draft_short_sure" if self.asked == 1 else "draft_short_really"), view=self)
+            return
+        await interaction.response.edit_message(content=None, view=None)
         self.stop()
-        await self.cog.confirm(interaction, self.draft_id, self.rank, self.picks, self.isolates)
+        await self.cog.confirm(interaction, self.draft_id, self.rank, self.picks, self.isolates, short_ok=self.short)
 
     @discord.ui.button(label="Cancel", style=discord.ButtonStyle.secondary)
     async def cancel(self, interaction: discord.Interaction, button: discord.ui.Button):
@@ -480,6 +486,7 @@ class DraftCog(commands.GroupCog, group_name="draft", group_description="Territo
         self.lock = asyncio.Lock()
         self.start_lock = asyncio.Lock()              # /draft start: Prüfen und Anlegen ohne zweiten Start dazwischen
         self.search = asyncio.Semaphore(2)            # Vorschläge rechnen höchstens zwei gleichzeitig
+        self._fill_before: dict = {}                  # can_fill vor dem aktuellen Zug (To-do 34)
         self.launching: set = set()                   # Drafts, deren Start gerade in diesem Prozess läuft
         super().__init__()
 
@@ -1119,6 +1126,23 @@ class DraftCog(commands.GroupCog, group_name="draft", group_description="Territo
         await self.check_submission(interaction, draft_id, rank, ", ".join(self.map.territories[x].name for x in picks),
                                     intro=tu(interaction, f"draft_suggest_{mode}"))
 
+    async def shortfall(self, draft: dict, slots: List[dict], rank: int, picks: Iterable[str]) -> bool:
+        """To-do 34: True, wenn vor dieser Wahl noch alle folgenden Ränge ihre volle Anzahl bekommen konnten, danach
+        aber nicht mehr. War es schon vorher unmöglich oder ist die Suche zu groß (None): keine Warnung."""
+        sizes, taken = upcoming(draft, slots, rank), taken_by(slots)
+        if not sizes:
+            return False
+        key = (draft["id"], rank, frozenset(taken), tuple(sizes))
+        async with self.search:
+            before = self._fill_before.get(key)
+            if before is None:
+                before = await asyncio.to_thread(self.map.can_fill, sizes, taken)
+                self._fill_before = {key: before}             # nur den aktuellen Zug merken
+            if before is not True:
+                return False
+            after = await asyncio.to_thread(self.map.can_fill, sizes, taken | set(picks))
+        return after is False
+
     async def check_submission(self, interaction: discord.Interaction, draft_id: int, rank: int, text: str,
                                intro: str = ""):
         draft = await db.get_draft(draft_id)
@@ -1143,10 +1167,14 @@ class DraftCog(commands.GroupCog, group_name="draft", group_description="Territo
             return
         lonely = self.map.lonely_t1(taken, set(picks))
         stranded = [] if strict else self.map.stranded(taken, set(picks), reach)
+        short = await self.shortfall(draft, slots, rank, picks)
         embed = discord.Embed(title=tu(interaction, "draft_preview_title", tag=slot["tag"]),
                               description=(intro + "\n" if intro else "") +
                               tu(interaction, "draft_preview_text", names=self.map.names(picks)),
-                              color=discord.Color.orange() if lonely or stranded else discord.Color.green())
+                              color=discord.Color.orange() if lonely or stranded or short else discord.Color.green())
+        if short:
+            embed.add_field(name=tu(interaction, "draft_short_title"), value=tu(interaction, "draft_short_warning"),
+                            inline=False)
         if lonely:
             embed.add_field(name=tu(interaction, "draft_isolates_title"), value=tu(interaction, "draft_isolates_warning",
                                                                     names=self.map.names(lonely)), inline=False)
@@ -1159,10 +1187,10 @@ class DraftCog(commands.GroupCog, group_name="draft", group_description="Territo
         file = await self.image(slots, picks, extra=(slot["tag"], slot["rank"] - 1, picks))
         await interaction.followup.send(embed=embed, file=file, ephemeral=True,
                                         view=ConfirmView(self, interaction.user.id, draft_id, rank, picks,
-                                                         lonely + stranded))
+                                                         lonely + stranded, short))
 
     async def confirm(self, interaction: discord.Interaction, draft_id: int, rank: int, picks: List[str],
-                      isolates: List[str] = ()):
+                      isolates: List[str] = (), short_ok: bool = False):
         guild = interaction.guild
         async with self.lock:
             draft = await db.get_draft(draft_id)
@@ -1182,7 +1210,8 @@ class DraftCog(commands.GroupCog, group_name="draft", group_description="Territo
                                                reach=reach)
             warn = self.map.lonely_t1(taken, set(picks)) + ([] if strict else self.map.stranded(taken, set(picks),
                                                                                                  reach))
-            if errors or not set(warn) <= set(isolates):     # Stand hat sich geändert: neu prüfen lassen
+            if errors or not set(warn) <= set(isolates) or \
+                    (not short_ok and await self.shortfall(draft, slots, rank, picks)):   # Stand hat sich geändert
                 await interaction.followup.send("\n".join(f"❌ {e}" for e in errors) or tu(interaction, "draft_recheck"),
                                                 ephemeral=True)
                 return
@@ -1193,11 +1222,15 @@ class DraftCog(commands.GroupCog, group_name="draft", group_description="Territo
         if isolates:
             await self._admin(guild, t("draft_log_isolates", tag=slot["tag"], names=self.map.names(isolates),
                                        user=interaction.user.mention))
+        if short_ok:
+            await self._admin(guild, t("draft_log_short", tag=slot["tag"], user=interaction.user.mention))
 
         def build(lang):
             lines = [tl(lang, "draft_picked_text", names=self.map.names(picks), user=interaction.user.mention)]
             if isolates:
                 lines.append(tl(lang, "draft_isolates_public", names=self.map.names(isolates)))
+            if short_ok:
+                lines.append(tl(lang, "draft_short_public"))
             lines.append(tl(lang, "draft_map_link", url=self.link(draft, slots)))
             embed = discord.Embed(title=tl(lang, "draft_picked_title", tag=slot["tag"], rank=rank),
                                   description="\n".join(lines), color=discord.Color.green())

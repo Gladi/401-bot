@@ -148,39 +148,40 @@ la feuille.</li>
 
 <section id="territory" class="guide">
 <h2>🗺️ Sélection des territoires</h2>
-<p class="meta"><strong>Qui :</strong> le rôle Territory de chaque alliance, Admiral, Vice Admiral<br><strong>Where :</strong>
+<p class="meta"><strong>Qui :</strong> le rôle Territory de chaque alliance, Admiral, Vice Admiral<br><strong>Où :</strong>
 {ch_territory_draft} · discussion : {ch_territory_sel} · {ch_territory_de} · {ch_qoda} · {ch_final}</p>
 <h3>Ordre</h3>
 <ul>
-<li>Classement selon la puissance de l'alliance sur stfc.pro, instantané 14 jours avant la saison ; la sélection commence 10 jours avant
-(règle 1.3.4). Seules les alliances ayant confirmé le RoE participent.</li>
-<li>Nombre de territoires selon le rang : 1-3 : cinq · 4-6 : quatre · 7-10 : trois · 11-18 : deux · à partir de 19 : libre pour tous.</li>
-<li>Qoda en premier : l'alliance A et B (rotation parmi le top 6) doivent choisir entre conserver leur revendication sur Qoda ou passer.</li>
+<li>Classement selon la puissance de l'alliance sur stfc.pro, capture 14 jours avant la saison ; la sélection commence 10 jours avant
+(règle 1.3.4). Seules les alliances ayant confirmé les RoE participent.</li>
+<li>Nombre de territoires par rang : 1-3 : cinq · 4-6 : quatre · 7-10 : trois · 11-18 : deux · à partir de 19 : libre pour tous.</li>
+<li>Qoda d'abord : Alliance A et B (rotation parmi le top 6) sont invitées à conserver leur revendication sur Qoda ou à passer.</li>
 </ul>
 <h3>Ton tour</h3>
 <ol>
-<li>Le bot mentionne la personne avec le rôle Territory. À défaut : l'Admiral, puis le Vice Admiral.</li>
-<li>Tu as <strong>16 heures</strong>. Au bout de 8 heures, un rappel est envoyé au Territory, à l'Admiral et au Vice
-Admiral. Dépasser le délai fait descendre ton alliance d'un rang et fait monter l'alliance suivante.</li>
+<li>Le bot mentionne ton responsable Territory. S'il n'y en a pas : l'Admiral, puis le Vice Admiral.</li>
+<li>Tu as <strong>16 heures</strong>. Au bout de 8 heures, un rappel est envoyé au responsable Territory, Admiral et Vice
+Admiral. Dépasser le délai fait descendre ton alliance d'un rang et monter l'alliance suivante.</li>
 <li>Clique sur <strong>Submit territories</strong> et saisis les noms (les petites fautes de frappe sont acceptées) ou un lien territory.lol (seule
 ta propre alliance est lue depuis le lien) - ou clique sur <strong>Suggest: community</strong> ou <strong>Suggest:
 isogenite</strong>.</li>
 <li>Le bot vérifie : le nombre, les territoires libres, tous connectés, au moins un T1, les règles de Qoda et la règle 4.2 (aucun
-territoire libre T2 ou supérieur laissé isolé). Tu vois un aperçu avec la carte avant de confirmer.</li>
+territoire libre T2 ou supérieur laissé isolé). Tu vois un aperçu avec la carte avant de confirmer. Si ton choix implique
+que les alliances suivantes ne peuvent plus obtenir leur quota complet, un avertissement s'affiche et tu dois confirmer deux fois.</li>
 </ol>
-<p>S'il ne reste aucun territoire T1 libre, les alliances restantes sont ignorées automatiquement (les admins peuvent rouvrir la sélection
-avec <code>/draft undo</code> même après la fin ; <code>/draft extend</code> ne fonctionne que pendant le déroulement, pas lorsqu'elle est en
+<p>S'il ne reste aucun territoire T1 libre, les alliances restantes sont automatiquement ignorées (les admins peuvent rouvrir la sélection
+avec <code>/draft undo</code> même après la fin ; <code>/draft extend</code> ne fonctionne que pendant le déroulement, pas en
 pause). S'il ne reste qu'un seul choix pour la dernière alliance, le bot l'attribue directement. Après chaque choix, le bot publie
-la carte mise à jour dans {ch_territory_draft} et une courte notification avec un lien dans les deux salons de discussion - discutez là-bas, le
+la carte mise à jour dans {ch_territory_draft} et un court message avec un lien dans les deux salons de discussion - échangez là-bas, le
 salon de draft est réservé aux cartes du bot et aux boutons. Le résultat final va dans {ch_final}. Règles :
 {ch_territory_rules}.</p>
-<p>Deux alliances souhaitent modifier des choix confirmés pendant la sélection, par exemple échanger des territoires ? Un admin publie la modification
-avec <code>/draft amend</code>. Elle s'applique dès qu'un responsable (Territory, Admiral ou Vice Admiral) de chaque alliance concernée
+<p>Deux alliances veulent modifier des choix confirmés pendant la sélection, par ex. échanger des territoires ? Un admin publie la modification
+avec <code>/draft amend</code>. Elle s'applique dès qu'un leader (Territory, Admiral ou Vice Admiral) de chaque alliance concernée
 a cliqué sur <strong>Agree</strong> - et uniquement si la carte le permet encore.</p>
 <figure><img src="{prefix}/static/territory-selection-flow.gif" width="960" height="640" loading="lazy"
-alt="Animation : le bot mentionne une alliance, un membre ne peut pas soumettre, le Territory entre des noms, un
-territoire pris est rejeté, le deuxième essai est confirmé ; l'alliance suivante reçoit un rappel et prend une suggestion">
-<figcaption>Noms, vérification, aperçu et rappel - avec la suggestion isogénite à la fin.</figcaption>
+alt="Animation : le bot mentionne une alliance, un membre ne peut pas soumettre, le responsable Territory saisit des noms, un
+territoire déjà pris est rejeté, le second essai est confirmé ; l'alliance suivante reçoit un rappel et choisit une suggestion">
+<figcaption>Les noms, la vérification, l'aperçu et le rappel - avec la suggestion isogénite à la fin.</figcaption>
 </figure>
 <figure><img src="{prefix}/static/territory-link-and-suggestion.gif" width="960" height="640" loading="lazy"
 alt="Animation : une alliance soumet un lien territory.lol, la suivante choisit la suggestion de la communauté">

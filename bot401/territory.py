@@ -43,6 +43,7 @@ MAP_COLORS = ["#e6194b", "#3cb44b", "#ffe119", "#4363d8", "#f58231", "#911eb4", 
 FONT_FILES = ["/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"]
 RANK_COUNTS = [(1, 3, 5), (4, 6, 4), (7, 10, 3), (11, 18, 2)]       # Regel 2.3
 SEARCH_LIMIT = 300_000                           # Obergrenze bei der Suche nach gültigen Auswahlen
+FILL_BUDGET = 60_000                             # Obergrenze für can_fill (Schritte), danach "unbekannt"
 
 
 def count_for_rank(rank: int) -> int:
@@ -296,6 +297,88 @@ class TerritoryMap:
                         (not strict or not (self.isolated(set(taken) | subset, reach) - before)):
                     return k
         return 0
+
+    def can_fill(self, sizes: Sequence[int], taken: Set[str], budget: int = FILL_BUDGET) -> Optional[bool]:
+        """Bekommen alle folgenden Ränge noch ihre volle Anzahl (To-do 34)? Jede Auswahl zusammenhängend mit mindestens
+        einem T1, alle gegenseitig frei - die Reihenfolge spielt dafür keine Rolle. True/False; None, wenn die Suche
+        das Budget überschreitet (dann lieber keine Warnung als eine falsche). Regel 4.2 und die Qoda-Vorgaben zählen
+        hier nicht."""
+        need = sorted((k for k in sizes if k > 0), reverse=True)
+        free = frozenset(self.selectable - set(taken))
+        if not need:
+            return True
+        steps, failed = [0], set()
+        tier1 = {t for t in self.territories if self.territories[t].tier == 1}
+
+        def components(area):
+            out, seen = [], set()
+            for start in area:
+                if start in seen:
+                    continue
+                comp, todo = {start}, [start]
+                while todo:
+                    for n in self.territories[todo.pop()].neighbors:
+                        if n in area and n not in comp:
+                            comp.add(n)
+                            todo.append(n)
+                seen |= comp
+                out.append(comp)
+            return out
+
+        def grow(root, area, k):
+            """Alle zusammenhängenden Mengen der Größe k mit root (ESU, jede genau einmal)."""
+            stack = [({root}, {n for n in self.territories[root].neighbors if n in area})]
+            while stack:
+                sub, ext = stack.pop()
+                if len(sub) == k:
+                    yield sub
+                    continue
+                rest = sorted(ext, key=int)
+                excl = set(sub)
+                for u in sub:
+                    excl |= self.territories[u].neighbors
+                while rest:
+                    w = rest.pop()
+                    new = {n for n in self.territories[w].neighbors if n in area and n not in excl}
+                    stack.append((sub | {w}, set(rest) | new))
+
+        def solve(area, need):
+            if not need:
+                return True
+            key = (area, need)
+            if key in failed:
+                return False
+            steps[0] += 1
+            if steps[0] > budget:
+                raise TimeoutError
+            slack = len(area) - sum(need)
+            if slack < 0 or len(area & tier1) < len(need):
+                failed.add(key)
+                return False
+            wasted = 0                     # Teile ohne T1 oder kleiner als die kleinste Auswahl bleiben sicher frei
+            for comp in components(area):
+                if not comp & tier1 or len(comp) < need[-1]:
+                    wasted += len(comp)
+            if wasted > slack:
+                failed.add(key)
+                return False
+            # das am schwersten erreichbare Gebiet zuerst: es wird entweder Teil einer Auswahl oder bleibt frei
+            root = min(area, key=lambda t: (sum(n in area for n in self.territories[t].neighbors), int(t)))
+            for k in sorted(set(need), reverse=True):
+                rest_need = list(need)
+                rest_need.remove(k)
+                for sub in grow(root, area, k):
+                    if sub & tier1 and solve(area - sub, tuple(rest_need)):
+                        return True
+            if slack > 0 and solve(area - {root}, need):
+                return True
+            failed.add(key)
+            return False
+
+        try:
+            return solve(free, tuple(need))
+        except TimeoutError:
+            return None
 
     def _connected_subsets(self, free: Set[str], k: int):
         """Zusammenhängende Teilmengen der Größe k (ESU-Aufzählung, jede Menge genau einmal)."""

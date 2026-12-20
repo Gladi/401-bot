@@ -388,6 +388,16 @@ T = {
     "draft_isolates_public": "⚠️ Leaves **{names}** isolated - confirmed on purpose.",
     "draft_log_isolates": "[{tag}] confirmed a selection that leaves {names} isolated ({user}).",
     "draft_recheck": "⚠️ The situation has changed - please submit again.",
+    "draft_short_title": "⚠️ Not everyone gets their full number",
+    "draft_short_warning": "With this pick the alliances after you can no longer all get their full number of "
+                           "territories - at least one of them will get fewer. You can still take it, but you have to "
+                           "confirm twice.",
+    "draft_short_sure": "⚠️ **Are you sure?** With this pick at least one alliance after you gets fewer territories.",
+    "draft_short_really": "⚠️ **Really?** Only the admins can undo a confirmed pick.",
+    "draft_short_public": "⚠️ Since this pick not every following alliance can get its full number of territories - "
+                          "confirmed twice on purpose.",
+    "draft_log_short": "[{tag}] confirmed a pick after which not every following alliance can get its full number "
+                       "({user}).",
     "draft_ranking_title": "📋 Territory selection - Season {season}",
     "draft_ranking_group": "**Ranks {low}-{high} · {count} territories:** {tags}",
     "draft_ranking_qoda": "Alliance A: **[{a}]** · Alliance B: **[{b}]** - they are asked first and pick before "

@@ -151,39 +151,39 @@ la hoja de cálculo.</li>
 {ch_territory_draft} · debate: {ch_territory_sel} · {ch_territory_de} · {ch_qoda} · {ch_final}</p>
 <h3>Orden</h3>
 <ul>
-<li>Clasificación por poder de alianza en stfc.pro, captura 14 días antes de la temporada; la selección comienza 10 días antes
-(norma 1.3.4). Solo participan las alianzas con confirmación de RoE.</li>
-<li>Número de territorios según el puesto: 1-3: cinco · 4-6: cuatro · 7-10: tres · 11-18: dos · a partir del 19: barra libre.</li>
-<li>Qoda primero: se pide a la Alianza A y B (rotación entre el top 6) que mantengan el reclamo de Qoda o que pasen.</li>
+<li>Clasificación por poder de alianza en stfc.pro, captura 14 días antes de la temporada; la selección empieza 10 días antes
+(regla 1.3.4). Solo participan las alianzas con confirmación de RoE.</li>
+<li>Número de territorios según el rango: 1-3: cinco · 4-6: cuatro · 7-10: tres · 11-18: dos · a partir del 19: todos contra todos.</li>
+<li>Qoda primero: se pregunta a las alianzas A y B (rotación entre el top 6) si mantienen el reclamo de Qoda o pasan.</li>
 </ul>
 <h3>Tu turno</h3>
 <ol>
-<li>El bot menciona a tu persona con el rol Territory. Si no hay: al Admiral, luego al Vice Admiral.</li>
-<li>Tienes <strong>16 horas</strong>. Tras 8 horas se envía un recordatorio a la persona con Territory, al Admiral y al Vice
-Admiral. Perder el plazo baja a tu alianza un puesto en la clasificación y sube a la siguiente alianza.</li>
-<li>Haz clic en <strong>Submit territories</strong> e introduce los nombres (los errores tipográficos leves se aceptan) o un enlace de territory.lol (solo
-se lee tu propia alianza del enlace), o bien haz clic en <strong>Suggest: community</strong> o <strong>Suggest:
+<li>El bot menciona a tu encargado de Territory. Si no hay: al Admiral, luego al Vice Admiral.</li>
+<li>Tienes <strong>16 horas</strong>. Tras 8 horas se envía un recordatorio al encargado de Territory, Admiral y Vice
+Admiral. Si se pasa el plazo, tu alianza baja un puesto y la siguiente sube.</li>
+<li>Haz clic en <strong>Submit territories</strong> e introduce los nombres (se toleran pequeñas erratas) o un enlace de territory.lol (del enlace
+solo se lee tu propia alianza), o haz clic en <strong>Suggest: community</strong> o <strong>Suggest:
 isogenite</strong>.</li>
-<li>El bot comprueba: el número, territorios libres, todos conectados, al menos uno T1, las normas de Qoda y la norma 4.2 (ningún
-territorio libre T2 o superior queda aislado). Verás una vista previa con el mapa antes de confirmar.</li>
+<li>El bot comprueba: la cantidad, territorios libres, todos conectados, al menos un T1, las reglas de Qoda y la regla 4.2 (ningún
+territorio libre T2 o superior queda aislado). Verás una vista previa con el mapa antes de confirmar. Si tu elección hace
+que alguna alianza posterior no pueda obtener su número completo, verás un aviso y tendrás que confirmar dos veces.</li>
 </ol>
-<p>Si no queda ningún territorio T1 libre, las alianzas restantes se omiten automáticamente (los admins pueden reabrir la selección
-con <code>/draft undo</code> incluso tras finalizar; <code>/draft extend</code> solo funciona mientras está en curso, no mientras
-está en pausa). Si solo queda una opción para la última alianza, el bot la asigna directamente. Tras cada elección, el bot publica
-el mapa actualizado en {ch_territory_draft} y un breve aviso con un enlace en ambos canales de debate; hablad allí, el
-canal de draft es solo para las tarjetas del bot y los botones. El resultado final va a {ch_final}. Normas:
+<p>Si no quedan territorios T1 libres, las alianzas restantes se saltan automáticamente (los admins pueden reabrir la selección
+con <code>/draft undo</code> incluso tras terminar; <code>/draft extend</code> solo funciona mientras está en curso, no cuando
+está pausada). Si a la última alianza solo le queda una opción, el bot la asigna directamente. Tras cada elección, el bot publica
+el mapa actualizado en {ch_territory_draft} y un breve aviso con enlace en ambos canales de debate; habla allí, el
+canal de draft es solo para las tarjetas del bot y los botones. El resultado final va a {ch_final}. Reglas:
 {ch_territory_rules}.</p>
-<p>¿Dos alianzas quieren cambiar elecciones confirmadas durante la selección, p. ej. intercambiar territorios? Un admin publica el cambio
+<p>¿Dos alianzas quieren modificar elecciones confirmadas durante la selección, p. ej. intercambiar territorios? Un admin publica el cambio
 con <code>/draft amend</code>. Se aplica en cuanto un líder (Territory, Admiral o Vice Admiral) de cada alianza afectada
-haya hecho clic en <strong>Agree</strong>, y solo si el mapa aún lo permite.</p>
+haga clic en <strong>Agree</strong>, y solo si el mapa aún lo permite.</p>
 <figure><img src="{prefix}/static/territory-selection-flow.gif" width="960" height="640" loading="lazy"
-alt="Animación: el bot menciona a una alianza, un miembro no puede enviar, la persona con Territory introduce nombres, un territorio ocupado
-es rechazado, el segundo intento se confirma; la siguiente alianza recibe un recordatorio y acepta una sugerencia">
+alt="Animación: el bot menciona a una alianza, un miembro no puede enviar, el encargado de Territory introduce nombres, se rechaza un territorio ocupado, se confirma el segundo intento; la siguiente alianza recibe un recordatorio y acepta una sugerencia">
 <figcaption>Nombres, la comprobación, la vista previa y el recordatorio, con la sugerencia de isogenita al final.</figcaption>
 </figure>
 <figure><img src="{prefix}/static/territory-link-and-suggestion.gif" width="960" height="640" loading="lazy"
-alt="Animación: una alianza envía un enlace de territory.lol, la siguiente acepta la sugerencia comunitaria">
-<figcaption>Lo mismo con un enlace de territory.lol, y con la sugerencia comunitaria.</figcaption></figure>
+alt="Animación: una alianza envía un enlace de territory.lol, la siguiente acepta la sugerencia de la comunidad">
+<figcaption>Lo mismo con un enlace de territory.lol y con la sugerencia de la comunidad.</figcaption></figure>
 </section>
 
 <section id="senate" class="guide">
