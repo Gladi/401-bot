@@ -37,7 +37,7 @@ from bot401.cogs.verify import is_admin
 from bot401.panels import HANDLERS
 from bot401.stfc import HOME_SERVER
 from bot401.texts import T, lang_of, t, tl, tu
-from bot401.util import guarded, loop_safe, plain
+from bot401.util import fit_embed, guarded, loop_safe, plain, trim_list
 
 log = logging.getLogger("bot401.votes")
 NONE = discord.AllowedMentions.none()
@@ -271,7 +271,8 @@ class ProposalDraftView(discord.ui.View):
                 original += "\n" + " · ".join(plain(x) for x in o["options"])
             e.add_field(name=self.tx("prop_f_original"), value=original[:1000], inline=False)
         e.set_footer(text=self.tx("prop_preview_footer_ai" if d.ai_wording else "prop_preview_footer_author"))
-        return e
+        return fit_embed(e, prose_names={self.tx("vote_card_ai_notes"), self.tx("prop_f_original")},
+                         protect_names={self.tx("vote_f_options"), self.tx("prop_f_topic"), self.tx("prop_f_rule")})
 
     async def refresh(self, interaction: discord.Interaction, deferred: bool = False):
         self.build()
@@ -813,6 +814,10 @@ class VotesCog(commands.GroupCog, group_name="votes", group_description="Senate 
             e.add_field(name="⚠️", value=p["note"][:1024], inline=False)
         e.add_field(name=t("vote_card_status"), value=await self._status(guild, p), inline=False)
         e.set_footer(text=t("vote_card_footer", id=p["id"], kind=st.VOTE_KINDS[p["kind"]]))
+        fit_embed(e, prose_names={t("vote_card_ai_notes"), "⚠️"},
+                  protect_names={t("vote_card_author"), t("vote_f_options"), t("vote_card_status"),
+                                 t("vote_card_wording"), t("vote_card_edited"), t("prop_f_topic"),
+                                 t("prop_f_rule"), t("vote_card_roe")})
         if p["status"] != "discussion":
             return e, None
         view = discord.ui.View(timeout=None)
@@ -1195,6 +1200,9 @@ class VotesCog(commands.GroupCog, group_name="votes", group_description="Senate 
             for i, o in enumerate(options):
                 view.add_item(BallotButton(v["id"], str(i), o))
             view.add_item(BallotButton(v["id"], "m", t("vote_b_mine")))
+            fit_embed(e, list_names={t("vote_who_senate"), t("vote_who_admiral")},
+                      protect_names={t("vote_who_role"), t("vote_f_options"), t("vote_f_ends"),
+                                     t("vote_f_participation"), "🔒", "🔓"})
             return e, view
         total = result["total"]
         e.add_field(name=t("vote_f_result"), inline=False, value="\n".join(
@@ -1206,12 +1214,15 @@ class VotesCog(commands.GroupCog, group_name="votes", group_description="Senate 
         if o["mode"] == "open":
             for i, option in enumerate(options):
                 names = ", ".join(f"<@{x[0]}>" for x in result["voters"] if len(x) > 2 and x[2] == i)
-                e.add_field(name=t("vote_f_open_choice", option=plain(option))[:256], value=names[:1024] or "–",
-                            inline=False)
+                e.add_field(name=t("vote_f_open_choice", option=plain(option))[:256],
+                            value=trim_list(names, 1024) or "–", inline=False)
         if v["kind"] in CHANNELS and p and p["status"] in vt.CLOSED and p.get("closed_at"):
             # Senat/Admirale: Kanal nur für Aktuelles; bei Stichwahlen zählt der Abschluss der letzten Runde
             e.add_field(name="\u200b", inline=False,
                         value=t("vote_card_removed", when=_ts(p["closed_at"] + vt.CARD_KEEP, "R")))
+        fit_embed(e, list_names={t("vote_who_senate"), t("vote_who_admiral")},
+                  protect_names={t("vote_who_role"), t("vote_f_result"), t("vote_f_participation"),
+                                 t("vote_f_outcome"), "\u200b"})
         return e, None
 
     @staticmethod

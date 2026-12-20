@@ -256,7 +256,24 @@ class SheetCog(commands.Cog):
         await self._report(problems)
         reply = t("sync_done", alliances=len(self.alliances), types=len(self.report_types))
         if problems:
-            reply += "\n" + "\n".join(f"• {p}" for p in problems[:15])
+            cap = problems[:15]
+            full = reply + "\n" + "\n".join(f"• {p}" for p in cap)
+            if len(full) <= 2000:
+                reply = full
+            else:
+                shown: List[str] = []
+                for p in cap:
+                    line = f"• {p}"
+                    more = len(problems) - (len(shown) + 1)
+                    if len("\n".join([reply] + shown + [line, f"… and {more} more"])) <= 2000:
+                        shown.append(line)
+                    else:
+                        break
+                if shown:
+                    more = len(problems) - len(shown)
+                    reply = "\n".join([reply] + shown + ([f"… and {more} more"] if more else []))
+                else:
+                    reply = (reply + f"\n• {cap[0]}")[:1999] + "…"
         return reply
 
     async def _leaders_changed(self, before: Dict[str, tuple]):

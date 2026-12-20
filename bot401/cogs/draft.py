@@ -50,6 +50,26 @@ def _fit(text: str, limit: int = MAX_MESSAGE) -> str:
     return text if len(text) <= limit else text[:limit - 1] + "…"
 
 
+def _fit_errors(template_key: str, lines: List[str], limit: int = MAX_MESSAGE) -> str:
+    """Kopfzeile behalten, Fehlerliste zeilenweise auf <= limit kürzen (keine halbe Zeile, mit '… and N more')."""
+    full = t(template_key, errors="\n".join(lines) or "–")
+    if len(full) <= limit or not lines:
+        return _fit(full, limit)
+    kept: List[str] = []
+    for idx, line in enumerate(lines):
+        more = len(lines) - (idx + 1)
+        tail = [f"… and {more} more"] if more else []
+        cand = t(template_key, errors="\n".join(kept + [line] + tail))
+        if len(cand) <= limit:
+            kept.append(line)
+        else:
+            break
+    if not kept:
+        return _fit(full, limit)
+    dropped = len(lines) - len(kept)
+    return t(template_key, errors="\n".join(kept + ([f"… and {dropped} more"] if dropped else [])))
+
+
 async def still_admin(interaction: discord.Interaction, user_id: int) -> bool:
     """Vorschau-Buttons: nur die Person, die sie geöffnet hat - und nur, solange sie noch Admin ist."""
     if interaction.user.id != user_id:
@@ -588,7 +608,7 @@ class DraftCog(commands.GroupCog, group_name="draft", group_description="Territo
             await interaction.followup.send(t("draft_sheet_header"), ephemeral=True)
             return
         if errors or not ranking:
-            await interaction.followup.send(t("draft_sheet_errors", errors="\n".join(errors) or "–"), ephemeral=True)
+            await interaction.followup.send(_fit_errors("draft_sheet_errors", errors), ephemeral=True)
             return
         if await self.load_map(refresh=True) is None:
             await interaction.followup.send(t("draft_no_map"), ephemeral=True)
@@ -1473,7 +1493,7 @@ class DraftCog(commands.GroupCog, group_name="draft", group_description="Territo
         slots = await db.draft_slots(draft["id"])
         new, errors, hints = correction(self.map, entries, slots, draft["season"])
         if errors:
-            await interaction.followup.send(t("draft_correct_errors", errors="\n".join(f"❌ {e}" for e in errors)),
+            await interaction.followup.send(_fit_errors("draft_correct_errors", [f"❌ {e}" for e in errors]),
                                             ephemeral=True)
             return
         diff = changes(self.map, slots, new)
