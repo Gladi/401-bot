@@ -230,6 +230,32 @@ def parse_day(text: str) -> dt.date:
     raise ValueError(text)
 
 
+RANKING_HOUR = 13                  # stfc.pro hat seinen Tagesstand gegen 12:20 UTC (2026-12-14) - danach ziehen
+RANKING_RETRY = 1800               # stfc.pro nicht erreichbar: nach 30 Minuten erneut
+
+
+def parse_when(text: str, now: Optional[dt.datetime] = None) -> dt.datetime:
+    """Zeitpunkt für /draft ranking schedule: "2027-01-07 13:00", "07.01.2027 13:00" oder nur das Datum
+    (dann RANKING_HOUR), immer UTC. ValueError("date") bei falschem Format, ("past") wenn er vorbei ist."""
+    now = now or dt.datetime.now(dt.timezone.utc)
+    parts = text.strip().split()
+    try:
+        day = parse_day(parts[0]) if parts else None
+        if day is None or len(parts) > 2:
+            raise ValueError
+        hour, minute = (map(int, parts[1].split(":")) if len(parts) == 2 else (RANKING_HOUR, 0))
+        when = dt.datetime(day.year, day.month, day.day, hour, minute, tzinfo=dt.timezone.utc)
+    except ValueError:
+        raise ValueError("date") from None
+    if when <= now:
+        raise ValueError("past")
+    return when
+
+
+def ranking_top(rows: List[List[str]]) -> str:
+    return "\n".join(f"{r[0]}. [{r[2]}] - {r[1]}" for r in rows[:20]) or "–"
+
+
 def at_hour(day: dt.date, hour: int) -> dt.datetime:
     return dt.datetime(day.year, day.month, day.day, hour, tzinfo=dt.timezone.utc)
 
@@ -634,25 +660,85 @@ class DraftCog(commands.GroupCog, group_name="draft", group_description="Territo
 
     # ---------- /draft ranking ----------
     @app_commands.command(name="ranking", description="Write a ranking proposal from stfc.pro into the sheet")
-    async def ranking(self, interaction: discord.Interaction):
+    @app_commands.describe(schedule="Later instead of now: date and time in UTC, e.g. 2027-01-07 13:00 "
+                                    "(date only = 13:00 UTC) - or 'cancel'")
+    async def ranking(self, interaction: discord.Interaction, schedule: str = ""):
         await interaction.response.defer(ephemeral=True, thinking=True)
-        if busy := await db.current_draft(interaction.guild_id):
+        gid = interaction.guild_id
+        if schedule.strip():
+            await self._schedule_ranking(interaction, schedule)
+            return
+        if busy := await db.current_draft(gid):
             await interaction.followup.send(self.busy_text(busy), ephemeral=True)
             return
-        pro = self.bot.get_cog("RenameCog").pro
-        alliances = await pro.alliances()
-        if alliances is None:
+        rows = await self.write_ranking(interaction.guild)
+        if rows is None:
             await interaction.followup.send(t("draft_stfc_down"), ephemeral=True)
             return
-        eligible = set(forum_map(interaction.guild, await db.get_config(interaction.guild_id)))
+        await interaction.followup.send(t("draft_ranking_done", n=len(rows), top=ranking_top(rows)), ephemeral=True)
+
+    async def _schedule_ranking(self, interaction: discord.Interaction, text: str):
+        gid, config = interaction.guild_id, await db.get_config(interaction.guild_id)
+        old = config.get("ranking_at")
+        if text.strip().casefold() in ("cancel", "none", "off", "stop"):
+            await db.set_config(gid, {"ranking_at": None, "ranking_by": None})
+            await interaction.followup.send(t("draft_ranking_unscheduled") if old else t("draft_ranking_none"),
+                                            ephemeral=True)
+            if old:
+                await self._admin(interaction.guild, t("draft_log_ranking_unscheduled", when=f"<t:{int(float(old))}:F>",
+                                                       user=interaction.user.mention))
+            return
+        try:
+            when = parse_when(text)
+        except ValueError as exc:
+            await interaction.followup.send(t("draft_ranking_past" if str(exc) == "past" else "draft_ranking_bad_date"),
+                                            ephemeral=True)
+            return
+        stamp = int(when.timestamp())
+        await db.set_config(gid, {"ranking_at": str(stamp), "ranking_by": str(interaction.user.id)})
+        reply = t("draft_ranking_scheduled", when=f"<t:{stamp}:F>", rel=f"<t:{stamp}:R>")
+        if old:
+            reply += "\n" + t("draft_ranking_replaced", when=f"<t:{int(float(old))}:F>")
+        await interaction.followup.send(reply, ephemeral=True)
+        await self._admin(interaction.guild, t("draft_log_ranking_scheduled", when=f"<t:{stamp}:F>",
+                                               user=interaction.user.mention))
+
+    async def write_ranking(self, guild: discord.Guild) -> Optional[List[List[str]]]:
+        """Rangliste nach Stärke auf stfc.pro (nur Allianzen mit RoE-Forum) ins Blatt Territory Draft. None: stfc.pro
+        nicht erreichbar."""
+        alliances = await self.bot.get_cog("RenameCog").pro.alliances()
+        if alliances is None:
+            return None
+        eligible = set(forum_map(guild, await db.get_config(guild.id)))
         rows = []
         for info in sorted(alliances.values(), key=lambda a: -a.power):
             if info.tag in eligible:
                 rank = len(rows) + 1
                 rows.append([str(rank), str(tt.count_for_rank(rank) or "–"), info.tag, "", ""])
         await self.sheet.client.replace(sheets.TERRITORY, rows)
-        top = "\n".join(f"{r[0]}. [{r[2]}] - {r[1]}" for r in rows[:20])
-        await interaction.followup.send(t("draft_ranking_done", n=len(rows), top=top or "–"), ephemeral=True)
+        return rows
+
+    async def scheduled_ranking(self, guild: discord.Guild, now: Optional[float] = None):
+        """Geplante Rangliste fällig? Dann schreiben und im Admin-Kanal zeigen. Läuft gerade eine Wahl, wird nichts
+        überschrieben (Plan fällt weg, Hinweis); stfc.pro nicht erreichbar: in 30 Minuten erneut."""
+        config = await db.get_config(guild.id)
+        at = config.get("ranking_at")
+        now = now or time.time()
+        if not at or float(at) > now:
+            return
+        if await db.current_draft(guild.id):
+            await db.set_config(guild.id, {"ranking_at": None, "ranking_by": None})
+            await self._admin(guild, t("draft_log_ranking_busy"))
+            return
+        rows = await self.write_ranking(guild)
+        if rows is None:
+            await db.set_config(guild.id, {"ranking_at": str(int(now + RANKING_RETRY))})
+            await self._admin(guild, t("draft_log_ranking_retry", when=f"<t:{int(now + RANKING_RETRY)}:t>"))
+            return
+        await db.set_config(guild.id, {"ranking_at": None, "ranking_by": None})
+        by = config.get("ranking_by")
+        await self._admin(guild, t("draft_log_ranking_done", n=len(rows), top=ranking_top(rows),
+                                   user=f"<@{by}>" if by else "–"))
 
     # ---------- /draft start ----------
     @app_commands.command(name="start", description="Start the territory selection from the sheet ranking")
@@ -1253,6 +1339,11 @@ class DraftCog(commands.GroupCog, group_name="draft", group_description="Territo
     @tasks.loop(minutes=1)
     @loop_safe
     async def deadlines(self):
+        for guild in self.bot.guilds:                             # geplante Rangliste (/draft ranking schedule)
+            try:
+                await self.scheduled_ranking(guild)
+            except Exception:  # noqa: BLE001 - nächste Minute erneut
+                log.exception("Geplante Rangliste nicht geschrieben")
         for draft in await db.due_drafts(time.time()):            # geplante Wahl (draft_start) ist fällig
             guild = self.bot.get_guild(draft["guild_id"])
             if guild:

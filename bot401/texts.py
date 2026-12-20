@@ -293,6 +293,22 @@ T = {
     "draft_not_active": "ℹ️ This turn is over.",
     "draft_not_yours": "🔒 Only the Territory representative, Admiral or Vice Admiral of [{tag}] can do this.",
     "draft_stfc_down": "⚠️ stfc.pro is not reachable - please try again later.",
+    "draft_ranking_scheduled": "🗓️ Ranking scheduled for {when} ({rel}). The bot then writes it into the sheet "
+                               "(tab Territory Draft) and posts it in the admin channel. Cancel with "
+                               "`/draft ranking schedule:cancel`.",
+    "draft_ranking_replaced": "The earlier plan for {when} is replaced.",
+    "draft_ranking_unscheduled": "🗑️ The scheduled ranking was cancelled.",
+    "draft_ranking_none": "ℹ️ No ranking is scheduled.",
+    "draft_ranking_bad_date": "⚠️ Please write the time like 2027-01-07 13:00 (or 07.01.2027 13:00), in UTC - or only "
+                              "the date for 13:00 UTC. `cancel` removes the plan.",
+    "draft_ranking_past": "⚠️ This time has already passed.",
+    "draft_log_ranking_scheduled": "🗓️ Ranking from stfc.pro scheduled for {when} ({user}).",
+    "draft_log_ranking_unscheduled": "🗑️ Scheduled ranking for {when} cancelled ({user}).",
+    "draft_log_ranking_busy": "⚠️ Scheduled ranking skipped - a territory selection is running, the sheet was not "
+                              "changed.",
+    "draft_log_ranking_retry": "⚠️ Scheduled ranking: stfc.pro is not reachable - next try at {when}.",
+    "draft_log_ranking_done": "📊 Scheduled ranking written to the sheet ({n} eligible alliances, by power on "
+                              "stfc.pro; planned by {user}). Please check it before /draft start:\n{top}",
     "draft_ranking_done": "✅ Ranking proposal written to the sheet ({n} eligible alliances, by power on stfc.pro). "
                           "Please check it before /draft start:\n{top}",
     "draft_bad_date": "⚠️ Please write dates like 2026-12-24 (or 24.12.2026) - without a time. The season starts at "
