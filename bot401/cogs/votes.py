@@ -54,6 +54,8 @@ SIZES_NOTICE_GAP = 24 * 3600
 SUPPORT_RETRY_MAX = 3           # verdächtiger Unterstützer-Check (leer / >50 % weg): so oft neu versuchen, dann Fallback
 CHUNK = 1900
 OPEN_PROPOSAL = ("discussion", "queued", "voting")
+PER_PERSON = ("senate", "role", "everyone")                 # eine Stimme je Person (Admirale: je Allianz)
+NO_ALLIANCES = ("role", "everyone")                         # Wählergruppe ohne Allianz-Berechtigung
 
 PROPOSAL_BUTTONS = {
     "yes": ("vote_b_second", "👍", discord.ButtonStyle.success),
@@ -374,7 +376,7 @@ class AdminVoteMenu(discord.ui.View):
         voters = discord.ui.Select(placeholder=t("vote_menu_voters"), row=1, options=[
             discord.SelectOption(label=t(f"vote_voters_{k}"), value=k, emoji=e,
                                  description=t(f"vote_voters_{k}_desc")[:100], default=self.voters == k)
-            for k, e in (("senate", "🏛️"), ("admiral", "⚓"), ("role", "👥"))])
+            for k, e in (("senate", "🏛️"), ("admiral", "⚓"), ("role", "👥"), ("everyone", "🌐"))])
         voters.callback = self.on_voters
         role = discord.ui.RoleSelect(placeholder=t("vote_menu_role"), row=2, disabled=self.voters != "role",
                                      default_values=[discord.Object(self.role)] if self.role else [])
@@ -491,6 +493,7 @@ class VotesCog(commands.GroupCog, group_name="votes", group_description="Senate 
         self._sizes_at, self._sizes_notice = 0.0, 0.0
         self._sizes_task: Optional[asyncio.Task] = None
         self._support_retry: Dict[int, int] = {}
+        self._seat_lock = asyncio.Lock()
         super().__init__()
 
     async def cog_load(self):
@@ -588,12 +591,19 @@ class VotesCog(commands.GroupCog, group_name="votes", group_description="Senate 
         return {"voters": v["kind"], "mode": "secret", "quorum": True}
 
     async def seats_for(self, guild: discord.Guild, o: dict, eligible: List[str]) -> Dict[str, str]:
-        """Sitze nach Wählergruppe; Rolle: {Person: Allianz oder "–"} aller Mitglieder mit der Rolle (keine Bots)."""
-        if o["voters"] != "role":
+        """Sitze nach Wählergruppe; Rolle: {Person: Allianz oder "–"} aller Mitglieder mit der Rolle (keine Bots);
+        alle: wer den Abstimmungskanal sehen kann (keine Bots) - nur beim Start, danach bleibt der Stand (Nutzer
+        2026-12-20: Basis = Stand beim Start, wer später Zugang bekommt, darf trotzdem abstimmen)."""
+        if o["voters"] == "everyone":
+            channel = guild.get_channel(int(o.get("channel") or 0))
+            people = [m for m in guild.members if channel is not None and channel.permissions_for(m).view_channel]
+        elif o["voters"] != "role":
             return await self.seats(guild, o["voters"], eligible)
-        role = guild.get_role(int(o.get("role") or 0))
+        else:
+            role = guild.get_role(int(o.get("role") or 0))
+            people = role.members if role else []
         out = {}
-        for m in (role.members if role else []):
+        for m in people:
             if not m.bot:
                 link = await db.get_member(guild.id, m.id)
                 out[str(m.id)] = (link or {}).get("tag") or "–"
@@ -607,7 +617,7 @@ class VotesCog(commands.GroupCog, group_name="votes", group_description="Senate 
     @staticmethod
     def seat_of(kind: str, seats: Dict[str, str], user_id: int) -> Optional[Tuple[str, str]]:
         """(Sitz, Allianz) der Person - Sitz = Person (Senat, Rolle) bzw. Allianz (Admirale)."""
-        if kind in ("senate", "role"):
+        if kind in PER_PERSON:
             tag = seats.get(str(user_id))
             return (str(user_id), tag) if tag else None
         tag = next((tag for tag, uid in seats.items() if uid == str(user_id)), None)
@@ -1223,7 +1233,7 @@ class VotesCog(commands.GroupCog, group_name="votes", group_description="Senate 
         channel = guild.get_channel(int(o["channel"])) if settings else _channel(guild, config, CHANNELS[p["kind"]][1])
         if channel is None:
             return None
-        eligible = await self.eligible(guild) if o["voters"] != "role" else []
+        eligible = await self.eligible(guild) if o["voters"] not in NO_ALLIANCES else []
         seats = await self.seats_for(guild, o, eligible)
         options = options or json.loads(p["options"])
         now = time.time()
@@ -1257,6 +1267,8 @@ class VotesCog(commands.GroupCog, group_name="votes", group_description="Senate 
         o = self.opts(v)
         if o["voters"] == "role":
             e.add_field(name=t("vote_who_role"), inline=False, value=f"<@&{o.get('role')}>")
+        elif o["voters"] == "everyone":
+            e.add_field(name=t("vote_who_everyone"), inline=False, value=t("vote_who_everyone_value"))
         else:
             e.add_field(name=t(f"vote_who_{o['voters']}"), inline=False,
                         value=", ".join(f"[{a}]" for a in alliances)[:1024] or t("vote_nobody_eligible"))
@@ -1347,7 +1359,10 @@ class VotesCog(commands.GroupCog, group_name="votes", group_description="Senate 
             return
         guild, user = interaction.guild, interaction.user
         o = self.opts(v)
-        seat = self.seat_of(o["voters"], await self.seats_for(guild, o, json.loads(v["alliances"])), user.id)
+        if o["voters"] == "everyone":
+            seat = await self.everyone_seat(guild, v, o, user)
+        else:
+            seat = self.seat_of(o["voters"], await self.seats_for(guild, o, json.loads(v["alliances"])), user.id)
         if seat is None:
             await interaction.response.send_message(tl(lang, f"vote_no_ballot_{o['voters']}"), ephemeral=True)
             return
@@ -1384,20 +1399,38 @@ class VotesCog(commands.GroupCog, group_name="votes", group_description="Senate 
         await interaction.response.send_message(text, ephemeral=True)
         await self.refresh_vote(guild, v)
 
+    async def everyone_seat(self, guild: discord.Guild, v: dict, o: dict, user) -> Optional[Tuple[str, str]]:
+        """Wählergruppe "alle": wer den Kanal jetzt sieht, darf abstimmen. Wer beim Start noch keinen Zugang hatte,
+        kommt mit seiner ersten Stimme in die Basis (sonst läge die Beteiligung über 100 %)."""
+        channel = self.vote_channel(guild, v, await db.get_config(guild.id))
+        if channel is None or getattr(user, "bot", False) or not channel.permissions_for(user).view_channel:
+            return None
+        async with self._seat_lock:
+            seats = json.loads((await db.get_vote(v["id"]))["seats"])
+            if str(user.id) not in seats:
+                link = await db.get_member(guild.id, user.id)
+                seats[str(user.id)] = (link or {}).get("tag") or "–"
+                await db.update_vote(v["id"], seats=json.dumps(seats))
+        return str(user.id), seats[str(user.id)]
+
     async def remind(self, guild: discord.Guild, v: dict):
         await db.update_vote(v["id"], reminded=1)
         config = await db.get_config(guild.id)
         o = self.opts(v)
         channel = self.vote_channel(guild, v, config)
-        role = guild.get_role(int(o.get("role") or 0)) if o["voters"] == "role" else _role(guild, config,
-                                                                                           SEAT_ROLE[o["voters"]])
+        everyone = o["voters"] == "everyone"                # Nutzer 2026-12-20: Erinnerung mit @here
+        role = None if everyone else guild.get_role(int(o.get("role") or 0)) if o["voters"] == "role" else \
+            _role(guild, config, SEAT_ROLE[o["voters"]])
         if channel is None:
             return
-        text = t("vote_reminder", role=f"{role.mention} " if role else "", title=plain(v["title"]),
+        ping = "@here " if everyone else f"{role.mention} " if role else ""
+        text = t("vote_reminder", role=ping, title=plain(v["title"]),
                  end=_ts(v["end_at"], "R"), n=len(await db.ballots(v["id"])),
                  of=vt.eligible_at_end(o["voters"], json.loads(v["seats"])))
+        mentions = discord.AllowedMentions(everyone=True, roles=False, users=False) if everyone else \
+            discord.AllowedMentions(roles=[role] if role else False)
         try:
-            message = await channel.send(text, allowed_mentions=discord.AllowedMentions(roles=[role] if role else False))
+            message = await channel.send(text, allowed_mentions=mentions)
         except discord.HTTPException as exc:
             log.warning("Erinnerung nicht postbar: %s", exc)
             return
@@ -1408,6 +1441,8 @@ class VotesCog(commands.GroupCog, group_name="votes", group_description="Senate 
         Stimme bleibt bei der Allianz. Meldung im Admin-Kanal, Vermerk für das Archiv (nie die Wahl)."""
         before = json.loads(v["seats"])
         voters = self.opts(v)["voters"]
+        if voters == "everyone":                            # Basis bleibt der Stand beim Start (+ spätere Wähler)
+            return []
         after = await self.seats_for(guild, self.opts(v), json.loads(v["alliances"]))
         lost, gained = vt.seat_changes(before, after)
         if not lost and not gained:
@@ -1597,8 +1632,8 @@ class VotesCog(commands.GroupCog, group_name="votes", group_description="Senate 
                 lines.append(f"⚠️ {p['note']}")
             return lines
         o = self.opts(v)
-        who = f"<@&{o.get('role')}>" if o["voters"] == "role" else \
-            ", ".join(f"[{a}]" for a in json.loads(v["alliances"])) or "–"
+        who = f"<@&{o.get('role')}>" if o["voters"] == "role" else t("vote_voters_everyone") \
+            if o["voters"] == "everyone" else ", ".join(f"[{a}]" for a in json.loads(v["alliances"])) or "–"
         lines += ["", t("arch_vote", start=_date(v["start_at"]), end=_date(v["end_at"]), alliances=who)]
         if v["runoff_of"]:
             lines.append(t("arch_runoff"))
@@ -1687,7 +1722,7 @@ class VotesCog(commands.GroupCog, group_name="votes", group_description="Senate 
             return t("vote_menu_no_access", channel=channel.mention)
         if o["mode"] == "secret" and vt.load_key() is None:
             return t("vote_menu_no_key")
-        eligible = await self.eligible(guild) if o["voters"] != "role" else []
+        eligible = await self.eligible(guild) if o["voters"] not in NO_ALLIANCES else []
         if not await self.seats_for(guild, o, eligible):
             return t("vote_menu_nobody")
         return ""

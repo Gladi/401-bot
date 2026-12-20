@@ -1,5 +1,6 @@
 """To-do 37 (2026-12-20): sichtbare Nummern PROP-0001 / VOTE-0001, Karten neu posten, gelöschte Karten erkennen."""
 import asyncio
+import json
 import time
 import unittest
 from unittest.mock import AsyncMock, MagicMock
@@ -118,3 +119,69 @@ class CardTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class EveryoneTests(unittest.TestCase):
+    """To-do 29 (2026-12-20): Admin-Abstimmung für alle, die den Kanal sehen."""
+
+    @classmethod
+    def setUpClass(cls):
+        db.init()
+
+    @staticmethod
+    def member(uid, bot=False):
+        return MagicMock(id=uid, bot=bot)
+
+    def setup_guild(self, gid, members, can_see):
+        channel = MagicMock(id=7)
+        channel.permissions_for = lambda m: MagicMock(view_channel=m.id in can_see)
+        channel.send = AsyncMock(return_value=MagicMock(id=1))
+        guild = MagicMock(id=gid, members=members)
+        guild.get_channel = MagicMock(return_value=channel)
+        return guild, channel
+
+    def cog(self):
+        c = votes.VotesCog.__new__(votes.VotesCog)
+        c._error_notice, c._seat_check, c._support_retry = {}, {}, {}
+        c._seat_lock = asyncio.Lock()
+        c._admin = AsyncMock()
+        return c
+
+    def test_start_snapshot_and_later_voter(self):
+        ms = [self.member(1), self.member(2), self.member(3, bot=True), self.member(4)]
+        guild, channel = self.setup_guild(51, ms, can_see={1, 2, 3})
+        c = self.cog()
+        o = {"voters": "everyone", "channel": 7, "mode": "open", "quorum": False}
+        seats = asyncio.run(c.seats_for(guild, o, []))
+        self.assertEqual(sorted(seats), ["1", "2"])                      # kein Bot, nur wer den Kanal sieht
+        self.assertEqual(vt.eligible_at_end("everyone", seats), 2)
+        now = time.time()
+        pid = db.create_proposal_sync(51, "admin", 1, "Admin", "T", "X", '["Yes", "No"]', False)
+        vid = db.create_vote_sync(51, "admin", pid, "T", '["Yes", "No"]', False, now, now + 99, "[]", "",
+                                  json.dumps(seats))
+        db.update_vote_sync(vid, settings=json.dumps(o))
+        v = db.get_vote_sync(vid)
+        c.vote_channel = MagicMock(return_value=channel)
+        self.assertIsNone(asyncio.run(c.everyone_seat(guild, v, o, ms[3])))   # sieht den Kanal (noch) nicht
+        channel.permissions_for = lambda m: MagicMock(view_channel=True)       # später Zugang bekommen
+        self.assertEqual(asyncio.run(c.everyone_seat(guild, v, o, ms[3]))[0], "4")
+        self.assertIsNone(asyncio.run(c.everyone_seat(guild, v, o, ms[2])))   # Bots nie
+        seats_now = json.loads(db.get_vote_sync(vid)["seats"])
+        self.assertEqual(vt.eligible_at_end("everyone", seats_now), 3)        # Basis wächst mit, nie über 100 %
+        self.assertEqual(asyncio.run(c.check_seats(guild, db.get_vote_sync(vid))), [])   # kein Sitzabgleich
+
+    def test_reminder_pings_here(self):
+        ms = [self.member(1)]
+        guild, channel = self.setup_guild(52, ms, can_see={1})
+        c = self.cog()
+        c.vote_channel = MagicMock(return_value=channel)
+        now = time.time()
+        pid = db.create_proposal_sync(52, "admin", 1, "Admin", "T", "X", '["Yes", "No"]', False)
+        vid = db.create_vote_sync(52, "admin", pid, "T", '["Yes", "No"]', False, now, now + 99, "[]", "", '{"1": "–"}')
+        db.update_vote_sync(vid, settings='{"voters": "everyone", "channel": 7, "mode": "open", "quorum": false}')
+        asyncio.run(c.remind(guild, db.get_vote_sync(vid)))
+        text = channel.send.await_args.args[0]
+        mentions = channel.send.await_args.kwargs["allowed_mentions"]
+        self.assertTrue(text.startswith("⏰ @here "))
+        self.assertTrue(mentions.everyone)
+        self.assertFalse(mentions.roles)

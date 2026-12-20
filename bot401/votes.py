@@ -203,8 +203,8 @@ def bar(count: int, total: int, width: int = 12) -> str:
 
 
 def eligible_at_end(kind: str, seats: Dict) -> int:
-    """kind = wer abstimmt: senate (max. 2 je Allianz), admiral (1 je Allianz), role (1 je Person)."""
-    if kind in ("admiral", "role"):
+    """kind = wer abstimmt: senate (max. 2 je Allianz), admiral (1 je Allianz), role/everyone (1 je Person)."""
+    if kind in ("admiral", "role", "everyone"):
         return len(seats)
     per: Dict[str, int] = {}
     for tag in seats.values():
