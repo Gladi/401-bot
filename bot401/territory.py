@@ -646,10 +646,26 @@ MAX_ICON_BYTES = 2 * 1024 * 1024       # je Symbol (heute bis ~250 KB)
 
 
 async def _limited(resp, limit: int) -> bytes:
-    data = await resp.content.read(limit + 1)
-    if len(data) > limit:
-        raise ValueError(f"{resp.url} larger than {limit} bytes")
-    return data
+    """Ganzen Inhalt bis zum Ende lesen, höchstens limit Bytes. (content.read(n) liefert nur, was gerade im Puffer
+    liegt - so wurden die Symbole 2026-12-12 nach ~16 KB abgeschnitten, To-do 30.)"""
+    parts, size = [], 0
+    async for chunk in resp.content.iter_chunked(64 * 1024):
+        size += len(chunk)
+        if size > limit:
+            raise ValueError(f"{resp.url} larger than {limit} bytes")
+        parts.append(chunk)
+    return b"".join(parts)
+
+
+def _png_ok(data: bytes) -> bool:
+    """Lässt sich das Bild vollständig lesen? (abgeschnittene Dateien scheitern beim load())"""
+    try:
+        from PIL import Image
+        with Image.open(io.BytesIO(data)) as img:
+            img.load()
+        return True
+    except Exception:  # noqa: BLE001 - jede Art von kaputter Datei
+        return False
 
 
 async def fetch(session) -> dict:
@@ -671,8 +687,12 @@ async def fetch_icons(session, m: "TerritoryMap") -> int:
     for rid in sorted({r for res in m.resources.values() for r in res}):
         path = str(m.materials.get(rid, {}).get("path", ""))
         target = os.path.join(ICON_DIR, os.path.basename(path))
-        if not re.fullmatch(r"assets/[\w.-]+\.png", path) or os.path.exists(target):
+        if not re.fullmatch(r"assets/[\w.-]+\.png", path):
             continue
+        if os.path.exists(target):                  # vorhandene Datei nur behalten, wenn sie vollständig ist
+            with open(target, "rb") as fh:
+                if _png_ok(fh.read()):
+                    continue
         async with session.get(f"{SITE}/{path}", headers=UA, timeout=30, allow_redirects=False) as resp:
             if resp.status != 200 or resp.content_type != "image/png":
                 continue
@@ -680,6 +700,8 @@ async def fetch_icons(session, m: "TerritoryMap") -> int:
                 data = await _limited(resp, MAX_ICON_BYTES)
             except ValueError:
                 continue
+        if not _png_ok(data):
+            continue
         with open(target + ".tmp", "wb") as fh:
             fh.write(data)
         os.replace(target + ".tmp", target)
