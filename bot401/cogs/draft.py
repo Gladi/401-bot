@@ -40,6 +40,7 @@ from bot401.util import SafeView, guarded, loop_safe
 log = logging.getLogger("bot401.draft")
 
 NONE_MENTIONS = discord.AllowedMentions.none()
+AMEND_STATUS = ("qoda", "running", "paused")      # /draft amend nur während der Wahl (danach /draft correct)
 DISCUSSION = (("territory_discuss_en", "en"), ("territory_discuss_de", "de"))   # Diskussionskanäle und ihre Sprache
 NO_T1 = "no_t1"         # Slot-Status: automatisch übersprungen, weil kein freies T1 mehr da war
 QODA_CARDS = ("qoda_rules_msg", "qoda_history_msg")      # Config-Schlüssel der Karten im Qoda-Kanal, in Reihenfolge
@@ -309,6 +310,28 @@ class QodaButton(discord.ui.DynamicItem[discord.ui.Button],
         await interaction.client.get_cog("DraftCog").qoda_answer(interaction, self.draft_id, self.side, self.act)
 
 
+class AmendButton(discord.ui.DynamicItem[discord.ui.Button], template=r"b401:amend:(?P<act>ok|x):(?P<id>\d+)"):
+    """Änderung während der Wahl (To-do 31): Zustimmung der betroffenen Allianzen bzw. Abbruch durch Admins."""
+
+    def __init__(self, act: str, amend_id: int):
+        super().__init__(discord.ui.Button(label=t("draft_btn_agree" if act == "ok" else "draft_btn_amend_cancel"),
+                                           emoji="✅" if act == "ok" else "🛑",
+                                           style=discord.ButtonStyle.success if act == "ok"
+                                           else discord.ButtonStyle.secondary,
+                                           custom_id=f"b401:amend:{act}:{amend_id}"))
+        self.act, self.amend_id = act, amend_id
+
+    @classmethod
+    async def from_custom_id(cls, interaction: discord.Interaction, item: discord.ui.Button, match):
+        return cls(match["act"], int(match["id"]))
+
+    @guarded
+    async def callback(self, interaction: discord.Interaction):
+        cog = interaction.client.get_cog("DraftCog")
+        await (cog.amend_agree(interaction, self.amend_id) if self.act == "ok"
+               else cog.amend_cancel(interaction, self.amend_id))
+
+
 class SubmitModal(discord.ui.Modal):
     def __init__(self, cog: "DraftCog", draft_id: int, rank: int, tag: str, count: int, lang: str = "en"):
         super().__init__(title=tl(lang, "draft_modal_title", tag=tag)[:45], timeout=900)
@@ -419,6 +442,35 @@ class CorrectView(SafeView):
         await self.cog.apply_correction(interaction, self.draft_id, self.new)
 
 
+class AmendView(SafeView):
+    """Vorschau für /draft amend - erst nach "Post for agreement" kommt die Änderung in den Draft-Kanal."""
+
+    def __init__(self, cog: "DraftCog", user_id: int, draft_id: int, new: Dict[str, List[str]]):
+        super().__init__(timeout=900)
+        self.cog, self.user_id, self.draft_id, self.new = cog, user_id, draft_id, new
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        return await still_admin(interaction, self.user_id)
+
+    @discord.ui.button(label="Post for agreement", emoji="✏️", style=discord.ButtonStyle.primary)
+    async def go(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await interaction.response.edit_message(view=None)
+        self.stop()
+        await self.cog.post_amend(interaction, self.draft_id, self.new)
+
+
+def amend_check(m: tt.TerritoryMap, entries: Dict[str, List[str]], slots: List[dict],
+                season: str) -> Tuple[Dict[str, List[str]], List[str], List[str]]:
+    """Wie correction(), aber während der Wahl: nur bestätigte Wahlen dürfen sich ändern; wer noch nicht gewählt
+    hat, bekommt über eine Änderung keine Gebiete. -> (neue Gebiete der geänderten Allianzen, Fehler, Hinweise)"""
+    new, errors, hints = correction(m, entries, slots, season)
+    for slot in slots:
+        if slot["status"] != "done" and set(new.get(slot["tag"], [])) != set(picks_of(slot)):
+            errors.append(t("draft_amend_not_picked", tag=slot["tag"]))
+    changed = {s["tag"]: new.get(s["tag"], []) for s in slots if set(new.get(s["tag"], [])) != set(picks_of(s))}
+    return changed, errors, hints
+
+
 @app_commands.guild_only()
 @app_commands.default_permissions(manage_roles=True)
 class DraftCog(commands.GroupCog, group_name="draft", group_description="Territory selection (admins)"):
@@ -432,7 +484,7 @@ class DraftCog(commands.GroupCog, group_name="draft", group_description="Territo
         super().__init__()
 
     async def cog_load(self):
-        self.bot.add_dynamic_items(SubmitButton, SuggestButton, QodaButton)
+        self.bot.add_dynamic_items(SubmitButton, SuggestButton, QodaButton, AmendButton)
         self.deadlines.start()
         if self.map is None:
             self.map = tt.load_cache()
@@ -1612,6 +1664,189 @@ class DraftCog(commands.GroupCog, group_name="draft", group_description="Territo
             await self.sheet.client.replace(sheets.TERRITORY, rows)
         except Exception as exc:  # noqa: BLE001 - nicht kritisch
             log.warning("Blatt Territory Draft nicht beschreibbar: %s", exc)
+
+    # ---------- /draft amend (To-do 31) ----------
+    @app_commands.command(name="amend", description="During the draft: change confirmed picks the alliances agreed on")
+    @app_commands.describe(link="territory.lol link with the agreed changes (start from the map in the latest post)")
+    async def amend(self, interaction: discord.Interaction, link: str):
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        draft = await db.current_draft(interaction.guild_id)
+        if draft is None or draft["status"] not in AMEND_STATUS:
+            await interaction.followup.send(t("draft_amend_none"), ephemeral=True)
+            return
+        pending = await db.pending_amends(draft["id"])
+        if pending:
+            await interaction.followup.send(t("draft_amend_pending", link=await self._amend_link(
+                interaction.guild, pending[0])), ephemeral=True)
+            return
+        if self.map is None and await self.load_map() is None:
+            await interaction.followup.send(t("draft_no_map"), ephemeral=True)
+            return
+        try:
+            entries = self.map.decode_link(link)
+        except (ValueError, UnicodeDecodeError):
+            await interaction.followup.send(t("draft_correct_bad"), ephemeral=True)
+            return
+        slots = await db.draft_slots(draft["id"])
+        new, errors, hints = amend_check(self.map, entries, slots, draft["season"])
+        if errors:
+            await interaction.followup.send(_fit_errors("draft_correct_errors", [f"❌ {e}" for e in errors]),
+                                            ephemeral=True)
+            return
+        if not new:
+            await interaction.followup.send(t("draft_correct_same"), ephemeral=True)
+            return
+        diff = changes(self.map, slots, new)
+        embed = discord.Embed(title=t("draft_amend_title"), color=discord.Color.orange(),
+                              description=t("draft_amend_preview_hint") + "\n\n" + "\n".join(f"✏️ {c}" for c in diff))
+        if hints:
+            embed.add_field(name=t("draft_correct_warnings"), value="\n".join(f"⚠️ {h}" for h in hints)[:1024],
+                            inline=False)
+        embed.set_image(url="attachment://map.png")
+        await interaction.followup.send(embed=embed, ephemeral=True,
+                                        file=await self.image(self._amended(slots, new), title=f"Season {draft['season']}"),
+                                        view=AmendView(self, interaction.user.id, draft["id"], new))
+
+    @staticmethod
+    def _amended(slots: List[dict], new: Dict[str, List[str]]) -> List[dict]:
+        return [dict(s, picks=json.dumps(new[s["tag"]])) if s["tag"] in new else s for s in slots]
+
+    async def _amend_link(self, guild: discord.Guild, amend: dict) -> str:
+        channel = _channel(guild, await db.get_config(guild.id), "territory")
+        return channel.get_partial_message(amend["message_id"]).jump_url if channel and amend["message_id"] else "–"
+
+    @staticmethod
+    def _amend_build(amend: dict, slots: List[dict], state: str = "pending", note: str = ""):
+        agreed, diff = json.loads(amend["agreed"]), json.loads(amend["diff"])
+
+        def build(lang):
+            color = {"pending": discord.Color.orange(), "applied": discord.Color.green()}.get(state,
+                                                                                            discord.Color.dark_grey())
+            text = "\n".join(f"✏️ {c}" for c in diff)
+            if state == "pending":
+                text += "\n\n" + tl(lang, "draft_amend_text")
+            if note:
+                text += "\n\n" + note
+            embed = discord.Embed(title=tl(lang, f"draft_amend_title_{state}"), description=text[:4000], color=color)
+            embed.add_field(name=tl(lang, "draft_amend_field"), inline=False, value="\n".join(
+                f"[{tag}] " + (f"✅ <@{agreed[tag]}>" if tag in agreed else "⏳")
+                for tag in json.loads(amend["affected"]))[:1024])
+            embed.set_footer(text=f"Change #{amend['id']}")
+            return None, embed
+        return build
+
+    async def post_amend(self, interaction: discord.Interaction, draft_id: int, new: Dict[str, List[str]]):
+        guild = interaction.guild
+        async with self.lock:
+            draft = await db.get_draft(draft_id)
+            if draft is None or draft["status"] not in AMEND_STATUS or await db.pending_amends(draft_id):
+                await interaction.followup.send(t("draft_amend_none"), ephemeral=True)
+                return
+            slots = await db.draft_slots(draft_id)
+            affected = [s["tag"] for s in slots if s["tag"] in new]
+            diff = changes(self.map, slots, new)
+            aid = await db.create_amend(draft_id, new, affected, diff, interaction.user.id)
+        amend = await db.get_amend(aid)
+        ping = []
+        for tag in affected:
+            ping += await self.contacts(guild, tag)
+        view = discord.ui.View(timeout=None)
+        view.add_item(AmendButton("ok", aid))
+        view.add_item(AmendButton("x", aid))
+        msg = await self.post(guild, self._amend_build(amend, slots), view=view, ping=list(dict.fromkeys(ping)),
+                              image=await self.image(self._amended(slots, new), title=f"Season {draft['season']}"))
+        if msg is not None:
+            await db.update_amend(aid, message_id=msg.id)
+        await self._admin(guild, t("draft_log_amend_posted", user=interaction.user.mention, changes="; ".join(diff)))
+        await interaction.followup.send(t("draft_amend_posted", link=msg.jump_url if msg else "–"), ephemeral=True)
+
+    async def _edit_amend(self, guild: discord.Guild, amend: dict, slots: List[dict], state: str, note: str = ""):
+        channel = _channel(guild, await db.get_config(guild.id), "territory")
+        if channel is None or not amend["message_id"]:
+            return
+        view = None
+        if state == "pending":
+            view = discord.ui.View(timeout=None)
+            view.add_item(AmendButton("ok", amend["id"]))
+            view.add_item(AmendButton("x", amend["id"]))
+        try:
+            await channel.get_partial_message(amend["message_id"]).edit(
+                embed=self._amend_build(amend, slots, state, note)("en")[1], view=view)
+        except discord.HTTPException as exc:
+            log.warning("Änderungskarte %s nicht aktualisierbar: %s", amend["id"], exc)
+
+    async def amend_agree(self, interaction: discord.Interaction, amend_id: int):
+        guild, user = interaction.guild, interaction.user
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        async with self.lock:
+            amend = await db.get_amend(amend_id)
+            draft = await db.get_draft(amend["draft_id"]) if amend else None
+            if amend is None or amend["status"] != "pending" or draft is None or draft["status"] not in AMEND_STATUS:
+                await interaction.followup.send(tu(interaction, "draft_amend_closed"), ephemeral=True)
+                return
+            agreed = json.loads(amend["agreed"])
+            mine = [tag for tag in json.loads(amend["affected"]) if user.id in await self.contacts(guild, tag)]
+            if not mine:
+                await interaction.followup.send(tu(interaction, "draft_amend_not_yours"), ephemeral=True)
+                return
+            todo = [tag for tag in mine if tag not in agreed]
+            if not todo:
+                await interaction.followup.send(tu(interaction, "draft_amend_already", tag=mine[0]), ephemeral=True)
+                return
+            agreed.update({tag: user.id for tag in todo})
+            await db.update_amend(amend_id, agreed=json.dumps(agreed))
+            amend = await db.get_amend(amend_id)
+            done = set(agreed) >= set(json.loads(amend["affected"]))
+            result = await self._apply_amend(draft, amend) if done else None
+        await interaction.followup.send(tu(interaction, "draft_amend_agreed", tag=", ".join(todo)), ephemeral=True)
+        slots = await db.draft_slots(amend["draft_id"])
+        if not done:
+            await self._edit_amend(guild, amend, slots, "pending")
+            return
+        if result:                                   # nicht mehr möglich: Fehlerliste
+            await self._edit_amend(guild, await db.get_amend(amend_id), slots, "failed",
+                                   t("draft_amend_invalid", errors="; ".join(result)))
+            await self._admin(guild, t("draft_log_amend_failed", errors="; ".join(result)))
+            return
+        amend = await db.get_amend(amend_id)
+        await self._edit_amend(guild, amend, slots, "applied")
+        await self._admin(guild, t("draft_log_amend_applied", id=amend_id, changes="; ".join(json.loads(amend["diff"]))))
+        await self.post(guild, self._amend_build(amend, slots, "applied"),
+                        image=await self.image(slots, title=f"Season {draft['season']}"))
+        await self.write_sheet(amend["draft_id"])
+
+    async def _apply_amend(self, draft: dict, amend: dict) -> List[str]:
+        """Unter self.lock: erneut prüfen (Stand kann sich geändert haben) und übernehmen. -> Fehler ([] = übernommen)"""
+        slots = await db.draft_slots(draft["id"])
+        new = json.loads(amend["new"])
+        entries = {s["tag"]: new.get(s["tag"], picks_of(s)) for s in slots}
+        _changed, errors, _hints = amend_check(self.map, entries, slots, draft["season"])
+        if errors:
+            await db.update_amend(amend["id"], only_if={"status": "pending"}, status="failed", closed_at=time.time())
+            return errors
+        if not await db.update_amend(amend["id"], only_if={"status": "pending"}, status="applied",
+                                     closed_at=time.time()):
+            return [t("draft_amend_closed")]
+        for slot in slots:
+            if slot["tag"] in new:
+                await db.update_slot(draft["id"], slot["rank"], picks=json.dumps(new[slot["tag"]]))
+        return []
+
+    async def amend_cancel(self, interaction: discord.Interaction, amend_id: int):
+        guild = interaction.guild
+        if not is_admin(interaction.user, await db.get_config(guild.id)):
+            await interaction.response.send_message(tu(interaction, "draft_amend_admins"), ephemeral=True)
+            return
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        amend = await db.get_amend(amend_id)
+        if amend is None or not await db.update_amend(amend_id, only_if={"status": "pending"}, status="cancelled",
+                                                      closed_at=time.time()):
+            await interaction.followup.send(tu(interaction, "draft_amend_closed"), ephemeral=True)
+            return
+        await self._edit_amend(guild, await db.get_amend(amend_id), await db.draft_slots(amend["draft_id"]),
+                               "cancelled", t("draft_amend_cancelled", user=interaction.user.mention))
+        await self._admin(guild, t("draft_log_amend_cancelled", id=amend_id, user=interaction.user.mention))
+        await interaction.followup.send(tu(interaction, "draft_amend_cancel_done"), ephemeral=True)
 
     async def _admin(self, guild: discord.Guild, text: str):
         channel = admin_channel(guild, await db.get_config(guild.id))

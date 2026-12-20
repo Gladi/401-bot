@@ -1165,6 +1165,19 @@ TR_MIRROR = {
                              "einen Rang nach unten (Regel 4.4). Nach jeder Wahl kommt die aktuelle Karte.",
         "draft_footer": "Saison {season} · Regeln in #territory · Kartendaten: territory.lol",
         "draft_notice": "📢 {text}\n👉 {link}",
+        "draft_amend_title_pending": "✏️ Vorgeschlagene Änderung am Draft – wartet auf Zustimmung",
+        "draft_amend_title_applied": "✅ Änderung am Draft übernommen",
+        "draft_amend_title_failed": "⚠️ Änderung am Draft nicht übernommen",
+        "draft_amend_title_cancelled": "🛑 Änderung am Draft abgebrochen",
+        "draft_amend_text": "Gilt, sobald jede Allianz unten zugestimmt hat – je eine Territory-Person, ein Admiral oder "
+                            "Vice Admiral mit **Agree**.",
+        "draft_amend_field": "Zustimmung",
+        "draft_amend_not_yours": "🔒 Zustimmen kann nur eine Territory-Person, ein Admiral oder Vice Admiral einer "
+                                 "betroffenen Allianz.",
+        "draft_amend_agreed": "✅ Zugestimmt für [{tag}].",
+        "draft_amend_already": "ℹ️ [{tag}] hat schon zugestimmt.",
+        "draft_amend_closed": "ℹ️ Diese Änderung ist abgeschlossen.",
+        "draft_amend_admins": "🔒 Nur Admins können eine Änderung abbrechen.",
         "draft_no_pick": "⏭️ **[{tag}]** (Rang {rank}) kann nicht wählen: Es ist kein freies Tier-1-Gebiet mehr übrig, "
                          "und jede Auswahl braucht eins. Nimmt ein Admin mit /draft undo eine Wahl zurück, ist die "
                          "Allianz wieder dran; sonst können die Admins nach dem Ende mit /draft correct Gebiete zuweisen.",

@@ -9,6 +9,7 @@ nicht erreichbar ist.
 import asyncio
 import contextlib
 import functools
+import json
 import os
 import sqlite3
 import time
@@ -85,6 +86,11 @@ CREATE TABLE IF NOT EXISTS draft_slots (
     status TEXT NOT NULL DEFAULT 'waiting', picks TEXT NOT NULL DEFAULT '[]', qoda TEXT, deadline REAL,
     picked_at REAL, picked_by INTEGER, misses INTEGER NOT NULL DEFAULT 0, turn_message_id INTEGER,
     PRIMARY KEY (draft_id, rank)
+);
+CREATE TABLE IF NOT EXISTS draft_amends (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, draft_id INTEGER NOT NULL, new TEXT NOT NULL, affected TEXT NOT NULL,
+    diff TEXT NOT NULL DEFAULT '[]', agreed TEXT NOT NULL DEFAULT '{}', status TEXT NOT NULL DEFAULT 'pending', message_id INTEGER,
+    created_by INTEGER NOT NULL, created_at REAL NOT NULL, closed_at REAL
 );
 CREATE INDEX IF NOT EXISTS role_grants_active ON role_grants (guild_id, tag, role) WHERE revoked_at IS NULL;
 CREATE TABLE IF NOT EXISTS game_state (
@@ -696,6 +702,41 @@ def update_draft_sync(draft_id: int, only_if: Optional[dict] = None, **fields) -
         return cur.rowcount == 1
 
 
+AMEND_FIELDS = {"agreed", "status", "message_id", "closed_at"}
+
+
+def create_amend_sync(draft_id: int, new: Dict[str, List[str]], affected: List[str], diff: List[str],
+                      created_by: int) -> int:
+    """Änderung während der Wahl (To-do 31): neue Gebiete je Kürzel (nur geänderte Allianzen), wer zustimmen muss,
+    die Änderungen als Text (nach der Übernahme nicht mehr aus den Plätzen ablesbar)."""
+    with _conn() as conn:
+        return conn.execute("INSERT INTO draft_amends (draft_id, new, affected, diff, created_by, created_at) "
+                            "VALUES (?, ?, ?, ?, ?, ?)", (draft_id, json.dumps(new), json.dumps(affected),
+                                                          json.dumps(diff), created_by, time.time())).lastrowid
+
+
+def get_amend_sync(amend_id: int) -> Optional[dict]:
+    with _conn() as conn:
+        row = _row(conn).execute("SELECT * FROM draft_amends WHERE id = ?", (amend_id,)).fetchone()
+        return dict(row) if row else None
+
+
+def pending_amends_sync(draft_id: int) -> List[dict]:
+    with _conn() as conn:
+        return [dict(r) for r in _row(conn).execute(
+            "SELECT * FROM draft_amends WHERE draft_id = ? AND status = 'pending' ORDER BY id", (draft_id,))]
+
+
+def update_amend_sync(amend_id: int, only_if: Optional[dict] = None, **fields) -> bool:
+    only_if = only_if or {}
+    if set(fields) - AMEND_FIELDS or set(only_if) - AMEND_FIELDS:
+        raise ValueError(fields)
+    with _conn() as conn:
+        cur = conn.execute(f"UPDATE draft_amends SET {', '.join(f'{k} = ?' for k in fields)} WHERE id = ?"
+                           + "".join(f" AND {k} = ?" for k in only_if), (*fields.values(), amend_id, *only_if.values()))
+        return cur.rowcount == 1
+
+
 def draft_slots_sync(draft_id: int) -> List[dict]:
     with _conn() as conn:
         return [dict(r) for r in _row(conn).execute("SELECT * FROM draft_slots WHERE draft_id = ? ORDER BY rank",
@@ -733,6 +774,10 @@ due_drafts = _async(due_drafts_sync)
 qoda_reminders_due = _async(qoda_reminders_due_sync)
 update_draft = _async(update_draft_sync)
 draft_slots = _async(draft_slots_sync)
+create_amend = _async(create_amend_sync)
+get_amend = _async(get_amend_sync)
+pending_amends = _async(pending_amends_sync)
+update_amend = _async(update_amend_sync)
 update_slot = _async(update_slot_sync)
 swap_slots = _async(swap_slots_sync)
 
