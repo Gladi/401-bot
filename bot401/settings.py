@@ -17,9 +17,10 @@ CHANNEL_KEYS = {
     "log_reports": "RoE reports log",
     "log_admin": "Bot admin channel (notices for admins)",
     "admin_votes": "Admin votes channel (button)",
-    "territory": "Territory selection channel",
+    "territory": "Territory draft channel (bot posts every step, picks via buttons, cleared at each start)",
     "qoda": "Qoda channel",
-    "territory_mirror": "Territory mirror (YATB translation, cleared with the territory channel)",
+    "territory_discuss_en": "Draft discussion, English (bot posts short notices)",
+    "territory_discuss_de": "Draft discussion, German (bot posts short notices)",
     "final_allocations": "Final allocations channel",
     "log_roles": "Role change log",
     "roe_confirm": "RoE confirmation channel (button)",
@@ -31,7 +32,7 @@ CHANNEL_KEYS = {
     "vote_archive": "Vote archive (forum)",
     "link_card": "Member linking card (temporary)",
 }
-OPTIONAL_CHANNELS = {"territory_mirror", "link_card"}   # fehlt er, ist das kein Mangel
+OPTIONAL_CHANNELS = {"territory_discuss_en", "territory_discuss_de", "link_card"}   # fehlt er, ist das kein Mangel
 # Rollen: globale Ränge des 401-Servers; Admirale vergeben nur GRANTABLE (für Leute ihrer eigenen Allianz)
 ROLE_KEYS = {
     "admiral": "Admiral", "vice_admiral": "Vice Admiral", "diplomat": "Diplomat", "commodore": "Commodore", "territory": "Territory", "senate": "Senate",

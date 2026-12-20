@@ -9,8 +9,10 @@
 Am Zug: Ping nur an die Territory-Person (ohne sie: Admiral), nach 8 Stunden (Config) ohne bestätigte Wahl eine
 Erinnerung an Territory-Person, Admiral und Vize - ebenso bei der Qoda-Frage; Abgabe über den Button (Gebietsnamen oder territory.lol-Link),
 Prüfung nach den Regeln (bot401.territory), Vorschau mit "Confirm", danach Kartenbild + Link für alle.
-Alles Öffentliche im Territory-Kanal steht zusätzlich auf Deutsch im YATB-Spiegel (territory_mirror) - ohne Pings
-und Buttons, mit Link zum englischen Beitrag (YATB übernimmt keine Nachrichten anderer Bots).
+Kanäle (Nutzer 2026-12-20): Qoda (Historie + A/B-Frage), Draft-Kanal (jeder Schritt, Buttons, beim Start geleert),
+zwei Diskussionskanäle EN/DE (YATB-Brücke, der Bot schreibt dort nur kurze Hinweise mit Link - in der Sprache des
+Kanals, ohne Pings; YATB übernimmt keine Nachrichten anderer Bots), Final Allocations (alle Endergebnisse).
+Jeder Beitrag im Draft-Kanal und jede Erinnerung bekommt so einen Hinweis in beiden Diskussionskanälen.
 Frist verpasst (Regel 4.4): einen Rang nach unten, die nächste Allianz rückt auf (Anzahl folgt dem Rang); Rang 18 bzw.
 die letzte Allianz bleibt und bekommt eine neue Frist (Hinweis im Admin-Kanal).
 Abgeben dürfen nur die Allianz-Zuständigen - auf dem Test-Server (BOT401_DEV_GUILD) auch Admins.
@@ -38,7 +40,7 @@ from bot401.util import SafeView, guarded, loop_safe
 log = logging.getLogger("bot401.draft")
 
 NONE_MENTIONS = discord.AllowedMentions.none()
-MIRROR_LANG = "de"            # Sprache des YATB-Spiegels (#territory-allocations-deut)
+DISCUSSION = (("territory_discuss_en", "en"), ("territory_discuss_de", "de"))   # Diskussionskanäle und ihre Sprache
 NO_T1 = "no_t1"         # Slot-Status: automatisch übersprungen, weil kein freies T1 mehr da war
 QODA_CARDS = ("qoda_rules_msg", "qoda_history_msg")      # Config-Schlüssel der Karten im Qoda-Kanal, in Reihenfolge
 HOUR = 3600
@@ -499,37 +501,45 @@ class DraftCog(commands.GroupCog, group_name="draft", group_description="Territo
 
     async def post(self, guild: discord.Guild, build, image: Optional[discord.File] = None,
                    view: Optional[discord.ui.View] = None, ping=()) -> Optional[discord.Message]:
-        """Öffentliche Nachricht im Territory-Kanal und dieselbe auf Deutsch im Spiegel. build(lang) -> (Text, Embed
-        oder None). Der Spiegel bekommt keine Pings und keine Buttons, dafür einen Link zum englischen Beitrag; ein
-        Fehler dort hält die Wahl nicht auf."""
+        """Öffentliche Nachricht im Draft-Kanal (englisch, mit Buttons und Pings) und ein kurzer Hinweis mit Link in
+        den Diskussionskanälen. build(lang) -> (Text, Embed oder None)."""
         config = await db.get_config(guild.id)
-        channel, mirror = _channel(guild, config, "territory"), _channel(guild, config, "territory_mirror")
-        png = image.fp.read() if image else None
-        file = lambda: {"file": discord.File(io.BytesIO(png), filename=image.filename)} if png else {}  # noqa: E731
-        msg = None
-        if channel is not None:
-            content, embed = build("en")
-            extra = {"view": view} if view is not None else {}
-            msg = await channel.send(content or None, embed=embed, **file(), **extra,
-                                     allowed_mentions=discord.AllowedMentions(
-                                         everyone=False, roles=False, users=[discord.Object(u) for u in ping]))
-        if mirror is None or mirror is channel or (channel is not None and mirror.id == channel.id):
-            return msg
-        try:
-            content, embed = build(MIRROR_LANG)
-            if view is not None and msg is not None:
-                hint = tl(MIRROR_LANG, "draft_mirror_buttons", link=msg.jump_url)
-                if embed is not None:
-                    embed.description = f"{embed.description or ''}\n{hint}".strip()
-                else:
-                    content = f"{content}\n{hint}"
-            await mirror.send(content or None, embed=embed, **file(), allowed_mentions=NONE_MENTIONS)
-        except Exception:  # noqa: BLE001 - der Spiegel ist Beiwerk
-            log.exception("Deutscher Spiegel nicht gepostet")
+        channel = _channel(guild, config, "territory")
+        if channel is None:
+            return None
+        content, embed = build("en")
+        extra = {"view": view} if view is not None else {}
+        extra |= {"file": image} if image is not None else {}
+        msg = await channel.send(content or None, embed=embed, **extra,
+                                 allowed_mentions=discord.AllowedMentions(
+                                     everyone=False, roles=False, users=[discord.Object(u) for u in ping]))
+        await self.notify_discussion(guild, build, msg.jump_url, config)
         return msg
 
+    async def notify_discussion(self, guild: discord.Guild, build, link: str, config: Optional[dict] = None):
+        """Hinweis in jedem Diskussionskanal in dessen Sprache: Titel (bzw. Text) + erste Zeile + Link, ohne Pings.
+        Ein Fehler dort hält die Wahl nicht auf."""
+        config = config if config is not None else await db.get_config(guild.id)
+        seen = set()
+        for key, lang in DISCUSSION:
+            target = _channel(guild, config, key)
+            if target is None or target.id in seen:
+                continue
+            seen.add(target.id)
+            try:
+                content, embed = build(lang)
+                if embed is not None:
+                    first = (embed.description or "").strip().splitlines()[:1]
+                    text = "\n".join([f"**{embed.title}**"] + first) if embed.title else "\n".join(first)
+                else:
+                    text = content or ""
+                await target.send(tl(lang, "draft_notice", text=_fit(text.strip(), 1700), link=link),
+                                  allowed_mentions=NONE_MENTIONS)
+            except Exception:  # noqa: BLE001 - der Hinweis ist Beiwerk
+                log.exception("Hinweis im Diskussionskanal %s nicht gepostet", key)
+
     async def say(self, guild: discord.Guild, key: str, notify=(), **kw) -> Optional[discord.Message]:
-        """Text aus T im Territory-Kanal und auf Deutsch im Spiegel; notify = gepingte Nutzer-IDs (nur englisch)."""
+        """Text aus T im Draft-Kanal, Hinweis in den Diskussionskanälen; notify = gepingte Nutzer-IDs (nur Draft-Kanal)."""
         return await self.post(guild, lambda lang: (tl(lang, key, **kw), None), ping=notify)
 
     # ---------- wer darf ----------
@@ -760,11 +770,11 @@ class DraftCog(commands.GroupCog, group_name="draft", group_description="Territo
         await locks.unlock_leftovers(self.bot.guilds)
 
     async def reset_channels(self, guild: discord.Guild, config) -> List[str]:
-        """Neue Saison: Gebietswahl und ihr YATB-Spiegel ganz leer, im Qoda-Kanal bleiben nur die beiden Karten.
-        Den Spiegel räumt der 401-Bot selbst - YATB kennt die Zuordnung nur 7 Tage."""
+        """Neue Saison: Draft-Kanal ganz leer, im Qoda-Kanal bleiben nur die beiden Karten. Die Diskussionskanäle
+        bleiben unberührt (dort schreiben die Mitglieder)."""
         out = []
         cards = tuple(int(config.get(key) or 0) for key in QODA_CARDS)
-        for key, keep in (("territory", ()), ("territory_mirror", ()), ("qoda", cards)):
+        for key, keep in (("territory", ()), ("qoda", cards)):
             channel = _channel(guild, config, key)
             n = await self.clear_channel(channel, keep)
             if n is not None:
@@ -1247,6 +1257,10 @@ class DraftCog(commands.GroupCog, group_name="draft", group_description="Territo
         link = channel.get_partial_message(draft["qoda_message_id"]).jump_url if draft["qoda_message_id"] else ""
         text = t("draft_qoda_reminder", ping=" ".join(f"<@{u}>" for u in ping),
                  tags=" · ".join(f"[{x}]" for x in open_tags), link=link)
+        if link:
+            await self.notify_discussion(guild, lambda lang: (tl(lang, "draft_qoda_reminder", ping="",
+                                                                 tags=" · ".join(f"[{x}]" for x in open_tags),
+                                                                 link=link), None), link, config)
         await channel.send(text, allowed_mentions=discord.AllowedMentions(
             everyone=False, roles=False, users=[discord.Object(u) for u in ping]))
 
@@ -1514,6 +1528,9 @@ class DraftCog(commands.GroupCog, group_name="draft", group_description="Territo
                                                                    resources=True),
                                  allowed_mentions=NONE_MENTIONS)
         await db.update_draft(draft["id"], final_message_id=msg.id)
+        await self.notify_discussion(guild, lambda lang: (None, discord.Embed(
+            title=tl(lang, "draft_final_corrected" if corrected else "draft_final_title", season=draft["season"]))),
+            msg.jump_url, config)
         return msg
 
     # ---------- /draft correct ----------

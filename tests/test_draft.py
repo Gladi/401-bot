@@ -15,6 +15,11 @@ def slots(*specs):
     return [{"rank": r, "tag": tag, "status": st, "picks": json.dumps(p), "qoda": None} for r, tag, st, p in specs]
 
 
+
+def no_discussion(channel):
+    """_channel-Ersatz: ein Kanal für alles außer den Diskussionskanälen (die zählen eigene Tests)."""
+    return lambda guild, config, key: None if key.startswith("territory_discuss") else channel
+
 class OrderTests(unittest.TestCase):
     def test_reach_is_the_largest_count_still_to_pick(self):
         s = [{"rank": 1, "count": 5, "status": "done"}, {"rank": 2, "count": 3, "status": "active"},
@@ -197,7 +202,7 @@ class ReminderTests(unittest.TestCase):
         channel.send = AsyncMock()
         channel.get_partial_message = MagicMock(return_value=MagicMock(jump_url="https://discord.com/x/55"))
         guild = MagicMock(id=7)
-        with unittest.mock.patch.object(draft, "_channel", return_value=channel):
+        with unittest.mock.patch.object(draft, "_channel", side_effect=no_discussion(channel)):
             slot = db.draft_slots_sync(did)[0]
             asyncio.run(c.remind_turn(guild, db.get_draft_sync(did), slot))
             asyncio.run(c.remind_turn(guild, db.get_draft_sync(did), slot))     # zweiter Takt: nichts mehr
@@ -215,7 +220,7 @@ class ReminderTests(unittest.TestCase):
         c = self.cog({"ALP": ([1], [2], [3])})
         channel = MagicMock()
         channel.send = AsyncMock()
-        with unittest.mock.patch.object(draft, "_channel", return_value=channel):
+        with unittest.mock.patch.object(draft, "_channel", side_effect=no_discussion(channel)):
             asyncio.run(c.remind_turn(MagicMock(id=7), db.get_draft_sync(did), db.draft_slots_sync(did)[0]))
             db.update_slot_sync(did, 1, status="active", deadline=now - 5, remind_at=now - 1)   # Frist schon vorbei
             asyncio.run(c.remind_turn(MagicMock(id=7), db.get_draft_sync(did), db.draft_slots_sync(did)[0]))
@@ -230,7 +235,7 @@ class ReminderTests(unittest.TestCase):
         channel = MagicMock()
         channel.send = AsyncMock()
         channel.get_partial_message = MagicMock(return_value=MagicMock(jump_url="https://discord.com/q/77"))
-        with unittest.mock.patch.object(draft, "_channel", return_value=channel):
+        with unittest.mock.patch.object(draft, "_channel", side_effect=no_discussion(channel)):
             asyncio.run(c.remind_qoda(MagicMock(id=6), db.get_draft_sync(did)))
             asyncio.run(c.remind_qoda(MagicMock(id=6), db.get_draft_sync(did)))       # nur einmal
         self.assertEqual(channel.send.await_count, 1)
@@ -266,7 +271,7 @@ class NoPickTests(unittest.TestCase):
         db.update_draft_sync(did, status="running")
         db.update_slot_sync(did, 16, status="done", picks=json.dumps(["10"]), picked_at=1.0)
         c, ch = self.cog(0), self.channel()
-        with unittest.mock.patch.object(draft, "_channel", return_value=ch):
+        with unittest.mock.patch.object(draft, "_channel", side_effect=no_discussion(ch)):
             asyncio.run(c.next_turn(MagicMock(id=5), did))
         s = {x["rank"]: x["status"] for x in db.draft_slots_sync(did)}
         self.assertEqual(s, {16: "done", 17: draft.NO_T1, 18: draft.NO_T1})
@@ -283,7 +288,7 @@ class NoPickTests(unittest.TestCase):
         c, ch = self.cog(1), self.channel()
         c.post, c.image, c.link = AsyncMock(), AsyncMock(return_value=None), MagicMock(return_value="x")
         c.map.names = MagicMock(return_value="Qeyma")
-        with unittest.mock.patch.object(draft, "_channel", return_value=ch), \
+        with unittest.mock.patch.object(draft, "_channel", side_effect=no_discussion(ch)), \
                 unittest.mock.patch.object(draft.suggest, "candidates", return_value=[frozenset({"30"})]):
             asyncio.run(c.next_turn(MagicMock(id=54), did))
         s = {x["rank"]: (x["status"], x["picks"], x["picked_by"], x["deadline"]) for x in db.draft_slots_sync(did)}
@@ -300,7 +305,7 @@ class NoPickTests(unittest.TestCase):
         db.update_slot_sync(did, 16, status="done", picks=json.dumps(["10"]), picked_at=1.0)
         for options in ([frozenset({"30"})], [frozenset({"30"}), frozenset({"31"})]):
             c = self.cog(1)
-            with unittest.mock.patch.object(draft, "_channel", return_value=self.channel()), \
+            with unittest.mock.patch.object(draft, "_channel", side_effect=no_discussion(self.channel())), \
                     unittest.mock.patch.object(draft.suggest, "candidates", return_value=options):
                 asyncio.run(c.next_turn(MagicMock(id=55), did))
             c.post_turn.assert_awaited_once()                         # Rang 17: 18 wartet noch -> normaler Zug
@@ -308,7 +313,7 @@ class NoPickTests(unittest.TestCase):
             if len(options) == 1:
                 db.update_slot_sync(did, 17, status="waiting", picks="[]", picked_at=None)
         c = self.cog(1)                                               # letzter Rang mit zwei Möglichkeiten: Zug
-        with unittest.mock.patch.object(draft, "_channel", return_value=self.channel()), \
+        with unittest.mock.patch.object(draft, "_channel", side_effect=no_discussion(self.channel())), \
                 unittest.mock.patch.object(draft.suggest, "candidates",
                                            return_value=[frozenset({"30"}), frozenset({"31"})]):
             asyncio.run(c.next_turn(MagicMock(id=55), did))
@@ -319,7 +324,7 @@ class NoPickTests(unittest.TestCase):
         inter = MagicMock(guild_id=gid, guild=MagicMock(id=gid), user=MagicMock(mention="<@1>"))
         inter.response.send_message = AsyncMock()
         inter.response.is_done = MagicMock(return_value=False)
-        with unittest.mock.patch.object(draft, "_channel", return_value=ch):
+        with unittest.mock.patch.object(draft, "_channel", side_effect=no_discussion(ch)):
             asyncio.run(draft.DraftCog.undo.callback(c, inter))
         return inter
 
@@ -440,7 +445,7 @@ class FixesDec13Tests(unittest.TestCase):
         db.update_slot_sync(did, 2, status="active", qoda="A", deadline=time.time() + 3600)
         c = draft.DraftCog.__new__(draft.DraftCog)
         c.next_turn, c.write_sheet, c._admin, c.refresh_qoda_history = AsyncMock(), AsyncMock(), AsyncMock(), AsyncMock()
-        with unittest.mock.patch.object(draft, "_channel", return_value=self.channel()):
+        with unittest.mock.patch.object(draft, "_channel", side_effect=no_discussion(self.channel())):
             asyncio.run(draft.DraftCog.skip.callback(c, self.inter(61)))
         d = db.get_draft_sync(did)
         self.assertEqual(d["a_choice"], "skipped")
@@ -533,62 +538,80 @@ if __name__ == "__main__":
     unittest.main()
 
 
-class MirrorTests(unittest.TestCase):
-    """Öffentliche Beiträge der Gebietswahl stehen zusätzlich auf Deutsch im YATB-Spiegel - ohne Pings und Buttons."""
+class DiscussionTests(unittest.TestCase):
+    """Nutzer 2026-12-20: jeder Beitrag im Draft-Kanal bekommt einen kurzen Hinweis mit Link in beiden
+    Diskussionskanälen - in deren Sprache, ohne Pings, ohne Buttons und Bild."""
 
     def setUp(self):
         db.init()
-        self.main, self.mirror = MagicMock(id=1), MagicMock(id=2)
+        self.main, self.en, self.de = MagicMock(id=1), MagicMock(id=2), MagicMock(id=3)
         self.main.send = AsyncMock(return_value=MagicMock(jump_url="https://discord.com/channels/5/1/99"))
-        self.mirror.send = AsyncMock()
+        self.en.send, self.de.send = AsyncMock(), AsyncMock()
         self.cog = draft.DraftCog.__new__(draft.DraftCog)
-        self.patch = unittest.mock.patch.object(
-            draft, "_channel", side_effect=lambda g, c, key: {"territory": self.main, "territory_mirror": self.mirror}[key])
+        self.map = {"territory": self.main, "territory_discuss_en": self.en, "territory_discuss_de": self.de}
+        self.patch = unittest.mock.patch.object(draft, "_channel", side_effect=lambda g, c, key: self.map.get(key))
 
-    def test_text_in_both_languages_without_pings_in_the_mirror(self):
+    def test_text_notice_in_both_languages_without_pings(self):
         with self.patch:
             asyncio.run(self.cog.say(MagicMock(id=5), "draft_reminder", notify=[7], ping="<@7>", tag="ABC",
                                      when="w", rel="r", link="L"))
-        en, de = self.main.send.await_args, self.mirror.send.await_args
+        main, en, de = self.main.send.await_args, self.en.send.await_args, self.de.send.await_args
+        self.assertIn("Reminder [ABC]", main.args[0])
+        self.assertEqual([u.id for u in main.kwargs["allowed_mentions"].users], [7])
         self.assertIn("Reminder [ABC]", en.args[0])
         self.assertIn("Erinnerung [ABC]", de.args[0])
-        self.assertEqual([u.id for u in en.kwargs["allowed_mentions"].users], [7])
-        self.assertEqual(de.kwargs["allowed_mentions"].to_dict()["parse"], [])
-        self.assertFalse(de.kwargs["allowed_mentions"].users)
+        for call in (en, de):
+            self.assertIn("https://discord.com/channels/5/1/99", call.args[0])
+            self.assertEqual(call.kwargs["allowed_mentions"].to_dict()["parse"], [])
+            self.assertFalse(call.kwargs["allowed_mentions"].users)
 
-    def test_card_with_buttons_and_image(self):
+    def test_card_stays_in_draft_channel_notice_is_short(self):
         import io
         import discord
 
         def build(lang):
-            return "<@7>", discord.Embed(title=draft.tl(lang, "draft_turn_title", tag="ABC", rank=3), description="x")
+            return "<@7>", discord.Embed(title=draft.tl(lang, "draft_turn_title", tag="ABC", rank=3),
+                                         description="first line\nsecond line")
 
         image = discord.File(io.BytesIO(b"png"), filename="map.png")
         view = discord.ui.View.__new__(discord.ui.View)
         with self.patch:
             msg = asyncio.run(self.cog.post(MagicMock(id=5), build, image=image, view=view, ping=[7]))
         self.assertIs(msg, self.main.send.return_value)
-        en, de = self.main.send.await_args.kwargs, self.mirror.send.await_args.kwargs
-        self.assertIs(en["view"], view)
-        self.assertNotIn("view", de)
-        self.assertEqual(en["file"].fp.read(), b"png")
-        self.assertEqual(de["file"].fp.read(), b"png")
-        self.assertIn("ihr seid dran", de["embed"].title)
-        self.assertIn("https://discord.com/channels/5/1/99", de["embed"].description)
-        self.assertNotIn("englischen", en["embed"].description)
+        main = self.main.send.await_args.kwargs
+        self.assertIs(main["view"], view)
+        self.assertIs(main["file"], image)
+        de = self.de.send.await_args
+        self.assertIn("ihr seid dran", de.args[0])
+        self.assertIn("first line", de.args[0])
+        self.assertNotIn("second line", de.args[0])
+        self.assertNotIn("<@7>", de.args[0])
+        self.assertEqual(set(de.kwargs), {"allowed_mentions"})          # kein Bild, keine Buttons
 
-    def test_mirror_failure_does_not_stop_the_draft(self):
-        self.mirror.send.side_effect = RuntimeError("missing access")
+    def test_notice_failure_does_not_stop_the_draft(self):
+        self.de.send.side_effect = RuntimeError("missing access")
         with self.patch, self.assertLogs("bot401.draft", level="ERROR"):
             msg = asyncio.run(self.cog.say(MagicMock(id=5), "draft_paused", user="U"))
         self.assertIsNotNone(msg)
         self.main.send.assert_awaited_once()
+        self.en.send.assert_awaited_once()
 
-    def test_no_mirror_configured_or_same_channel(self):
-        for mirror in (None, self.main):
-            self.main.send.reset_mock()
-            with unittest.mock.patch.object(draft, "_channel", side_effect=lambda g, c, key, m=mirror:
-                                            self.main if key == "territory" else m):
-                asyncio.run(self.cog.say(MagicMock(id=5), "draft_paused", user="U"))
-            self.main.send.assert_awaited_once()
-        self.mirror.send.assert_not_awaited()
+    def test_no_discussion_channels_configured(self):
+        self.map = {"territory": self.main}
+        with self.patch:
+            asyncio.run(self.cog.say(MagicMock(id=5), "draft_paused", user="U"))
+        self.main.send.assert_awaited_once()
+        self.en.send.assert_not_awaited()
+        self.de.send.assert_not_awaited()
+
+    def test_reset_clears_only_the_draft_channel_and_qoda(self):
+        self.cog.clear_channel = AsyncMock(return_value=0)
+        qoda = MagicMock(id=4, mention="#qoda")
+        self.main.mention = "#draft"
+        self.map["qoda"] = qoda
+        with self.patch:
+            asyncio.run(self.cog.reset_channels(MagicMock(id=5), {}))
+        cleared = [call.args[0] for call in self.cog.clear_channel.await_args_list]
+        self.assertIn(self.main, cleared)
+        self.assertNotIn(self.en, cleared)
+        self.assertNotIn(self.de, cleared)

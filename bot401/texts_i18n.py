@@ -1150,7 +1150,7 @@ TR_FLOWS = {
     },
 }
 # Seit 2026-12-14: die öffentlichen Beiträge der Gebietswahl zusätzlich auf Deutsch im YATB-Spiegel
-# (#territory-allocations-deut, cogs/draft.py MIRROR_LANG). Deutsch von Hand.
+# (Diskussionskanal deutsch, cogs/draft.py DISCUSSION). Deutsch von Hand.
 TR_MIRROR = {
     "de": {
         "draft_ranking_title": "📋 Gebietswahl – Saison {season}",
@@ -1164,7 +1164,7 @@ TR_MIRROR = {
                              "territory.lol-Link über den Button im englischen Kanal ein. Wer die Frist verpasst, rutscht "
                              "einen Rang nach unten (Regel 4.4). Nach jeder Wahl kommt die aktuelle Karte.",
         "draft_footer": "Saison {season} · Regeln in #territory · Kartendaten: territory.lol",
-        "draft_mirror_buttons": "👉 Gewählt wird über die Buttons im englischen Kanal: {link}",
+        "draft_notice": "📢 {text}\n👉 {link}",
         "draft_no_pick": "⏭️ **[{tag}]** (Rang {rank}) kann nicht wählen: Es ist kein freies Tier-1-Gebiet mehr übrig, "
                          "und jede Auswahl braucht eins. Nimmt ein Admin mit /draft undo eine Wahl zurück, ist die "
                          "Allianz wieder dran; sonst können die Admins nach dem Ende mit /draft correct Gebiete zuweisen.",

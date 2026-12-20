@@ -326,7 +326,7 @@ T = {
     "draft_turn_qoda_b": "👑 Alliance B (rule 3.5.3): Nujord + the remaining one of Framtid/Duportas, then the rest.",
     "draft_turn_qoda_first": "👑 You hold the Qoda claim and pick first.",
     "draft_footer": "Season {season} · Rules in #territory · Map data: territory.lol",
-    "draft_mirror_buttons": "👉 Pick with the buttons in the English channel: {link}",
+    "draft_notice": "📢 {text}\n👉 {link}",
     "draft_bad_link": "⚠️ This territory.lol link cannot be read - please copy it again from the address bar.",
     "draft_link_which": "⚠️ The link does not show which territories are yours - name the alliance [{tag}] on the "
                         "map or write the names instead.",

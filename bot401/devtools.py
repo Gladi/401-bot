@@ -23,14 +23,17 @@ CHANNELS = {"update_name": "✏️〢update-name", "report_panel": "🚨〢repor
             "log_verification": "📒〢verification-log", "roe_confirm": "📜〢roe-confirmation",
             "roe_verification": "📜〢roe-verification", "log_admin": "📒〢bot-admin",
             "admin_votes": "🗳️〢admin-votes",
-            "territory": "🗺️〢territory-selection", "qoda": "ℹ️〢qoda", "final_allocations": "🏁〢final-allocations"}
+            "territory": "🗺️〢territory-draft", "qoda": "ℹ️〢qoda", "final_allocations": "🏁〢final-allocations",
+            "territory_discuss_en": "🇬🇧💬〢draft-discussion-eng", "territory_discuss_de": "🇩🇪💬〢draft-discussion-deut"}
 # fehlt ein Kanal, wird er angelegt: (Kategorie, sichtbar für alle lesend?, Admin (401) darf Threads verwalten?)
 NEW_CHANNELS = {"verification": ("401 · Support", True, False), "tickets": ("401 · Support", False, True),
                 "log_verification": ("401 · Logs", False, False), "roe_confirm": ("401 · Support", True, False),
                 "roe_verification": ("401 · Support", True, False), "log_admin": ("401 · Logs", False, False),
                 "admin_votes": ("401 · Logs", False, False),
                 "territory": ("401 · Territory", True, False), "qoda": ("401 · Territory", True, False),
-                "final_allocations": ("401 · Territory", True, False)}
+                "final_allocations": ("401 · Territory", True, False),
+                "territory_discuss_en": ("401 · Territory", True, False),
+                "territory_discuss_de": ("401 · Territory", True, False)}
 CATEGORY = "401 · RoE Reports"
 ROLES = {key: f"{label} (401)" for key, label in st.ROLE_KEYS.items()} | {"admin": "Admin (401)"}
 # Discord-Kontonamen auf dem Test-Server (Betreiber + Tester-Konto), nur für "seed"
