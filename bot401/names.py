@@ -7,6 +7,8 @@ from bot401.stfc import HOME_SERVER
 MAX_NICK = 32                    # Discord-Grenze für Server-Nicknames
 TAG_RE = re.compile(r"^[^\W_]{1,6}$")   # Buchstaben/Ziffern, auch Ø, Ä …
 NICK_RE = re.compile(r"^(?:\[(\d{1,4})\]\s*)?(?:\[([^\W_]{1,6})\]\s*)?(.*)$", re.S)
+PRONOUNS = ("she/her", "he/him", "they/them", "any")      # feste Liste (To-do 4), "none" = keine
+PRONOUN_RE = re.compile(r"\s*\((?:" + "|".join(re.escape(p) for p in PRONOUNS) + r")\)$", re.I)
 
 
 def clean_tag(raw: str) -> Optional[str]:
@@ -42,15 +44,30 @@ def is_guest(server: Optional[int], tag: Optional[str] = None) -> bool:
     return server is not None and server != HOME_SERVER
 
 
-def nickname(server: Optional[int], tag: Optional[str], name: str) -> str:
-    """`[TAG] Name`; Gäste von anderen Servern `[78] [TAG] Name` bzw. `[78] Name`. Zu lang -> Name kürzen."""
+def nickname(server: Optional[int], tag: Optional[str], name: str, pronouns: Optional[str] = None) -> str:
+    """`[TAG] Name`; Gäste von anderen Servern `[78] [TAG] Name` bzw. `[78] Name`. Zu lang -> Name kürzen.
+    Pronomen als `(she/her)` am Ende - nur, wenn der ganze Nickname dann noch passt (sonst ohne, To-do 4)."""
     prefix = f"[{server}] " if server and server != HOME_SERVER else ""
     prefix += f"[{tag}] " if tag else ""
     room = MAX_NICK - len(prefix)
-    return prefix + (name if len(name) <= room else name[:room - 1].rstrip() + "…")
+    if len(name) > room:
+        return prefix + name[:room - 1].rstrip() + "…"
+    if pronouns_fit(server, tag, name, pronouns):
+        return f"{prefix}{name} ({pronouns})"
+    return prefix + name
+
+
+def pronouns_fit(server: Optional[int], tag: Optional[str], name: str, pronouns: Optional[str]) -> bool:
+    """Passen die Pronomen noch in den Nickname (32 Zeichen)? Ohne Pronomen: False."""
+    if pronouns not in PRONOUNS:
+        return False
+    prefix = f"[{server}] " if server and server != HOME_SERVER else ""
+    prefix += f"[{tag}] " if tag else ""
+    return len(prefix) + len(name) + len(pronouns) + 3 <= MAX_NICK
 
 
 def split_nick(nick: str):
-    """"[78] [ABC] Name" -> (78, "ABC", "Name"); fehlende Teile None. Kürzel in Großbuchstaben."""
+    """"[78] [ABC] Name (she/her)" -> (78, "ABC", "Name"); fehlende Teile None. Kürzel in Großbuchstaben,
+    Pronomen aus der festen Liste fallen weg (sie gehören nicht zum Spielnamen)."""
     server, tag, name = NICK_RE.match((nick or "").strip()).groups()
-    return (int(server) if server else None), (tag.upper() if tag else None), name.strip()
+    return (int(server) if server else None), (tag.upper() if tag else None), PRONOUN_RE.sub("", name.strip()).strip()

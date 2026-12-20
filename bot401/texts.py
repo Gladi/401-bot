@@ -43,8 +43,16 @@ T = {
     "panel_name_title": "✏️ Update your name",
     "panel_name_text": "Changed your name or alliance in the game? Click **Update name** and enter your alliance tag and "
                        "your in-game name - the bot checks them on stfc.pro and updates your nickname.\n\n"
-                       "The bot also follows name and alliance changes once a day by itself.",
+                       "The bot also follows name and alliance changes once a day by itself.\n\n"
+                       "Want your pronouns behind your name? Click **Pronouns**.",
     "panel_name_button": "Update name",
+    "panel_pronouns_button": "Pronouns",
+    "pronouns_pick": "🏷️ Which pronouns should be shown behind your name? Example: `[TAG] Name (she/her)`",
+    "pronouns_placeholder": "Pick your pronouns",
+    "pronouns_none": "None (remove)",
+    "pronouns_not_linked": "ℹ️ Please use **Update name** first - the bot needs your game name.",
+    "pronouns_too_long": "⚠️ With pronouns your nickname would be longer than 32 characters (Discord limit), so they are "
+                         "left out. They stay saved and appear as soon as they fit.",
     "panel_report_title": "🚨 Report an RoE violation",
     "panel_report_text": "Diplomats and Admirals report RoE violations here: click **Report an issue** and enter the "
                          "alliance tag and in-game name of the player, the kind of violation, a short description and "

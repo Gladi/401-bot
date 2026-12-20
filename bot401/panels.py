@@ -35,6 +35,7 @@ MULTILINGUAL = {"verify", "name"}
 
 # weitere Buttons einer festen Nachricht: Art -> [(Zusatz, Button-Text, Emoji)]; HANDLERS-Schlüssel "<art>:<zusatz>"
 EXTRA = {
+    "name": [("pronouns", "panel_pronouns_button", "🏷️")],
     "senate": [("rules", "panel_rules_button", "📜")],
     "admiral": [("rules", "panel_rules_button", "📜")],
 }

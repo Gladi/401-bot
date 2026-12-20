@@ -26,7 +26,7 @@ from bot401.cogs.setup import _channel, _role, admin_channel
 from bot401.cogs.verify import MatchView, Submission, is_admin, lookup
 from bot401.panels import HANDLERS
 from bot401.texts import lang_of, t, tl
-from bot401.util import MAX_UPLOAD_BYTES, guarded, loop_safe
+from bot401.util import MAX_UPLOAD_BYTES, SafeView, guarded, loop_safe
 
 log = logging.getLogger("bot401.rename")
 
@@ -150,6 +150,26 @@ class ShotModal(discord.ui.Modal):
         await send(tl(self.sub.lang, "error"), ephemeral=True)
 
 
+class PronounView(SafeView):
+    """Pronomen hinter dem Namen (feste Liste, To-do 4) - nur für die Person, die geklickt hat."""
+
+    def __init__(self, cog: "RenameCog", user_id: int, current: Optional[str], lang: str = "en"):
+        super().__init__(timeout=300)
+        self.cog, self.user_id, self.lang = cog, user_id, lang
+        options = [discord.SelectOption(label=p, value=p, default=p == current) for p in names.PRONOUNS]
+        options.append(discord.SelectOption(label=tl(lang, "pronouns_none"), value="none", default=current is None))
+        select = discord.ui.Select(placeholder=tl(lang, "pronouns_placeholder"), options=options)
+        select.callback = self.pick
+        self.add_item(select)
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        return interaction.user.id == self.user_id
+
+    async def pick(self, interaction: discord.Interaction):
+        await self.cog.set_pronouns(interaction, interaction.data["values"][0], self.lang)
+        self.stop()
+
+
 class AdmiralButton(discord.ui.DynamicItem[discord.ui.Button],
                     template=r"b401:admiral:(?P<act>update|register):(?P<tag>[^:]{1,6}):(?P<pid>\d+):(?P<uid>\d+)"):
     def __init__(self, act: str, tag: str, player_id: int, user_id: int):
@@ -191,11 +211,13 @@ class RenameCog(commands.Cog):
 
     async def cog_load(self):
         HANDLERS["name"] = self.open_form
+        HANDLERS["name:pronouns"] = self.open_pronouns
         self.bot.add_dynamic_items(AdmiralButton, RemoveLeaderButton)
         self.daily.start()
 
     async def cog_unload(self):
         HANDLERS.pop("name", None)
+        HANDLERS.pop("name:pronouns", None)
         self.daily.cancel()
         await self.pro.close()
 
@@ -232,7 +254,8 @@ class RenameCog(commands.Cog):
         """Nickname setzen, Verknüpfung speichern, bei Allianzwechsel Rollen der alten Allianz entziehen."""
         guild, member = interaction.guild, interaction.user
         config = await db.get_config(guild.id)
-        nick = names.nickname(sub.server, sub.tag, sub.game_name)
+        linked = await db.get_member(guild.id, member.id) or {}
+        nick = names.nickname(sub.server, sub.tag, sub.game_name, linked.get("pronouns"))
         before = member.display_name
         try:
             if member.display_name != nick:
@@ -252,6 +275,42 @@ class RenameCog(commands.Cog):
         if revoked:
             reply += "\n" + tl(sub.lang, "rename_revoked", tags=", ".join(sorted({g["tag"] for g in revoked})))
         await interaction.followup.send(reply, ephemeral=True)
+
+    # ---------- Pronomen (To-do 4) ----------
+    async def open_pronouns(self, interaction: discord.Interaction):
+        if not await self.is_verified(interaction):
+            return
+        lang = lang_of(interaction.locale)
+        row = await db.get_member(interaction.guild_id, interaction.user.id)
+        if row is None:
+            await interaction.response.send_message(tl(lang, "pronouns_not_linked"), ephemeral=True)
+            return
+        await interaction.response.send_message(tl(lang, "pronouns_pick"), ephemeral=True,
+                                                view=PronounView(self, interaction.user.id, row.get("pronouns"), lang))
+
+    async def set_pronouns(self, interaction: discord.Interaction, value: str, lang: str = "en"):
+        """Speichern und den Nickname sofort anpassen; passt er mit Pronomen nicht in 32 Zeichen, bleiben sie
+        gespeichert (sie erscheinen, sobald der Name kurz genug ist) und die Person bekommt einen Hinweis."""
+        await interaction.response.defer()
+        guild, member = interaction.guild, interaction.user
+        pronouns = value if value in names.PRONOUNS else None
+        row = await db.get_member(guild.id, member.id)
+        if row is None or not await db.set_pronouns(guild.id, member.id, pronouns):
+            await interaction.edit_original_response(content=tl(lang, "pronouns_not_linked"), view=None)
+            return
+        nick, before = names.nickname(row["server"], row["tag"], row["name"], pronouns), member.display_name
+        if before != nick:
+            try:
+                await member.edit(nick=nick, reason="401-Bot: pronouns")
+            except discord.Forbidden:
+                await interaction.edit_original_response(content=tl(lang, "approved_nick_failed", nick=nick), view=None)
+                return
+            await self._log(guild, await db.get_config(guild.id), "log_verification",
+                            name_entry("button", member, before, nick))
+        text = tl(lang, "rename_done", nick=nick)
+        if pronouns and not names.pronouns_fit(row["server"], row["tag"], row["name"], pronouns):
+            text += "\n" + tl(lang, "pronouns_too_long")
+        await interaction.edit_original_response(content=text, view=None)
 
     # ---------- täglicher Abgleich ----------
     @tasks.loop(time=DAILY_AT)
@@ -366,7 +425,7 @@ class RenameCog(commands.Cog):
                       tag: Optional[str], name: str, server: Optional[int]) -> str:
         """Neuen Stand von stfc.pro übernehmen: Nickname, Verknüpfung; bei Allianz-/Serverwechsel Rollen der alten
         Allianz weg, Guest/Member passend. Liefert den Zähler (renamed/moved/left)."""
-        nick, old_nick = names.nickname(server, tag, name), member.display_name
+        nick, old_nick = names.nickname(server, tag, name, row.get("pronouns")), member.display_name
         try:
             if member.display_name != nick:
                 await member.edit(nick=nick, reason="401-Bot: daily stfc.pro check")
@@ -388,7 +447,7 @@ class RenameCog(commands.Cog):
 
     async def _left(self, guild: discord.Guild, config: Dict[str, str], member: discord.Member, row: dict):
         """Nicht mehr in der Allianz (zwei Läufe ohne Treffer): Kürzel aus dem Nickname, Rollen der Allianz entziehen."""
-        nick, old_nick = names.nickname(None, None, row["name"]), member.display_name
+        nick, old_nick = names.nickname(None, None, row["name"], row.get("pronouns")), member.display_name
         try:
             if member.display_name != nick:
                 await member.edit(nick=nick, reason="401-Bot: no longer in the alliance on stfc.pro")

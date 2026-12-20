@@ -626,7 +626,8 @@ class VerifyCog(commands.Cog):
                                            decided_at=time.time()):
             await interaction.followup.send(tu(interaction, "ticket_closed"), ephemeral=True)
             return
-        nick = names.nickname(v["server"], v["tag"], v["name"])
+        linked = await db.get_member(guild.id, member.id) or {}           # Namensprüfung: Pronomen bleiben
+        nick = names.nickname(v["server"], v["tag"], v["name"], linked.get("pronouns"))
         notes = []
         before = member.display_name
         try:

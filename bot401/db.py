@@ -154,7 +154,8 @@ def _async(fn):
 
 
 MIGRATIONS = {                                           # neue Spalten in vorhandenen Tabellen
-    "members": {"missing_since": "REAL", "verified_by": "INTEGER"},
+    "members": {"missing_since": "REAL", "verified_by": "INTEGER",
+                "pronouns": "TEXT"},                                # she/her, he/him, they/them, any (To-do 4)
     "verifications": {"kind": "TEXT NOT NULL DEFAULT 'verify'",       # verify / name (manuelle Prüfung)
                       "lang": "TEXT"},                                  # Discord-Sprache der Person (en, de, ...)
     "reports": {"last_activity": "REAL", "warned_at": "REAL", "deleted_at": "REAL"},
@@ -371,6 +372,13 @@ def save_member_sync(guild_id: int, user_id: int, server, tag, name: str, player
                      (guild_id, user_id, server, tag, name, player_id, time.time(), verified_by))
 
 
+def set_pronouns_sync(guild_id: int, user_id: int, pronouns: Optional[str]) -> bool:
+    """Pronomen der verknüpften Person setzen (None = keine). False, wenn sie nicht verknüpft ist."""
+    with _conn() as conn:
+        return conn.execute("UPDATE members SET pronouns = ? WHERE guild_id = ? AND user_id = ?",
+                            (pronouns, guild_id, user_id)).rowcount > 0
+
+
 def get_member_sync(guild_id: int, user_id: int):
     with _conn() as conn:
         row = _row(conn).execute("SELECT * FROM members WHERE guild_id = ? AND user_id = ?", (guild_id, user_id)).fetchone()
@@ -408,6 +416,7 @@ final_rejections = _async(final_rejections_sync)
 close_verification = _async(close_verification_sync)
 save_member = _async(save_member_sync)
 get_member = _async(get_member_sync)
+set_pronouns = _async(set_pronouns_sync)
 delete_member = _async(delete_member_sync)
 list_members = _async(list_members_sync)
 member_by_player = _async(member_by_player_sync)
