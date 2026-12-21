@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import _testenv  # noqa: F401
 
+from _draftcog import make_cog  # noqa: E402
 import aiohttp  # noqa: E402
 import discord  # noqa: E402
 from aiohttp import web  # noqa: E402
@@ -85,14 +86,12 @@ class DraftLaunchTests(unittest.TestCase):
         db.init()
 
     def cog(self):
-        c = draft.DraftCog.__new__(draft.DraftCog)
-        c.start_lock, c.lock = asyncio.Lock(), asyncio.Lock()
-        c.launching = set()
-        c.load_map = AsyncMock()
-        c.reset_channels = AsyncMock(return_value=[])
-        c.kickoff = AsyncMock()
-        c._admin = AsyncMock()
-        return c
+        return make_cog(
+            load_map=AsyncMock(),
+            reset_channels=AsyncMock(return_value=[]),
+            kickoff=AsyncMock(),
+            _admin=AsyncMock(),
+        )
 
     def interaction(self, guild_id):
         i = MagicMock(guild_id=guild_id)

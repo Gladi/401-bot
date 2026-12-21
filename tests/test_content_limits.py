@@ -15,6 +15,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 _TMP = tempfile.mkdtemp(prefix="r39_content_")
 
 import _testenv  # noqa: F401
+
+from _draftcog import make_cog  # noqa: E402
 from bot401 import db, sheets, territory as tt
 from bot401.cogs import draft as draft_mod, sheet as sheet_mod
 from bot401.texts import t
@@ -35,9 +37,7 @@ class Content2000LimitTests(unittest.TestCase):
     def test_1_draft_sheet_errors_under_2000_whole_lines_and_more_count(self):
         """draft.py:548: 40 broken Territory sheet rows must stay <= 2000 with whole lines + '… and N more'."""
         async def run():
-            dcog = draft_mod.DraftCog.__new__(draft_mod.DraftCog)
-            dcog.bot = MagicMock()
-            dcog.map = None
+            dcog = make_cog(bot=MagicMock(), map=None)
             scog = MagicMock()
             scog.settings = {}
             bad_rows = [sheets.HEADERS[sheets.TERRITORY]] + [
@@ -71,9 +71,7 @@ class Content2000LimitTests(unittest.TestCase):
     def test_2_draft_correct_errors_under_2000_whole_lines_and_more_count(self):
         """draft.py:1426: 35 correction errors must stay <= 2000 with whole lines + '… and N more'."""
         async def run():
-            dcog = draft_mod.DraftCog.__new__(draft_mod.DraftCog)
-            dcog.bot = MagicMock()
-            dcog.map = MagicMock()
+            dcog = make_cog(bot=MagicMock(), map=MagicMock())
             dcog.map.decode_link = MagicMock(return_value={"AL01": ["101"]})
 
             did = await db.create_draft(401, "14", "2026-12-14", [(1, "AL01", 2)], None, None)

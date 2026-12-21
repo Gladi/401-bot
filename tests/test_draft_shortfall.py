@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import _testenv  # noqa: F401
 
+from _draftcog import make_cog  # noqa: E402
 from bot401 import db  # noqa: E402
 from bot401.cogs import draft  # noqa: E402
 from test_territory import I, M  # noqa: E402
@@ -51,13 +52,16 @@ def setup_draft(gid):
 
 
 def cog():
-    c = draft.DraftCog.__new__(draft.DraftCog)
-    c.map, c.lock, c.search, c._fill_before = M, asyncio.Lock(), asyncio.Semaphore(2), {}
-    c.image = AsyncMock(return_value=None)
-    c.post, c.write_sheet, c.next_turn, c._admin = AsyncMock(), AsyncMock(), AsyncMock(), AsyncMock()
-    c._close_turn_message = AsyncMock()
-    c.link = MagicMock(return_value="https://territory.example")
-    return c
+    return make_cog(
+        map=M,
+        image=AsyncMock(return_value=None),
+        post=AsyncMock(),
+        write_sheet=AsyncMock(),
+        next_turn=AsyncMock(),
+        _admin=AsyncMock(),
+        _close_turn_message=AsyncMock(),
+        link=MagicMock(return_value="https://territory.example"),
+    )
 
 
 def inter():

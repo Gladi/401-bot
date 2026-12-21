@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import _testenv  # noqa: F401
 
+from _draftcog import make_cog  # noqa: E402
 from bot401 import db  # noqa: E402
 from bot401.cogs import draft  # noqa: E402
 
@@ -176,11 +177,10 @@ class ReminderTests(unittest.TestCase):
     """Admins 2026-12-12: Zugbeginn nur Territory-Person (sonst Admiral), nach 8 h Erinnerung an alle drei."""
 
     def cog(self, groups):
-        c = draft.DraftCog.__new__(draft.DraftCog)
-        c.lock = asyncio.Lock()
-        c.contact_groups = AsyncMock(side_effect=lambda guild, tag: groups[tag])
-        c.bot = MagicMock()
-        return c
+        return make_cog(
+            contact_groups=AsyncMock(side_effect=lambda guild, tag: groups[tag]),
+            bot=MagicMock(),
+        )
 
     def test_first_ping_and_reminder_ping(self):
         c = self.cog({"ALP": ([1], [2], [3]), "BRV": ([], [4], [5]), "CRN": ([], [], [6]), "DLT": ([], [], [])})
@@ -251,12 +251,16 @@ class NoPickTests(unittest.TestCase):
     (auch nach dem Ende) macht dort weiter, der Reihe nach ab dem zurückgenommenen Rang."""
 
     def cog(self, possible=0):
-        c = draft.DraftCog.__new__(draft.DraftCog)
-        c.map = MagicMock()
+        c = make_cog(
+            map=MagicMock(),
+            hours=MagicMock(return_value=16),
+            remind_at=MagicMock(return_value=None),
+            post_turn=AsyncMock(),
+            write_sheet=AsyncMock(),
+            _admin=AsyncMock(),
+            finish=AsyncMock(),
+        )
         c.map.max_possible = MagicMock(return_value=possible)
-        c.hours = MagicMock(return_value=16)
-        c.remind_at = MagicMock(return_value=None)
-        c.post_turn, c.write_sheet, c._admin, c.finish = AsyncMock(), AsyncMock(), AsyncMock(), AsyncMock()
         return c
 
     def channel(self):
@@ -362,9 +366,9 @@ class NoPickTests(unittest.TestCase):
         db.init()
         did = db.create_draft_sync(53, "14", "202612242000", [(1, "ALP", 5)], "ALP", None)
         db.update_draft_sync(did, status="running", a_choice="keep")
-        c = draft.DraftCog.__new__(draft.DraftCog)
+        c = make_cog(post_final=AsyncMock(), refresh_qoda_history=AsyncMock(), write_sheet=AsyncMock(),
+                     _admin=AsyncMock())
         sheet = MagicMock(queue=AsyncMock())
-        c.post_final, c.refresh_qoda_history, c.write_sheet, c._admin = AsyncMock(), AsyncMock(), AsyncMock(), AsyncMock()
         with unittest.mock.patch.object(draft.DraftCog, "sheet", new_callable=unittest.mock.PropertyMock,
                                         return_value=sheet):
             asyncio.run(c.finish(MagicMock(id=53), did))
@@ -381,8 +385,7 @@ class LinkSubmitTests(unittest.TestCase):
     def setUp(self):
         from test_territory import I, M
         self.I, self.M = I, M
-        self.c = draft.DraftCog.__new__(draft.DraftCog)
-        self.c.map = M
+        self.c = make_cog(map=M)
         self.taken = {I["A"], I["B"]}                                  # echt: ALP hat A + B
 
     def link(self, entries):
@@ -429,8 +432,7 @@ class FixesDec13Tests(unittest.TestCase):
         self.assertEqual(draft.tt._key("KØRN"), draft.tt._key("KORN"))
         self.assertEqual(draft.tt._key("ŁÓDŹ"), "lodz")
         self.assertNotEqual(draft.tt._key("KØRN"), draft.tt._key("KRN"))
-        c = draft.DraftCog.__new__(draft.DraftCog)
-        c.map = M
+        c = make_cog(map=M)
         url = M.encode_link([("ZEST", 0, [I["E"], I["F"]]), ("KORN", 1, [I["D"], I["C"]])])
         picks, problems = c.parse(url, "KØRN", set())
         self.assertEqual((sorted(picks), problems), (sorted([I["C"], I["D"]]), []))
@@ -443,8 +445,8 @@ class FixesDec13Tests(unittest.TestCase):
         did = db.create_draft_sync(61, "14", "202612242000", [(2, "VXN", 5), (3, "ZA", 5)], "VXN", "ZA")
         db.update_draft_sync(did, status="running", a_choice="keep", b_choice="keep")
         db.update_slot_sync(did, 2, status="active", qoda="A", deadline=time.time() + 3600)
-        c = draft.DraftCog.__new__(draft.DraftCog)
-        c.next_turn, c.write_sheet, c._admin, c.refresh_qoda_history = AsyncMock(), AsyncMock(), AsyncMock(), AsyncMock()
+        c = make_cog(next_turn=AsyncMock(), write_sheet=AsyncMock(), _admin=AsyncMock(),
+                     refresh_qoda_history=AsyncMock())
         with unittest.mock.patch.object(draft, "_channel", side_effect=no_discussion(self.channel())):
             asyncio.run(draft.DraftCog.skip.callback(c, self.inter(61)))
         d = db.get_draft_sync(did)
@@ -460,7 +462,7 @@ class FixesDec13Tests(unittest.TestCase):
         deadline = time.time() + 3600
         db.update_slot_sync(did, 1, status="active", deadline=deadline)
         db.update_draft_sync(did, status="paused", paused_left=3600)
-        c = draft.DraftCog.__new__(draft.DraftCog)
+        c = make_cog()
         inter = self.inter(62)
         asyncio.run(draft.DraftCog.extend.callback(c, inter, 5))
         self.assertIn("not running", inter.response.send_message.await_args.args[0])
@@ -472,8 +474,7 @@ class FixesDec13Tests(unittest.TestCase):
         did = db.create_draft_sync(63, "14", "202612242000", [(1, "ALP", 5)])
         db.update_draft_sync(did, status="running")
         db.update_slot_sync(did, 1, status="active", deadline=time.time() + 3600)
-        c = draft.DraftCog.__new__(draft.DraftCog)
-        c.map = M
+        c = make_cog(map=M)
         inter = MagicMock()
         inter.followup.send = AsyncMock()
         asyncio.run(c.check_submission(inter, did, 1, ",".join(["ab"] * 666)))
@@ -484,10 +485,8 @@ class FixesDec13Tests(unittest.TestCase):
         crashed = db.create_draft_sync(64, "14", "202612242000", [(1, "ALP", 5)], launching=True)
         busy = db.create_draft_sync(65, "14", "202612242000", [(1, "ALP", 5)], launching=True)
         self.assertEqual(db.current_draft_sync(64)["status"], "launching")      # blockiert einen zweiten Start
-        c = draft.DraftCog.__new__(draft.DraftCog)
-        c.launching = {busy}                                                  # läuft gerade in diesem Prozess
-        c.map, c.next_turn, c._admin = MagicMock(), AsyncMock(), AsyncMock()
-        c.bot = MagicMock(guilds=[MagicMock(id=64), MagicMock(id=65)])
+        c = make_cog(launching={busy}, map=MagicMock(), next_turn=AsyncMock(), _admin=AsyncMock(),
+                     bot=MagicMock(guilds=[MagicMock(id=64), MagicMock(id=65)]))
         asyncio.run(c.recover_after_restart())
         self.assertEqual(db.get_draft_sync(crashed)["status"], "failed")
         self.assertEqual(db.get_draft_sync(busy)["status"], "launching")
@@ -496,9 +495,8 @@ class FixesDec13Tests(unittest.TestCase):
     def test_running_without_turn_gets_its_turn_after_restart(self):
         db.init()
         did = db.create_draft_sync(66, "14", "202612242000", [(1, "ALP", 5)])
-        c = draft.DraftCog.__new__(draft.DraftCog)
-        c.launching, c.map, c.next_turn, c._admin = set(), MagicMock(), AsyncMock(), AsyncMock()
-        c.bot = MagicMock(guilds=[MagicMock(id=66)])
+        c = make_cog(map=MagicMock(), next_turn=AsyncMock(), _admin=AsyncMock(),
+                     bot=MagicMock(guilds=[MagicMock(id=66)]))
         asyncio.run(c.recover_after_restart())
         c.next_turn.assert_awaited_once()
         db.update_slot_sync(did, 1, status="active", deadline=time.time() + 3600)
@@ -509,8 +507,8 @@ class FixesDec13Tests(unittest.TestCase):
     def test_kickoff_sets_status_only_at_the_end(self):
         db.init()
         did = db.create_draft_sync(67, "14", "202612242000", [(1, "ALP", 5)], "ALP", None, launching=True)
-        c = draft.DraftCog.__new__(draft.DraftCog)
-        c.write_sheet, c.post_ranking, c.refresh_qoda_history, c._admin = AsyncMock(), AsyncMock(), AsyncMock(), AsyncMock()
+        c = make_cog(write_sheet=AsyncMock(), post_ranking=AsyncMock(), refresh_qoda_history=AsyncMock(),
+                     _admin=AsyncMock())
         seen = []
 
         async def ask(*_a):
@@ -523,8 +521,7 @@ class FixesDec13Tests(unittest.TestCase):
     def test_cancel_waits_for_a_running_start(self):
         db.init()
         did = db.create_draft_sync(68, "14", "202612242000", [(1, "ALP", 5)], launching=True)
-        c = draft.DraftCog.__new__(draft.DraftCog)
-        c.launching, c._admin = {did}, AsyncMock()
+        c = make_cog(launching={did}, _admin=AsyncMock())
         inter = self.inter(68)
         asyncio.run(draft.DraftCog.cancel.callback(c, inter))
         self.assertIn("starting", inter.response.send_message.await_args.args[0])
@@ -547,7 +544,7 @@ class DiscussionTests(unittest.TestCase):
         self.main, self.en, self.de = MagicMock(id=1), MagicMock(id=2), MagicMock(id=3)
         self.main.send = AsyncMock(return_value=MagicMock(jump_url="https://discord.com/channels/5/1/99"))
         self.en.send, self.de.send = AsyncMock(), AsyncMock()
-        self.cog = draft.DraftCog.__new__(draft.DraftCog)
+        self.cog = make_cog()
         self.map = {"territory": self.main, "territory_discuss_en": self.en, "territory_discuss_de": self.de}
         self.patch = unittest.mock.patch.object(draft, "_channel", side_effect=lambda g, c, key: self.map.get(key))
 

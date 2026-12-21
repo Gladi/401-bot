@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import _testenv  # noqa: F401
 
+from _draftcog import make_cog  # noqa: E402
 from bot401 import db  # noqa: E402
 from bot401.cogs import draft  # noqa: E402
 from test_territory import I, M  # noqa: E402
@@ -44,13 +45,14 @@ class CheckTests(unittest.TestCase):
 
 class FlowTests(unittest.TestCase):
     def cog(self):
-        c = draft.DraftCog.__new__(draft.DraftCog)
-        c.map, c.lock = M, asyncio.Lock()
-        c.contacts = AsyncMock(side_effect=lambda guild, tag: {"ALP": [100], "BRV": [200]}.get(tag, []))
-        c.post = AsyncMock(return_value=MagicMock(id=555, jump_url="https://discord.example/555"))
-        c.image = AsyncMock(return_value=None)
-        c._admin, c.write_sheet = AsyncMock(), AsyncMock()
-        return c
+        return make_cog(
+            map=M,
+            contacts=AsyncMock(side_effect=lambda guild, tag: {"ALP": [100], "BRV": [200]}.get(tag, [])),
+            post=AsyncMock(return_value=MagicMock(id=555, jump_url="https://discord.example/555")),
+            image=AsyncMock(return_value=None),
+            _admin=AsyncMock(),
+            write_sheet=AsyncMock(),
+        )
 
     @staticmethod
     def inter(user_id, gid):

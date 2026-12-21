@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import _testenv  # noqa: F401
 
+from _draftcog import make_cog  # noqa: E402
 from bot401 import db  # noqa: E402
 from bot401.cogs import draft  # noqa: E402
 
@@ -28,13 +29,11 @@ class ParseTests(unittest.TestCase):
 
 
 def cog(alliances=None):
-    c = draft.DraftCog.__new__(draft.DraftCog)
-    c.bot = MagicMock()
+    c = make_cog(bot=MagicMock(), _admin=AsyncMock())
     rename, sheet = MagicMock(), MagicMock()
     rename.pro.alliances = AsyncMock(return_value=alliances)
     sheet.client.replace = AsyncMock()
     c.bot.get_cog.side_effect = lambda name: {"RenameCog": rename, "SheetCog": sheet}[name]
-    c._admin = AsyncMock()
     return c
 
 

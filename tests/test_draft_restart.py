@@ -21,6 +21,7 @@ _TMP = tempfile.mkdtemp(prefix="r36_restart_")
 
 import _testenv  # noqa: F401
 
+from _draftcog import make_cog  # noqa: E402
 import discord  # noqa: E402
 from bot401 import db, territory as tt
 from bot401.cogs import draft as draft_mod
@@ -56,11 +57,7 @@ def _fresh_cog(guild):
     bot.guilds = [guild]
     bot.get_guild = MagicMock(return_value=guild)
     bot.get_cog = MagicMock(return_value=None)
-    cog = draft_mod.DraftCog.__new__(draft_mod.DraftCog)
-    cog.bot = bot
-    cog.lock = asyncio.Lock()
-    cog.start_lock = asyncio.Lock()
-    cog.launching = set()
+    cog = make_cog(bot=bot)
     # Minimal valid TerritoryMap loaded on startup
     cog.map = tt.TerritoryMap(
         static={
