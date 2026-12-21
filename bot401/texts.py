@@ -371,6 +371,11 @@ T = {
     "draft_amend_none": "ℹ️ No territory draft is running - after the end use /draft correct.",
     "draft_amend_pending": "ℹ️ A change is already waiting for agreement: {link}",
     "draft_amend_not_picked": "[{tag}] has not picked yet - a change only touches confirmed picks.",
+    "draft_amend_post_failed": "⚠️ Could not post the change for agreement - it was cancelled so you can try again.",
+    "draft_amend_auto_cancelled": "🛑 Closed automatically: {reason}.",
+    "draft_amend_reason_finish": "the draft finished",
+    "draft_amend_reason_cancel": "the draft was cancelled",
+    "draft_amend_reason_undo": "the last pick was undone",
     "draft_amend_posted": "✅ Posted for agreement: {link}",
     "draft_amend_not_yours": "🔒 Only a Territory representative, Admiral or Vice Admiral of an affected alliance can "
                              "agree.",
@@ -385,6 +390,9 @@ T = {
     "draft_log_amend_applied": "✅ Draft change #{id} applied after all affected alliances agreed: {changes}",
     "draft_log_amend_failed": "⚠️ Draft change could not be applied: {errors}",
     "draft_log_amend_cancelled": "🛑 Draft change #{id} cancelled by {user}.",
+    "draft_log_amend_post_failed": "⚠️ Draft change #{id} could not be posted and was cancelled automatically.",
+    "draft_log_amend_orphan": "⚠️ Draft change #{id} had no message after restart and was cancelled automatically.",
+    "draft_log_amend_auto_cancelled": "🛑 Draft change #{id} closed automatically ({reason}).",
     "draft_bad_link": "⚠️ This territory.lol link cannot be read - please copy it again from the address bar.",
     "draft_link_which": "⚠️ The link does not show which territories are yours - name the alliance [{tag}] on the "
                         "map or write the names instead.",

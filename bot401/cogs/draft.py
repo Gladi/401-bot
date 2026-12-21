@@ -1427,11 +1427,20 @@ class DraftCog(commands.GroupCog, group_name="draft", group_description="Territo
 
     async def recover_after_restart(self):
         """Einmal beim Start: ein Start, den der letzte Prozess nicht beendet hat ("launching"), wird "failed" (laute
-        Meldung, weiter mit /draft cancel + /draft start). Eine laufende Wahl ohne Zug bekommt ihren nächsten Zug."""
+        Meldung, weiter mit /draft cancel + /draft start). Hängende Änderungen ohne gepostete Karte werden geschlossen.
+        Eine laufende Wahl ohne Zug bekommt ihren nächsten Zug."""
         for guild in self.bot.guilds:
             draft = await db.current_draft(guild.id)
             if draft is None or draft["id"] in self.launching:
                 continue
+            orphans = []
+            async with self.lock:
+                for amend in await db.pending_amends(draft["id"]):
+                    if not amend["message_id"] and await db.update_amend(
+                            amend["id"], only_if={"status": "pending"}, status="cancelled", closed_at=time.time()):
+                        orphans.append(amend["id"])
+            for aid in orphans:
+                await self._admin(guild, t("draft_log_amend_orphan", id=aid))
             if draft["status"] == "launching":
                 await self.start_failed(guild, draft, RuntimeError("the bot restarted during the start"))
             elif draft["status"] == "running" and self.map is not None and \
@@ -1655,10 +1664,12 @@ class DraftCog(commands.GroupCog, group_name="draft", group_description="Territo
             for s in slots:                                 # ohne T1 übersprungene bekommen ihren Zug zurück
                 if s["status"] == NO_T1:
                     await db.update_slot(draft["id"], s["rank"], status="waiting", count=tt.count_for_rank(s["rank"]))
+            closed_amends = await self._cancel_pending_amends(draft["id"])
         if reopen:
             await self._mark_reopened(interaction.guild, draft)
         if active:
             await self._close_turn_message(interaction.guild, active)
+        await self._finish_cancelled_amends(interaction.guild, draft["id"], closed_amends, "draft_amend_reason_undo")
         await self._announce(interaction, "draft_undone", extra="draft_reopened" if reopen else "", tag=last["tag"])
         await self.write_sheet(draft["id"])
         await self.next_turn(interaction.guild, draft["id"])
@@ -1692,12 +1703,15 @@ class DraftCog(commands.GroupCog, group_name="draft", group_description="Territo
                 return
             if draft["status"] in ("scheduled", "failed", "launching"):  # nicht (richtig) gestartet: nur Admin-Log
                 await db.update_draft(draft["id"], status="cancelled", finished_at=time.time())
+                closed_amends = await self._cancel_pending_amends(draft["id"])
                 early_key = "draft_log_unscheduled" if draft["status"] == "scheduled" else "draft_log_failed_cancelled"
                 slot = None
             else:
                 slot = next((s for s in await db.draft_slots(draft["id"]) if s["status"] == "active"), None)
                 await db.update_draft(draft["id"], status="cancelled", finished_at=time.time())
+                closed_amends = await self._cancel_pending_amends(draft["id"])
                 early_key = None
+        await self._finish_cancelled_amends(interaction.guild, draft["id"], closed_amends, "draft_amend_reason_cancel")
         if early_key:
             await self._admin(interaction.guild, t(early_key, season=draft["season"], user=interaction.user.mention))
             await interaction.response.send_message("✅", ephemeral=True)
@@ -1723,7 +1737,9 @@ class DraftCog(commands.GroupCog, group_name="draft", group_description="Territo
             if not before or not await db.update_draft(draft_id, only_if={"status": "running"},
                                                        status="done", finished_at=time.time()):
                 return
+            closed_amends = await self._cancel_pending_amends(draft_id)
             draft = await db.get_draft(draft_id)
+        await self._finish_cancelled_amends(guild, draft_id, closed_amends, "draft_amend_reason_finish")
         first = before["finished_at"] is None   # nach /draft undo: Qoda-Zeile nicht doppelt
         await self.post_final(guild, draft, await db.draft_slots(draft_id))
         if first and (draft["qoda_a"] or draft["qoda_b"]):
@@ -1851,6 +1867,27 @@ class DraftCog(commands.GroupCog, group_name="draft", group_description="Territo
         except Exception as exc:  # noqa: BLE001 - nicht kritisch
             log.warning("Blatt Territory Draft nicht beschreibbar: %s", exc)
 
+    async def _cancel_pending_amends(self, draft_id: int) -> List[dict]:
+        """Unter self.lock: alle offenen Änderungen dieses Drafts auf 'cancelled' setzen."""
+        closed = []
+        for amend in await db.pending_amends(draft_id):
+            if await db.update_amend(amend["id"], only_if={"status": "pending"}, status="cancelled",
+                                     closed_at=time.time()):
+                fresh = await db.get_amend(amend["id"])
+                if fresh is not None:
+                    closed.append(fresh)
+        return closed
+
+    async def _finish_cancelled_amends(self, guild: discord.Guild, draft_id: int, amends: List[dict], reason_key: str):
+        """Außerhalb von self.lock: Karten geschlossener Änderungen ohne Buttons aktualisieren und im Admin-Log melden."""
+        if not amends:
+            return
+        slots = await db.draft_slots(draft_id)
+        reason = t(reason_key)
+        for amend in amends:
+            await self._edit_amend(guild, amend, slots, "cancelled", t("draft_amend_auto_cancelled", reason=reason))
+            await self._admin(guild, t("draft_log_amend_auto_cancelled", id=amend["id"], reason=reason))
+
     # ---------- /draft amend (To-do 31) ----------
     @app_commands.command(name="amend", description="During the draft: change confirmed picks the alliances agreed on")
     @app_commands.describe(link="territory.lol link with the agreed changes (start from the map in the latest post)")
@@ -1939,12 +1976,22 @@ class DraftCog(commands.GroupCog, group_name="draft", group_description="Territo
         view = discord.ui.View(timeout=None)
         view.add_item(AmendButton("ok", aid))
         view.add_item(AmendButton("x", aid))
-        msg = await self.post(guild, self._amend_build(amend, slots), view=view, ping=list(dict.fromkeys(ping)),
-                              image=await self.image(self._amended(slots, new), title=f"Season {draft['season']}"))
-        if msg is not None:
-            await db.update_amend(aid, message_id=msg.id)
+        msg = None
+        try:
+            img = await self.image(self._amended(slots, new), title=f"Season {draft['season']}")
+            msg = await self.post(guild, self._amend_build(amend, slots), view=view, ping=list(dict.fromkeys(ping)),
+                                  image=img)
+        except Exception:  # noqa: BLE001 - bei Fehler sofort aufräumen, sonst bleibt /draft amend blockiert
+            log.exception("Änderungskarte #%s konnte nicht gepostet werden", aid)
+        if msg is None:
+            async with self.lock:
+                await db.update_amend(aid, only_if={"status": "pending"}, status="cancelled", closed_at=time.time())
+            await self._admin(guild, t("draft_log_amend_post_failed", id=aid))
+            await interaction.followup.send(t("draft_amend_post_failed"), ephemeral=True)
+            return
+        await db.update_amend(aid, message_id=msg.id)
         await self._admin(guild, t("draft_log_amend_posted", user=interaction.user.mention, changes="; ".join(diff)))
-        await interaction.followup.send(t("draft_amend_posted", link=msg.jump_url if msg else "–"), ephemeral=True)
+        await interaction.followup.send(t("draft_amend_posted", link=msg.jump_url), ephemeral=True)
 
     async def _edit_amend(self, guild: discord.Guild, amend: dict, slots: List[dict], state: str, note: str = ""):
         channel = _channel(guild, await db.get_config(guild.id), "territory")
