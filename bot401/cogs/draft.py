@@ -1034,15 +1034,19 @@ class DraftCog(commands.GroupCog, group_name="draft", group_description="Territo
             await interaction.response.send_message(tu(interaction, "draft_not_yours", tag=tag), ephemeral=True)
             return
         await interaction.response.defer()
-        if not await db.update_draft(draft_id, only_if={"status": "qoda", f"{side}_choice": "pending"},
-                                     **{f"{side}_choice": act}):
-            await interaction.followup.send(tu(interaction, "draft_qoda_done"), ephemeral=True)
-            return
-        draft = await db.get_draft(draft_id)
+        started = False
+        async with self.lock:
+            if not await db.update_draft(draft_id, only_if={"status": "qoda", f"{side}_choice": "pending"},
+                                         **{f"{side}_choice": act}):
+                await interaction.followup.send(tu(interaction, "draft_qoda_done"), ephemeral=True)
+                return
+            draft = await db.get_draft(draft_id)
+            if "pending" not in (draft["a_choice"], draft["b_choice"]) and \
+                    await db.update_draft(draft_id, only_if={"status": "qoda"}, status="running"):
+                started = True
         await interaction.channel.send(t("draft_qoda_answer_keep" if act == "keep" else "draft_qoda_answer_pass",
                                          tag=tag, user=interaction.user.mention), allowed_mentions=NONE_MENTIONS)
-        if "pending" not in (draft["a_choice"], draft["b_choice"]) and \
-                await db.update_draft(draft_id, only_if={"status": "qoda"}, status="running"):
+        if started:
             try:
                 await interaction.message.edit(view=None)
             except discord.HTTPException:
@@ -1052,44 +1056,75 @@ class DraftCog(commands.GroupCog, group_name="draft", group_description="Territo
 
     # ---------- Zug ----------
     async def next_turn(self, guild: discord.Guild, draft_id: int):
-        """Nächsten Zug öffnen. Ein Platz wird nur aktiviert, wenn er noch wartet (only_if) - so öffnen ein Neustart
-        und eine parallele Aktion nie denselben Zug zweimal (Gemini R28/R29). Schleife statt Rekursion bei NO_T1."""
+        """Nächsten Zug öffnen. Statuswechsel laufen unter self.lock + only_if - so öffnen Neustart, pause/undo und
+        parallele Aktionen nie denselben Zug zweimal. Schleife statt Rekursion bei NO_T1."""
         while True:
-            draft = await db.get_draft(draft_id)
-            if not draft or draft["status"] != "running":
-                return
-            slots = await db.draft_slots(draft_id)
-            if any(s["status"] == "active" for s in slots):
-                return
-            slot = next_slot(draft, slots)
-            if slot is None:
+            async with self.lock:
+                draft = await db.get_draft(draft_id)
+                if not draft or draft["status"] != "running":
+                    return
+                slots = await db.draft_slots(draft_id)
+                if any(s["status"] == "active" for s in slots):
+                    return
+                slot = next_slot(draft, slots)
+                if slot is None:
+                    action = ("finish", None)
+                else:
+                    role = qoda_role(draft, slot["tag"])
+                    rank_count = tt.count_for_rank(slot["rank"])
+                    possible = self.map.max_possible(rank_count, taken_by(slots), reach=reach_of(slots))
+                    unavoidable = not possible
+                    if unavoidable:
+                        possible = self.map.max_possible(rank_count, taken_by(slots), strict=False)
+                    if not possible:
+                        if not await db.update_slot(draft_id, slot["rank"], only_if={"status": "waiting"},
+                                                    status=NO_T1, deadline=None, qoda=role):
+                            return
+                        action = ("no_t1", slot)
+                    elif not any(s["status"] == "waiting" and s["rank"] != slot["rank"] for s in slots):
+                        action = ("maybe_auto", (draft, slots, slot, role, rank_count, possible, unavoidable))
+                    else:
+                        deadline = time.time() + self.hours() * HOUR
+                        if not await db.update_slot(draft_id, slot["rank"], only_if={"status": "waiting"},
+                                                    status="active", deadline=deadline, qoda=role,
+                                                    count=possible, remind_at=self.remind_at()):
+                            return
+                        action = ("turn", (draft, slot["rank"], await db.draft_slots(draft_id),
+                                           possible < rank_count, unavoidable and bool(possible)))
+            kind, payload = action
+            if kind == "finish":
                 await self.finish(guild, draft_id)
                 return
-            role = qoda_role(draft, slot["tag"])
-            rank_count = tt.count_for_rank(slot["rank"])
-            possible = self.map.max_possible(rank_count, taken_by(slots), reach=reach_of(slots))
-            unavoidable = not possible                      # Regel 4.2 nicht mehr einzuhalten: trotzdem wählen lassen
-            if unavoidable:
-                possible = self.map.max_possible(rank_count, taken_by(slots), strict=False)
-            if not possible:                # kein freies T1 mehr: kein Zug, den niemand lösen kann (/draft undo holt zurück)
-                if not await db.update_slot(draft_id, slot["rank"], only_if={"status": "waiting"},
-                                            status=NO_T1, deadline=None, qoda=role):
-                    return
-                await self.say(guild, "draft_no_pick", tag=slot["tag"], rank=slot["rank"])
-                await self._admin(guild, t("draft_log_no_pick", tag=slot["tag"], rank=slot["rank"]))
+            if kind == "no_t1":
+                await self.say(guild, "draft_no_pick", tag=payload["tag"], rank=payload["rank"])
+                await self._admin(guild, t("draft_log_no_pick", tag=payload["tag"], rank=payload["rank"]))
                 await self.write_sheet(draft_id)
                 continue
-            if await self.auto_assign(guild, draft, slots, slot, role, possible, strict=not unavoidable):
-                continue
-            deadline = time.time() + self.hours() * HOUR
-            if not await db.update_slot(draft_id, slot["rank"], only_if={"status": "waiting"},
-                                        status="active", deadline=deadline, qoda=role,
-                                        count=possible, remind_at=self.remind_at()):
+            if kind == "maybe_auto":
+                draft, slots, slot, role, rank_count, possible, unavoidable = payload
+                if await self.auto_assign(guild, draft, slots, slot, role, possible, strict=not unavoidable):
+                    continue
+                async with self.lock:
+                    fresh_draft = await db.get_draft(draft_id)
+                    fresh_slots = await db.draft_slots(draft_id)
+                    if not fresh_draft or fresh_draft["status"] != "running" or \
+                            any(s["status"] == "active" for s in fresh_slots):
+                        return
+                    deadline = time.time() + self.hours() * HOUR
+                    if not await db.update_slot(draft_id, slot["rank"], only_if={"status": "waiting"},
+                                                status="active", deadline=deadline, qoda=role,
+                                                count=possible, remind_at=self.remind_at()):
+                        return
+                    fresh_slots = await db.draft_slots(draft_id)
+                await self.post_turn(guild, fresh_draft, next(s for s in fresh_slots if s["rank"] == slot["rank"]),
+                                     fresh_slots, reduced=possible < rank_count,
+                                     note=("draft_turn_unavoidable", {}) if unavoidable and possible else None)
+                await self.write_sheet(draft_id)
                 return
-            slots = await db.draft_slots(draft_id)
-            await self.post_turn(guild, draft, next(s for s in slots if s["rank"] == slot["rank"]), slots,
-                                 reduced=possible < rank_count,
-                                 note=("draft_turn_unavoidable", {}) if unavoidable and possible else None)
+            draft, rank, fresh_slots, reduced, is_unavoidable = payload
+            await self.post_turn(guild, draft, next(s for s in fresh_slots if s["rank"] == rank), fresh_slots,
+                                 reduced=reduced,
+                                 note=("draft_turn_unavoidable", {}) if is_unavoidable else None)
             await self.write_sheet(draft_id)
             return
 
@@ -1106,11 +1141,17 @@ class DraftCog(commands.GroupCog, group_name="draft", group_description="Territo
         if len(options) != 1:
             return False
         picks = sorted(options[0])
-        if not await db.update_slot(draft["id"], slot["rank"], only_if={"status": "waiting"}, status="done",
-                                    picks=json.dumps(picks), picked_at=time.time(), picked_by=None, deadline=None,
-                                    qoda=role, count=count):
-            return False
-        slots = await db.draft_slots(draft["id"])
+        async with self.lock:
+            fresh_draft = await db.get_draft(draft["id"])
+            fresh_slots = await db.draft_slots(draft["id"])
+            if not fresh_draft or fresh_draft["status"] != "running" or taken_by(fresh_slots) != taken or \
+                    any(s["status"] == "active" for s in fresh_slots):
+                return False
+            if not await db.update_slot(draft["id"], slot["rank"], only_if={"status": "waiting"}, status="done",
+                                        picks=json.dumps(picks), picked_at=time.time(), picked_by=None, deadline=None,
+                                        qoda=role, count=count):
+                return False
+            slots = await db.draft_slots(draft["id"])
         names = self.map.names(picks)
         await self._admin(guild, t("draft_log_auto", tag=slot["tag"], rank=slot["rank"], names=names))
 
@@ -1511,99 +1552,113 @@ class DraftCog(commands.GroupCog, group_name="draft", group_description="Territo
 
     @app_commands.command(name="pause", description="Pause the territory selection (stops the timer)")
     async def pause(self, interaction: discord.Interaction):
-        draft = await self._current(interaction)
-        if draft is None or draft["status"] != "running":
-            if draft is not None:
-                await interaction.response.send_message(t("draft_not_running"), ephemeral=True)
-            return
-        slot = next((s for s in await db.draft_slots(draft["id"]) if s["status"] == "active"), None)
-        now = time.time()
-        await db.update_draft(draft["id"], status="paused",
-                              paused_left=max(0, slot["deadline"] - now) if slot and slot["deadline"] else None,
-                              paused_remind=max(0, slot["remind_at"] - now) if slot and slot["remind_at"] else None)
+        async with self.lock:
+            draft = await self._current(interaction)
+            if draft is None or draft["status"] != "running":
+                if draft is not None:
+                    await interaction.response.send_message(t("draft_not_running"), ephemeral=True)
+                return
+            slot = next((s for s in await db.draft_slots(draft["id"]) if s["status"] == "active"), None)
+            now = time.time()
+            await db.update_draft(draft["id"], status="paused",
+                                  paused_left=max(0, slot["deadline"] - now) if slot and slot["deadline"] else None,
+                                  paused_remind=max(0, slot["remind_at"] - now) if slot and slot["remind_at"] else None)
         await self._announce(interaction, "draft_paused")
 
     @app_commands.command(name="resume", description="Resume the territory selection")
     async def resume(self, interaction: discord.Interaction):
-        draft = await self._current(interaction)
-        if draft is None:
-            return
-        if draft["status"] == "qoda":                 # Qoda-Antworten fehlen: offene gelten als "behalten"
-            fields = {f"{side}_choice": "keep" for side in ("a", "b") if draft[f"{side}_choice"] == "pending"}
-            await db.update_draft(draft["id"], status="running", **fields)
-            await self.refresh_qoda_history(interaction.guild, await db.get_draft(draft["id"]))
-        elif draft["status"] == "paused":
-            slot = next((s for s in await db.draft_slots(draft["id"]) if s["status"] == "active"), None)
-            if slot and draft["paused_left"] is not None:
-                await db.update_slot(draft["id"], slot["rank"], deadline=time.time() + draft["paused_left"])
-            if slot and draft["paused_remind"] is not None:              # Erinnerung läuft dort weiter, wo sie stand
-                await db.update_slot(draft["id"], slot["rank"], remind_at=time.time() + draft["paused_remind"])
-            await db.update_draft(draft["id"], status="running", paused_left=None, paused_remind=None)
-        else:
-            await interaction.response.send_message(t("draft_not_paused"), ephemeral=True)
-            return
+        refresh_qoda = False
+        async with self.lock:
+            draft = await self._current(interaction)
+            if draft is None:
+                return
+            if draft["status"] == "qoda":                 # Qoda-Antworten fehlen: offene gelten als "behalten"
+                fields = {f"{side}_choice": "keep" for side in ("a", "b") if draft[f"{side}_choice"] == "pending"}
+                await db.update_draft(draft["id"], status="running", **fields)
+                refresh_qoda = True
+            elif draft["status"] == "paused":
+                slot = next((s for s in await db.draft_slots(draft["id"]) if s["status"] == "active"), None)
+                if slot and draft["paused_left"] is not None:
+                    await db.update_slot(draft["id"], slot["rank"], deadline=time.time() + draft["paused_left"])
+                if slot and draft["paused_remind"] is not None:              # Erinnerung läuft dort weiter, wo sie stand
+                    await db.update_slot(draft["id"], slot["rank"], remind_at=time.time() + draft["paused_remind"])
+                await db.update_draft(draft["id"], status="running", paused_left=None, paused_remind=None)
+            else:
+                await interaction.response.send_message(t("draft_not_paused"), ephemeral=True)
+                return
+            draft_id = draft["id"]
+        if refresh_qoda:
+            await self.refresh_qoda_history(interaction.guild, await db.get_draft(draft_id))
         await self._announce(interaction, "draft_resumed")
-        await self.next_turn(interaction.guild, draft["id"])
+        await self.next_turn(interaction.guild, draft_id)
 
     @app_commands.command(name="skip", description="Skip the alliance whose turn it is")
     async def skip(self, interaction: discord.Interaction):
-        draft = await self._current(interaction)
-        if draft is None:
-            return
-        slot = next((s for s in await db.draft_slots(draft["id"]) if s["status"] == "active"), None)
-        if slot is None:
-            await interaction.response.send_message(tu(interaction, "draft_not_active"), ephemeral=True)
-            return
-        await db.update_slot(draft["id"], slot["rank"], status="skipped", deadline=None)
-        if slot["tag"] in holders(draft):            # Qoda-Allianz übersprungen: behält Qoda nicht, die andere wählt
-            side = "a" if slot["tag"] == draft["qoda_a"] else "b"     # ohne Vorgaben (wie bei verpasster Frist)
-            await db.update_draft(draft["id"], **{f"{side}_choice": "skipped"})
-            await self.refresh_qoda_history(interaction.guild, await db.get_draft(draft["id"]))
+        refresh_qoda = False
+        async with self.lock:
+            draft = await self._current(interaction)
+            if draft is None:
+                return
+            slot = next((s for s in await db.draft_slots(draft["id"]) if s["status"] == "active"), None)
+            if slot is None:
+                await interaction.response.send_message(tu(interaction, "draft_not_active"), ephemeral=True)
+                return
+            await db.update_slot(draft["id"], slot["rank"], status="skipped", deadline=None)
+            if slot["tag"] in holders(draft):            # Qoda-Allianz übersprungen: behält Qoda nicht, die andere wählt
+                side = "a" if slot["tag"] == draft["qoda_a"] else "b"     # ohne Vorgaben (wie bei verpasster Frist)
+                await db.update_draft(draft["id"], **{f"{side}_choice": "skipped"})
+                refresh_qoda = True
+            draft_id = draft["id"]
+        if refresh_qoda:
+            await self.refresh_qoda_history(interaction.guild, await db.get_draft(draft_id))
         await self._close_turn_message(interaction.guild, slot)
         await self._announce(interaction, "draft_skipped", tag=slot["tag"])
-        await self.write_sheet(draft["id"])
-        await self.next_turn(interaction.guild, draft["id"])
+        await self.write_sheet(draft_id)
+        await self.next_turn(interaction.guild, draft_id)
 
     @app_commands.command(name="undo", description="Take back the last confirmed selection")
     async def undo(self, interaction: discord.Interaction):
         """Letzte Wahl zurücknehmen. Auch nach dem Ende (z. B. alle restlichen ohne T1 übersprungen): die Wahl läuft dann
         wieder; die Allianz und alle wegen fehlendem T1 übersprungenen sind ab ihrem Rang der Reihe nach dran."""
-        draft = await db.current_draft(interaction.guild_id)
         reopen = False
-        if draft is None:
-            draft = await db.latest_draft(interaction.guild_id)
-            if draft is None or draft["status"] != "done":
-                await interaction.response.send_message(t("draft_none"), ephemeral=True)
+        async with self.lock:
+            draft = await db.current_draft(interaction.guild_id)
+            if draft is None:
+                draft = await db.latest_draft(interaction.guild_id)
+                if draft is None or draft["status"] != "done":
+                    await interaction.response.send_message(t("draft_none"), ephemeral=True)
+                    return
+                if draft["corrected_at"]:                  # nach /draft correct nicht mehr aufrollen
+                    await interaction.response.send_message(t("draft_undo_corrected"), ephemeral=True)
+                    return
+                reopen = True
+            elif draft["status"] == "failed":
+                await interaction.response.send_message(t("draft_failed"), ephemeral=True)
                 return
-            if draft["corrected_at"]:                  # nach /draft correct nicht mehr aufrollen
-                await interaction.response.send_message(t("draft_undo_corrected"), ephemeral=True)
+            slots = await db.draft_slots(draft["id"])
+            done = [s for s in slots if s["status"] == "done"]
+            if not done:
+                await interaction.response.send_message(t("draft_nothing_to_undo"), ephemeral=True)
                 return
-            reopen = True
-        elif draft["status"] == "failed":
-            await interaction.response.send_message(t("draft_failed"), ephemeral=True)
-            return
-        slots = await db.draft_slots(draft["id"])
-        done = [s for s in slots if s["status"] == "done"]
-        if not done:
-            await interaction.response.send_message(t("draft_nothing_to_undo"), ephemeral=True)
-            return
+            if reopen:
+                if not await db.update_draft(draft["id"], only_if={"status": "done"}, status="running",
+                                             final_message_id=None):
+                    await interaction.response.send_message(t("draft_recheck"), ephemeral=True)
+                    return
+            last = max(done, key=lambda s: s["picked_at"] or 0)
+            active = next((s for s in slots if s["status"] == "active"), None)
+            if active:
+                await db.update_slot(draft["id"], active["rank"], status="waiting", deadline=None,
+                                     count=tt.count_for_rank(active["rank"]))
+            await db.update_slot(draft["id"], last["rank"], status="waiting", picks="[]", picked_at=None, picked_by=None,
+                                 count=tt.count_for_rank(last["rank"]))
+            for s in slots:                                 # ohne T1 übersprungene bekommen ihren Zug zurück
+                if s["status"] == NO_T1:
+                    await db.update_slot(draft["id"], s["rank"], status="waiting", count=tt.count_for_rank(s["rank"]))
         if reopen:
-            if not await db.update_draft(draft["id"], only_if={"status": "done"}, status="running",
-                                         final_message_id=None):
-                await interaction.response.send_message(t("draft_recheck"), ephemeral=True)
-                return
             await self._mark_reopened(interaction.guild, draft)
-        last = max(done, key=lambda s: s["picked_at"] or 0)
-        active = next((s for s in slots if s["status"] == "active"), None)
         if active:
-            await db.update_slot(draft["id"], active["rank"], status="waiting", deadline=None,
-                                 count=tt.count_for_rank(active["rank"]))
             await self._close_turn_message(interaction.guild, active)
-        await db.update_slot(draft["id"], last["rank"], status="waiting", picks="[]", picked_at=None, picked_by=None,
-                             count=tt.count_for_rank(last["rank"]))
-        for s in slots:                                 # ohne T1 übersprungene bekommen ihren Zug zurück
-            if s["status"] == NO_T1:
-                await db.update_slot(draft["id"], s["rank"], status="waiting", count=tt.count_for_rank(s["rank"]))
         await self._announce(interaction, "draft_undone", extra="draft_reopened" if reopen else "", tag=last["tag"])
         await self.write_sheet(draft["id"])
         await self.next_turn(interaction.guild, draft["id"])
@@ -1611,38 +1666,44 @@ class DraftCog(commands.GroupCog, group_name="draft", group_description="Territo
     @app_commands.command(name="extend", description="Give the alliance whose turn it is more time")
     @app_commands.describe(hours="Extra hours")
     async def extend(self, interaction: discord.Interaction, hours: app_commands.Range[int, 1, 72]):
-        draft = await self._current(interaction)
-        if draft is None:
-            return
-        if draft["status"] != "running":            # pausiert: kein Endzeitpunkt, /draft resume setzt die Restzeit
-            await interaction.response.send_message(t("draft_not_running"), ephemeral=True)
-            return
-        slot = next((s for s in await db.draft_slots(draft["id"]) if s["status"] == "active"), None)
-        if slot is None or not slot["deadline"]:
-            await interaction.response.send_message(tu(interaction, "draft_not_active"), ephemeral=True)
-            return
-        deadline = slot["deadline"] + hours * HOUR
-        await db.update_slot(draft["id"], slot["rank"], deadline=deadline)
+        async with self.lock:
+            draft = await self._current(interaction)
+            if draft is None:
+                return
+            if draft["status"] != "running":            # pausiert: kein Endzeitpunkt, /draft resume setzt die Restzeit
+                await interaction.response.send_message(t("draft_not_running"), ephemeral=True)
+                return
+            slot = next((s for s in await db.draft_slots(draft["id"]) if s["status"] == "active"), None)
+            if slot is None or not slot["deadline"]:
+                await interaction.response.send_message(tu(interaction, "draft_not_active"), ephemeral=True)
+                return
+            deadline = slot["deadline"] + hours * HOUR
+            await db.update_slot(draft["id"], slot["rank"], deadline=deadline)
         await self._announce(interaction, "draft_extended", tag=slot["tag"], when=f"<t:{int(deadline)}:F>")
 
     @app_commands.command(name="cancel", description="Cancel the territory selection")
     async def cancel(self, interaction: discord.Interaction):
-        draft = await self._current(interaction, failed_ok=True)
-        if draft is None:
-            return
-        if draft["status"] == "launching" and draft["id"] in self.launching:
-            await interaction.response.send_message(t("draft_starting"), ephemeral=True)
-            return
-        if draft["status"] in ("scheduled", "failed", "launching"):  # nicht (richtig) gestartet: nur Admin-Log
-            await db.update_draft(draft["id"], status="cancelled", finished_at=time.time())
-            key = "draft_log_unscheduled" if draft["status"] == "scheduled" else "draft_log_failed_cancelled"
-            await self._admin(interaction.guild, t(key, season=draft["season"], user=interaction.user.mention))
+        async with self.lock:
+            draft = await self._current(interaction, failed_ok=True)
+            if draft is None:
+                return
+            if draft["status"] == "launching" and draft["id"] in self.launching:
+                await interaction.response.send_message(t("draft_starting"), ephemeral=True)
+                return
+            if draft["status"] in ("scheduled", "failed", "launching"):  # nicht (richtig) gestartet: nur Admin-Log
+                await db.update_draft(draft["id"], status="cancelled", finished_at=time.time())
+                early_key = "draft_log_unscheduled" if draft["status"] == "scheduled" else "draft_log_failed_cancelled"
+                slot = None
+            else:
+                slot = next((s for s in await db.draft_slots(draft["id"]) if s["status"] == "active"), None)
+                await db.update_draft(draft["id"], status="cancelled", finished_at=time.time())
+                early_key = None
+        if early_key:
+            await self._admin(interaction.guild, t(early_key, season=draft["season"], user=interaction.user.mention))
             await interaction.response.send_message("✅", ephemeral=True)
             return
-        slot = next((s for s in await db.draft_slots(draft["id"]) if s["status"] == "active"), None)
         if slot:
             await self._close_turn_message(interaction.guild, slot)
-        await db.update_draft(draft["id"], status="cancelled", finished_at=time.time())
         await self._announce(interaction, "draft_cancelled")
 
     async def _announce(self, interaction: discord.Interaction, key: str, extra: str = "", **kw):
@@ -1657,12 +1718,13 @@ class DraftCog(commands.GroupCog, group_name="draft", group_description="Territo
 
     # ---------- Abschluss ----------
     async def finish(self, guild: discord.Guild, draft_id: int):
-        before = await db.get_draft(draft_id)
-        if not before or not await db.update_draft(draft_id, only_if={"status": "running"},
-                                                   status="done", finished_at=time.time()):
-            return
+        async with self.lock:
+            before = await db.get_draft(draft_id)
+            if not before or not await db.update_draft(draft_id, only_if={"status": "running"},
+                                                       status="done", finished_at=time.time()):
+                return
+            draft = await db.get_draft(draft_id)
         first = before["finished_at"] is None   # nach /draft undo: Qoda-Zeile nicht doppelt
-        draft = await db.get_draft(draft_id)
         await self.post_final(guild, draft, await db.draft_slots(draft_id))
         if first and (draft["qoda_a"] or draft["qoda_b"]):
             passed = [tag for tag, c in ((draft["qoda_a"], draft["a_choice"]), (draft["qoda_b"], draft["b_choice"]))
@@ -1962,13 +2024,16 @@ class DraftCog(commands.GroupCog, group_name="draft", group_description="Territo
             await interaction.response.send_message(tu(interaction, "draft_amend_admins"), ephemeral=True)
             return
         await interaction.response.defer(ephemeral=True, thinking=True)
-        amend = await db.get_amend(amend_id)
-        if amend is None or not await db.update_amend(amend_id, only_if={"status": "pending"}, status="cancelled",
-                                                      closed_at=time.time()):
-            await interaction.followup.send(tu(interaction, "draft_amend_closed"), ephemeral=True)
-            return
-        await self._edit_amend(guild, await db.get_amend(amend_id), await db.draft_slots(amend["draft_id"]),
-                               "cancelled", t("draft_amend_cancelled", user=interaction.user.mention))
+        async with self.lock:
+            amend = await db.get_amend(amend_id)
+            if amend is None or not await db.update_amend(amend_id, only_if={"status": "pending"}, status="cancelled",
+                                                          closed_at=time.time()):
+                await interaction.followup.send(tu(interaction, "draft_amend_closed"), ephemeral=True)
+                return
+            fresh = await db.get_amend(amend_id)
+            slots = await db.draft_slots(amend["draft_id"])
+        await self._edit_amend(guild, fresh, slots, "cancelled",
+                               t("draft_amend_cancelled", user=interaction.user.mention))
         await self._admin(guild, t("draft_log_amend_cancelled", id=amend_id, user=interaction.user.mention))
         await interaction.followup.send(tu(interaction, "draft_amend_cancel_done"), ephemeral=True)
 
