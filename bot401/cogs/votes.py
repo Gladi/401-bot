@@ -1570,11 +1570,12 @@ class VotesCog(commands.GroupCog, group_name="votes", group_description="Senate 
         if channel is None:
             return
         ping = "@here " if everyone else f"{role.mention} " if role else ""
-        text = t("vote_reminder", role=ping, title=plain(v["title"]),
+        safe_title = discord.utils.escape_mentions(plain(v["title"]))
+        text = t("vote_reminder", role=ping, title=safe_title,
                  end=_ts(v["end_at"], "R"), n=len(await db.ballots(v["id"])),
                  of=vt.eligible_at_end(o["voters"], json.loads(v["seats"])))
         mentions = discord.AllowedMentions(everyone=True, roles=False, users=False) if everyone else \
-            discord.AllowedMentions(roles=[role] if role else False)
+            discord.AllowedMentions(everyone=False, users=False, roles=[role] if role else False)
         try:
             message = await channel.send(text, allowed_mentions=mentions)
         except discord.HTTPException as exc:
@@ -1936,10 +1937,10 @@ class VotesCog(commands.GroupCog, group_name="votes", group_description="Senate 
         if p is not None and v is None and p["kind"] not in CHANNELS:
             await interaction.response.send_message(t("vote_repost_admin", id=ref), ephemeral=True)
             return
-        # nur, solange die Karte im Kanal stehen soll (offen oder bis CARD_KEEP nach dem Abschluss)
-        recent = p is not None and (p["status"] in OPEN_PROPOSAL or not p.get("closed_at") or
+        # nur, solange die Karte im Kanal stehen soll (offen, Admin dauerhaft, oder bis CARD_KEEP nach dem Abschluss)
+        recent = p is not None and (p["status"] in OPEN_PROPOSAL or p["kind"] == "admin" or not p.get("closed_at") or
                                     time.time() - p["closed_at"] < vt.CARD_KEEP)
-        if not recent or (v is not None and v["status"] not in ("running", "done")):
+        if not recent or (v is not None and v["status"] not in ("running", "done", "blocked")):
             await interaction.response.send_message(t("vote_repost_none", id=ref), ephemeral=True)
             return
         await interaction.response.defer(ephemeral=True, thinking=True)
@@ -1973,11 +1974,15 @@ class VotesCog(commands.GroupCog, group_name="votes", group_description="Senate 
         if vt.parse_ref(item) is None:
             await interaction.response.send_message(t("vote_ref_invalid"), ephemeral=True)
             return
-        p, _v = await self._by_ref(guild, item)
+        p, v_ref = await self._by_ref(guild, item)
         if p is None or p["guild_id"] != guild.id or p["status"] not in ("discussion", "queued", "voting"):
             await interaction.response.send_message(t("vote_cancel_none"), ephemeral=True)
             return
+        if v_ref is not None and (v_ref["status"] not in ("running", "blocked") or v_ref["id"] != p["vote_id"]):
+            await interaction.response.send_message(t("vote_cancel_none"), ephemeral=True)
+            return
         await interaction.response.defer(ephemeral=True, thinking=True)
+        cancelled_v = None
         if p["status"] != "voting":
             await self.close_proposal(guild, p, "cancelled", interaction.user)
         else:
@@ -1987,6 +1992,7 @@ class VotesCog(commands.GroupCog, group_name="votes", group_description="Senate 
                 await interaction.followup.send(t("vote_cancel_none"), ephemeral=True)
                 return
             v = await db.get_vote(v["id"])
+            cancelled_v = v
             channel = self.vote_channel(guild, v, await db.get_config(guild.id))
             if channel and v["message_id"]:
                 e = discord.Embed(title=f"🗳️ {plain(v['title'])}"[:256], color=discord.Color.dark_grey(),
@@ -2003,10 +2009,11 @@ class VotesCog(commands.GroupCog, group_name="votes", group_description="Senate 
             await self.refresh_rounds(guild, p["id"])
             await self.notes(guild, p["kind"], "result", title=p["title"], result=("cancelled", {}),
                              link=thread.jump_url if thread else "–")
+        ref = vt.vote_ref(cancelled_v["id"]) if p["kind"] == "admin" and cancelled_v is not None else vt.prop_ref(p["id"])
         await self._admin(guild, logs.embed(t("votelog_t_cancelled"), logs.ORANGE, [
-            (t("votelog_f_vote"), f"{vt.prop_ref(p['id'])} {plain(p['title'])}", False),
+            (t("votelog_f_vote"), f"{ref} {plain(p['title'])}", False),
             (t("rolelog_f_by"), interaction.user.mention, True)]))
-        await interaction.followup.send(t("vote_cancel_done", id=vt.prop_ref(p["id"])), ephemeral=True)
+        await interaction.followup.send(t("vote_cancel_done", id=ref), ephemeral=True)
 
 
 async def setup(bot: commands.Bot):

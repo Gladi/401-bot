@@ -360,5 +360,103 @@ class CardLockAndRefreshTests(unittest.TestCase):
             self.assertIsNotNone(ch.messages[new_mid]["embed"])
 
 
+class VotePolishTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        db.init()
+
+    def test_f4b_remind_escapes_mentions_in_title(self):
+        gid = 8401
+        now = time.time()
+        ch = FakeVoteChannel(8401)
+        g = MagicMock(id=gid)
+        c = make_votes_cog(g)
+        c.vote_channel = MagicMock(return_value=ch)
+        pid = db.create_proposal_sync(gid, "admin", 900, "Admin", "Info for @everyone and @here", "Body",
+                                      '["Yes", "No"]', False)
+        vid = db.create_vote_sync(gid, "admin", pid, "Info for @everyone and @here", '["Yes", "No"]', False,
+                                  now, now + 3600, "[]", "", '{"101": "ALPHA"}')
+        db.update_vote_sync(vid, settings=json.dumps({"voters": "everyone", "mode": "open", "quorum": False, "channel": ch.id}))
+        asyncio.run(c.remind(g, db.get_vote_sync(vid)))
+        sent = next(iter(ch.messages.values()))
+        # Der eigentliche @here-Ping bleibt am Anfang, aber @everyone im Titel ist entschärft!
+        self.assertNotIn("@everyone", sent["content"])
+        self.assertTrue(sent["content"].startswith("⏰ @here "))
+
+    def test_f3a_cancel_with_finished_vote_id_does_not_cancel_active_runoff(self):
+        gid = 8402
+        now = time.time()
+        g = MagicMock(id=gid)
+        c = make_votes_cog(g)
+        c.archive = AsyncMock(return_value=MagicMock(id=8885, jump_url="https://example.invalid/arch/8885"))
+        c.refresh_card = AsyncMock()
+        c.refresh_rounds = AsyncMock()
+        c.vote_channel = MagicMock(return_value=None)
+        pid = db.create_proposal_sync(gid, "senate", 101, "ALPHA", "Runoff Vote", "Body", '["A", "B", "C"]', False)
+        vid1 = db.create_vote_sync(gid, "senate", pid, "Runoff Vote", '["A", "B", "C"]', False,
+                                   now - 3 * vt.DAY, now - 60, '["ALPHA"]', "", '{"101": "ALPHA"}')
+        db.finish_vote_sync(vid1, "done", json.dumps({"tag": "Finished", "tie": [0, 1], "runoff": [0, 1]}))
+        vid2 = db.create_vote_sync(gid, "senate", pid, "Runoff Vote", '["A", "B"]', False,
+                                   now, now + 3 * vt.DAY, '["ALPHA"]', "", '{"101": "ALPHA"}', runoff_of=vid1)
+        db.update_proposal_sync(pid, status="voting", vote_id=vid2)
+
+        inter = MagicMock(guild_id=gid, guild=g, user=MagicMock(id=900, mention="<@900>"))
+        inter.response = MagicMock(send_message=AsyncMock(), defer=AsyncMock())
+        inter.followup = MagicMock(send=AsyncMock())
+        asyncio.run(c.cancel.callback(c, inter, vt.vote_ref(vid1)))
+        # Abgelehnt! Laufende Stichwahl vid2 bleibt 'running'!
+        inter.response.defer.assert_not_awaited()
+        self.assertEqual(db.get_vote_sync(vid2)["status"], "running")
+        self.assertEqual(db.get_proposal_sync(pid)["status"], "voting")
+
+    def test_f3b_parse_ref_rejects_overflow_and_non_ascii(self):
+        self.assertIsNone(vt.parse_ref("PROP-" + "9" * 25))
+        self.assertIsNone(vt.parse_ref("VOTE-" + str(2**63)))
+        self.assertIsNone(vt.parse_ref("PROP-١٢"))
+        self.assertIsNone(vt.parse_ref("PROP-1\n"))
+        self.assertEqual(vt.parse_ref("PROP-" + str(2**63 - 1)), ("prop", 2**63 - 1))
+
+    def test_f2b_f3c_admin_vote_repost_after_card_keep_and_vote_ref_on_cancel(self):
+        gid = 8403
+        now = time.time()
+        ch = FakeVoteChannel(8403)
+        g = MagicMock(id=gid)
+        c = make_votes_cog(g)
+        c.vote_channel = MagicMock(return_value=ch)
+        c.archive = AsyncMock(return_value=MagicMock(id=8886, jump_url="https://example.invalid/arch/8886"))
+        c.refresh_card = AsyncMock()
+        c.refresh_rounds = AsyncMock()
+
+        # F-2B: Fertige Admin-Abstimmung > 72h nach Abschluss lässt sich per /votes repost wiederherstellen
+        pid1 = db.create_proposal_sync(gid, "admin", 900, "Admin", "Old Admin Poll", "Body", '["Yes", "No"]', False)
+        vid1 = db.create_vote_sync(gid, "admin", pid1, "Old Admin Poll", '["Yes", "No"]', False,
+                                   now - 5 * vt.DAY, now - 4 * vt.DAY, "[]", "", '{"101": "ALPHA"}')
+        res = {"tag": "Passed", "total": 1, "eligible": 1, "participation": 1.0,
+               "counts": [1, 0], "voters": [[101, "ALPHA", 0]], "winner": 0, "tie": [], "runoff": []}
+        db.update_vote_sync(vid1, status="done", message_id=700, result=json.dumps(res),
+                            settings=json.dumps({"voters": "everyone", "mode": "open", "quorum": False, "channel": ch.id}))
+        db.update_proposal_sync(pid1, status="done", vote_id=vid1, closed_at=now - vt.CARD_KEEP - 60)
+
+        inter_rep = MagicMock(guild_id=gid, guild=g, user=MagicMock(id=900, mention="<@900>"))
+        inter_rep.response = MagicMock(send_message=AsyncMock(), defer=AsyncMock())
+        inter_rep.followup = MagicMock(send=AsyncMock())
+        asyncio.run(c.repost.callback(c, inter_rep, vt.vote_ref(vid1)))
+        inter_rep.response.defer.assert_awaited_once()
+        self.assertNotEqual(db.get_vote_sync(vid1)["message_id"], 700)
+
+        # F-3C: Admin-Abstimmung abbrechen nennt VOTE- statt PROP-
+        pid2 = db.create_proposal_sync(gid, "admin", 900, "Admin", "Live Admin Poll", "Body", '["Yes", "No"]', False)
+        vid2 = db.create_vote_sync(gid, "admin", pid2, "Live Admin Poll", '["Yes", "No"]', False,
+                                   now, now + 3600, "[]", "", '{"101": "ALPHA"}')
+        db.update_vote_sync(vid2, settings=json.dumps({"voters": "everyone", "mode": "open", "quorum": False, "channel": ch.id}))
+        db.update_proposal_sync(pid2, status="voting", vote_id=vid2)
+        inter_can = MagicMock(guild_id=gid, guild=g, user=MagicMock(id=900, mention="<@900>"))
+        inter_can.response = MagicMock(send_message=AsyncMock(), defer=AsyncMock())
+        inter_can.followup = MagicMock(send=AsyncMock())
+        asyncio.run(c.cancel.callback(c, inter_can, vt.vote_ref(vid2)))
+        self.assertEqual(db.get_vote_sync(vid2)["status"], "cancelled")
+        self.assertIn(vt.vote_ref(vid2), inter_can.followup.send.call_args.args[0])
+
+
 if __name__ == "__main__":
     unittest.main()

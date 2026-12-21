@@ -115,7 +115,8 @@ def seat_changes(before: Dict[str, str], after: Dict[str, str]) -> Tuple[List[Tu
 
 
 # ---------- sichtbare IDs ----------
-REF_RE = re.compile(r"^\s*(?:(prop|vote)\s*[-#]?\s*|#\s*)?0*(\d+)\s*$", re.I)
+REF_RE = re.compile(r"^[ \t]*(?:(prop|vote)[ \t]*[-#]?[ \t]*|#[ \t]*)?0*(\d+)[ \t]*\Z", re.I | re.ASCII)
+MAX_REF_ID = (1 << 63) - 1
 
 
 def prop_ref(pid: int) -> str:
@@ -131,9 +132,12 @@ def vote_ref(vid: int) -> str:
 def parse_ref(text: str) -> Optional[Tuple[str, int]]:
     """'PROP-0003', 'vote-2', '#3' oder '3' -> ('prop'|'vote', Nummer); eine nackte Zahl ist wie bisher ein Vorschlag."""
     m = REF_RE.match(text or "")
-    if not m or int(m.group(2)) == 0:
+    if not m:
         return None
-    return (m.group(1) or "prop").lower(), int(m.group(2))
+    num = int(m.group(2))
+    if num == 0 or num > MAX_REF_ID:
+        return None
+    return (m.group(1) or "prop").lower(), num
 
 
 # ---------- Zeitplan ----------
