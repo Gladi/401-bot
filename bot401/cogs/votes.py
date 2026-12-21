@@ -67,10 +67,16 @@ PROPOSAL_BUTTONS = {
 
 async def _delete_quietly(channel, message_id: Optional[int]):
     if message_id:
+        pm = channel.get_partial_message(message_id)
         try:
-            await channel.get_partial_message(message_id).delete()
-        except discord.HTTPException:
+            await pm.delete()
+        except discord.NotFound:
             pass
+        except discord.HTTPException:
+            try:
+                await pm.edit(view=None)
+            except discord.HTTPException:
+                pass
 
 
 def _ts(value: float, style: str = "f") -> str:
@@ -494,6 +500,7 @@ class VotesCog(commands.GroupCog, group_name="votes", group_description="Senate 
         self._sizes_task: Optional[asyncio.Task] = None
         self._support_retry: Dict[int, int] = {}
         self._seat_lock = asyncio.Lock()
+        self._card_locks: Dict[Tuple[str, int], asyncio.Lock] = {}
         self._channel_missing: set = set()
         self._pending_refresh: set = set()
         super().__init__()
@@ -869,30 +876,39 @@ class VotesCog(commands.GroupCog, group_name="votes", group_description="Senate 
             text += "\n" + t("vote_card_removed", when=_ts(p["closed_at"] + vt.CARD_KEEP, "R"))
         return text
 
-    async def refresh_card(self, guild: discord.Guild, pid: int):
-        p = await db.get_proposal(pid)
-        if p["kind"] not in CHANNELS:              # Admin-Abstimmung: keine Vorschlagskarte
-            return
-        channel = _channel(guild, await db.get_config(guild.id), CHANNELS[p["kind"]][0])
-        if channel is None:
-            if p["message_id"] and p["status"] in vt.CLOSED:
-                self._pending_refresh.add(("prop", pid))
-            return
-        if not p["message_id"]:
-            return
-        embed, view = await self.card(guild, p)
-        try:
-            await channel.get_partial_message(p["message_id"]).edit(embed=embed, view=view)
-        except discord.NotFound:
-            if p["status"] in OPEN_PROPOSAL:
-                await self.card_missing(guild, p, None)
-            else:
-                await db.update_proposal(pid, message_id=None)
-        except discord.HTTPException as exc:
-            log.warning("Vorschlagskarte %s nicht aktualisierbar: %s", pid, exc)
+    def _card_lock(self, kind_key: str, item_id: int) -> asyncio.Lock:
+        return self._card_locks.setdefault((kind_key, item_id), asyncio.Lock())
 
-    async def repost_card(self, guild: discord.Guild, p: dict) -> Optional[discord.Message]:
-        """Vorschlagskarte neu posten (Buttons hängen an der ID, nicht an der Nachricht); alte Karte löschen."""
+    async def refresh_card(self, guild: discord.Guild, pid: int):
+        async with self._card_lock("prop", pid):
+            p = await db.get_proposal(pid)
+            if p is None or p["kind"] not in CHANNELS:              # Admin-Abstimmung: keine Vorschlagskarte
+                return
+            channel = _channel(guild, await db.get_config(guild.id), CHANNELS[p["kind"]][0])
+            if channel is None:
+                if p["message_id"] and p["status"] in vt.CLOSED:
+                    self._pending_refresh.add(("prop", pid))
+                return
+            if not p["message_id"]:
+                return
+            embed, view = await self.card(guild, p)
+            try:
+                await channel.get_partial_message(p["message_id"]).edit(embed=embed, view=view)
+            except discord.NotFound:
+                if p["status"] in OPEN_PROPOSAL:
+                    await self._card_missing_locked(guild, p, None, expected_mid=p["message_id"])
+                else:
+                    await db.update_proposal(pid, message_id=None)
+            except discord.HTTPException as exc:
+                log.warning("Vorschlagskarte %s nicht aktualisierbar: %s", pid, exc)
+
+    async def _repost_card_locked(self, guild: discord.Guild, pid: int,
+                                  expected_mid: Optional[int] = None) -> Optional[discord.Message]:
+        p = await db.get_proposal(pid)
+        if p is None or p["kind"] not in CHANNELS:
+            return None
+        if expected_mid is not None and p["message_id"] != expected_mid:
+            return None
         channel = _channel(guild, await db.get_config(guild.id), CHANNELS[p["kind"]][0])
         if channel is None:
             return None
@@ -902,8 +918,18 @@ class VotesCog(commands.GroupCog, group_name="votes", group_description="Senate 
         await _delete_quietly(channel, p["message_id"])
         return message
 
-    async def repost_vote(self, guild: discord.Guild, v: dict) -> Optional[discord.Message]:
-        """Abstimmungskarte neu posten (Stimmen, Frist und Buttons bleiben); alte Karte löschen."""
+    async def repost_card(self, guild: discord.Guild, p: dict) -> Optional[discord.Message]:
+        """Vorschlagskarte neu posten (Buttons hängen an der ID, nicht an der Nachricht); alte Karte löschen."""
+        async with self._card_lock("prop", p["id"]):
+            return await self._repost_card_locked(guild, p["id"], expected_mid=p["message_id"])
+
+    async def _repost_vote_locked(self, guild: discord.Guild, vid: int,
+                                  expected_mid: Optional[int] = None) -> Optional[discord.Message]:
+        v = await db.get_vote(vid)
+        if v is None:
+            return None
+        if expected_mid is not None and v["message_id"] != expected_mid:
+            return None
         channel = self.vote_channel(guild, v, await db.get_config(guild.id))
         if channel is None:
             return None
@@ -914,9 +940,15 @@ class VotesCog(commands.GroupCog, group_name="votes", group_description="Senate 
         await _delete_quietly(channel, v["message_id"])
         return message
 
-    async def card_missing(self, guild: discord.Guild, p: dict, v: Optional[dict]):
-        """Karte in Discord gelöscht: neu posten und die Admins informieren."""
-        message = await (self.repost_vote(guild, v) if v is not None else self.repost_card(guild, p))
+    async def repost_vote(self, guild: discord.Guild, v: dict) -> Optional[discord.Message]:
+        """Abstimmungskarte neu posten (Stimmen, Frist und Buttons bleiben); alte Karte löschen."""
+        async with self._card_lock("vote", v["id"]):
+            return await self._repost_vote_locked(guild, v["id"], expected_mid=v["message_id"])
+
+    async def _card_missing_locked(self, guild: discord.Guild, p: dict, v: Optional[dict],
+                                   expected_mid: Optional[int] = None):
+        message = await (self._repost_vote_locked(guild, v["id"], expected_mid=expected_mid) if v is not None
+                         else self._repost_card_locked(guild, p["id"], expected_mid=expected_mid))
         if message is None:
             return
         ref = vt.vote_ref(v["id"]) if v is not None else vt.prop_ref(p["id"])
@@ -924,23 +956,42 @@ class VotesCog(commands.GroupCog, group_name="votes", group_description="Senate 
             (t("votelog_f_vote"), f"{ref} {plain((v or p)['title'])}", False)],
             f"{t('vote_card_missing')}\n{message.jump_url}"))
 
+    async def card_missing(self, guild: discord.Guild, p: dict, v: Optional[dict]):
+        """Karte in Discord gelöscht: neu posten und die Admins informieren."""
+        kind_key, item_id = ("vote", v["id"]) if v is not None else ("prop", p["id"])
+        expected_mid = (v if v is not None else p)["message_id"]
+        async with self._card_lock(kind_key, item_id):
+            await self._card_missing_locked(guild, p, v, expected_mid=expected_mid)
+
     async def check_card(self, guild: discord.Guild, p: dict, v: Optional[dict]):
         """Gibt es die Karte noch? (alle 10 Minuten für offene Vorschläge und laufende Abstimmungen)"""
-        item = v if v is not None else p
-        channel = self.vote_channel(guild, v, await db.get_config(guild.id)) if v is not None else \
-            _channel(guild, await db.get_config(guild.id), CHANNELS[p["kind"]][0])
-        if channel is None:
-            return
-        if item["message_id"]:
-            try:
-                await channel.fetch_message(item["message_id"])
+        kind_key, item_id = ("vote", v["id"]) if v is not None else ("prop", p["id"])
+        async with self._card_lock(kind_key, item_id):
+            if v is not None:
+                v = await db.get_vote(v["id"])
+                if v is None or v["status"] != "running":
+                    return
+                p = await db.get_proposal(v["proposal_id"])
+                channel = self.vote_channel(guild, v, await db.get_config(guild.id))
+                item = v
+            else:
+                p = await db.get_proposal(p["id"])
+                if p is None or p["status"] not in OPEN_PROPOSAL or p["kind"] not in CHANNELS:
+                    return
+                channel = _channel(guild, await db.get_config(guild.id), CHANNELS[p["kind"]][0])
+                item = p
+            if channel is None:
                 return
-            except discord.NotFound:
-                pass
-            except discord.HTTPException as exc:          # z. B. fehlende Rechte: nicht raten, nichts posten
-                log.warning("Karte %s nicht prüfbar: %s", item["id"], exc)
-                return
-        await self.card_missing(guild, p, v)
+            if item["message_id"]:
+                try:
+                    await channel.fetch_message(item["message_id"])
+                    return
+                except discord.NotFound:
+                    pass
+                except discord.HTTPException as exc:          # z. B. fehlende Rechte: nicht raten, nichts posten
+                    log.warning("Karte %s nicht prüfbar: %s", item["id"], exc)
+                    return
+            await self._card_missing_locked(guild, p, v, expected_mid=item["message_id"])
 
     async def on_proposal_button(self, interaction: discord.Interaction, act: str, pid: int):
         lang = lang_of(interaction.locale)
@@ -963,8 +1014,14 @@ class VotesCog(commands.GroupCog, group_name="votes", group_description="Senate 
             side = "for" if act == "yes" else "against"
             mine = next((s for s in await db.support(pid) if s["user_id"] == user.id), None)
             await db.set_support(pid, user.id, seat[1], None if mine and mine["side"] == side else side)
-            embed, view = await self.card(guild, await db.get_proposal(pid))
-            await interaction.response.edit_message(embed=embed, view=view)
+            fresh_p = await db.get_proposal(pid)
+            embed, view = await self.card(guild, fresh_p)
+            stale_msg = getattr(interaction, "message", None)
+            if stale_msg is not None and fresh_p and fresh_p["message_id"] and stale_msg.id != fresh_p["message_id"]:
+                await interaction.response.edit_message(embed=embed, view=None)
+                await self.refresh_card(guild, pid)
+            else:
+                await interaction.response.edit_message(embed=embed, view=view)
             return
         if user.id != p["author_id"]:
             await interaction.response.send_message(tl(lang, "vote_author_only"), ephemeral=True)
@@ -1388,24 +1445,30 @@ class VotesCog(commands.GroupCog, group_name="votes", group_description="Senate 
                 await self.refresh_vote(guild, other)
 
     async def refresh_vote(self, guild: discord.Guild, v: dict):
-        channel = self.vote_channel(guild, v, await db.get_config(guild.id))
-        if channel is None:
-            if v["message_id"] and v["status"] in ("done", "cancelled"):
-                self._pending_refresh.add(("vote", v["id"]))
-            return
-        if not v["message_id"]:
-            return
-        embed, view = await self.vote_message(guild, v, await db.get_proposal(v["proposal_id"]),
-                                              json.loads(v["result"]) if v["result"] else None)
-        try:
-            await channel.get_partial_message(v["message_id"]).edit(embed=embed, view=view)
-        except discord.NotFound:
-            if v["status"] == "running":
-                await self.card_missing(guild, await db.get_proposal(v["proposal_id"]), v)
-            else:
-                await db.update_vote(v["id"], message_id=None)
-        except discord.HTTPException as exc:
-            log.warning("Abstimmung %s nicht aktualisierbar: %s", v["id"], exc)
+        vid = v["id"] if isinstance(v, dict) else int(v)
+        async with self._card_lock("vote", vid):
+            v = await db.get_vote(vid)
+            if v is None:
+                return
+            channel = self.vote_channel(guild, v, await db.get_config(guild.id))
+            if channel is None:
+                if v["message_id"] and v["status"] in ("done", "cancelled"):
+                    self._pending_refresh.add(("vote", v["id"]))
+                return
+            if not v["message_id"]:
+                return
+            embed, view = await self.vote_message(guild, v, await db.get_proposal(v["proposal_id"]),
+                                                  json.loads(v["result"]) if v["result"] else None)
+            try:
+                await channel.get_partial_message(v["message_id"]).edit(embed=embed, view=view)
+            except discord.NotFound:
+                if v["status"] == "running":
+                    await self._card_missing_locked(guild, await db.get_proposal(v["proposal_id"]), v,
+                                                    expected_mid=v["message_id"])
+                else:
+                    await db.update_vote(v["id"], message_id=None)
+            except discord.HTTPException as exc:
+                log.warning("Abstimmung %s nicht aktualisierbar: %s", v["id"], exc)
 
     @staticmethod
     def choice_of(key: Optional[bytes], v: dict, owner: str, sealed: str) -> int:

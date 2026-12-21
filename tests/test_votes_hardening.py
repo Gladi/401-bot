@@ -252,5 +252,113 @@ class EveryoneBaseTests(unittest.TestCase):
             self.assertNotIn(10, voter_ids)
 
 
+class CardLockAndRefreshTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        db.init()
+
+    def _make_vote(self, gid: int, ch: FakeVoteChannel, msg_id: int):
+        now = time.time()
+        pid = db.create_proposal_sync(gid, "admin", 101, "ALPHA", "Card Lock Vote", "Body", '["Yes", "No"]', False)
+        vid = db.create_vote_sync(gid, "admin", pid, "Card Lock Vote", '["Yes", "No"]', False,
+                                  now, now + 3600, "[]", "", json.dumps({"101": "ALPHA", "202": "BRAVO"}))
+        db.update_vote_sync(vid, message_id=msg_id,
+                            settings=json.dumps({"voters": "everyone", "mode": "open", "quorum": False, "channel": ch.id}))
+        db.update_proposal_sync(pid, status="voting", vote_id=vid)
+        return pid, vid
+
+    def test_f1a_f1d_concurrent_check_refresh_and_repost_produce_single_card(self):
+        # F-1A: check_card + refresh_vote gleichzeitig bei gelöschter Karte -> genau 1 neue Karte, 1 Admin-Log
+        ch1 = FakeVoteChannel(8301)
+        pid1, vid1 = self._make_vote(8301, ch1, msg_id=600)
+        g1 = MagicMock(id=8301)
+        c1 = make_votes_cog(g1)
+        c1.vote_channel = MagicMock(return_value=ch1)
+        p1, v1 = db.get_proposal_sync(pid1), db.get_vote_sync(vid1)
+
+        async def run1():
+            await asyncio.gather(c1.check_card(g1, p1, v1), c1.refresh_vote(g1, v1))
+
+        asyncio.run(run1())
+        alive1 = [mid for mid, m in ch1.messages.items() if m["alive"]]
+        self.assertEqual(len(alive1), 1)
+        self.assertEqual(db.get_vote_sync(vid1)["message_id"], alive1[0])
+        self.assertEqual(c1._admin.await_count, 1)
+
+        # F-1D: Zwei gleichzeitige repost_vote mit derselben alten message_id -> genau 1 lebende Karte
+        ch2 = FakeVoteChannel(8302)
+        ch2.messages[600] = {"embed": MagicMock(), "view": MagicMock(), "alive": True}
+        _pid2, vid2 = self._make_vote(8302, ch2, msg_id=600)
+        g2 = MagicMock(id=8302)
+        c2 = make_votes_cog(g2)
+        c2.vote_channel = MagicMock(return_value=ch2)
+        v2 = db.get_vote_sync(vid2)
+
+        async def run2():
+            await asyncio.gather(c2.repost_vote(g2, v2), c2.repost_vote(g2, v2))
+
+        asyncio.run(run2())
+        alive2 = [mid for mid, m in ch2.messages.items() if m["alive"]]
+        self.assertEqual(len(alive2), 1)
+        self.assertEqual(db.get_vote_sync(vid2)["message_id"], alive2[0])
+
+    def test_f1b_f1c_refresh_vote_reads_fresh_from_db_after_repost_and_end_vote(self):
+        # F-1B: Stale v nach regulärem repost_vote -> kein falsches card_missing, keine Doppelkarte
+        ch1 = FakeVoteChannel(8303)
+        ch1.messages[600] = {"embed": MagicMock(), "view": MagicMock(), "alive": True}
+        _pid1, vid1 = self._make_vote(8303, ch1, msg_id=600)
+        g1 = MagicMock(id=8303)
+        c1 = make_votes_cog(g1)
+        c1.vote_channel = MagicMock(return_value=ch1)
+        stale_v1 = db.get_vote_sync(vid1)
+
+        asyncio.run(c1.repost_vote(g1, stale_v1))
+        new_mid = db.get_vote_sync(vid1)["message_id"]
+        asyncio.run(c1.refresh_vote(g1, stale_v1))
+        alive1 = [mid for mid, m in ch1.messages.items() if m["alive"]]
+        self.assertEqual(alive1, [new_mid])
+        self.assertEqual(c1._admin.await_count, 0)
+
+        # F-1C: Stale v nach end_vote -> Ergebniskarte behält view=None (Buttons kehren NICHT zurück)
+        ch2 = FakeVoteChannel(8304)
+        ch2.messages[600] = {"embed": MagicMock(), "view": MagicMock(), "alive": True}
+        _pid2, vid2 = self._make_vote(8304, ch2, msg_id=600)
+        g2 = MagicMock(id=8304)
+        c2 = make_votes_cog(g2)
+        c2.vote_channel = MagicMock(return_value=ch2)
+        c2.archive = AsyncMock(return_value=MagicMock(id=8884, jump_url="https://example.invalid/arch/8884"))
+        stale_v2 = db.get_vote_sync(vid2)
+        db.put_ballot_sync(vid2, "101", 101, "ALPHA", "open:0")
+        with patch.object(votes, "_channel", return_value=None):
+            asyncio.run(c2.end_vote(g2, db.get_vote_sync(vid2)))
+        self.assertIsNone(ch2.messages[600]["view"])
+        asyncio.run(c2.refresh_vote(g2, stale_v2))
+        self.assertIsNone(ch2.messages[600]["view"])
+
+    def test_f2a_failed_delete_removes_buttons_and_stale_click_syncs_official_card(self):
+        gid = 8305
+        ch = FakeVoteChannel(8305, fail_delete=True)
+        ch.messages[500] = {"embed": MagicMock(), "view": MagicMock(), "alive": True}
+        g = MagicMock(id=gid)
+        g.get_channel_or_thread = MagicMock(return_value=None)
+        c = make_votes_cog(g)
+        c.current_seat = AsyncMock(return_value=("202", "BRAVO"))
+        pid = db.create_proposal_sync(gid, "senate", 101, "ALPHA", "Stale Card Prop", "Body", '["Yes", "No"]', False)
+        db.update_proposal_sync(pid, message_id=500)
+
+        with patch.object(votes, "_channel", return_value=ch):
+            asyncio.run(c.repost_card(g, db.get_proposal_sync(pid)))
+            new_mid = db.get_proposal_sync(pid)["message_id"]
+            # Selbst wenn delete an 403 scheitert, verliert #500 per edit(view=None) seine Buttons!
+            self.assertIsNone(ch.messages[500]["view"])
+
+            # Selbst wenn doch ein Klick von einer alten Nachricht #500 ankommt: offizielles #new_mid wird synchronisiert!
+            inter = MagicMock(guild_id=gid, guild=g, user=MagicMock(id=202), locale="en-US", message=MagicMock(id=500))
+            inter.response = MagicMock(edit_message=AsyncMock(), send_message=AsyncMock())
+            asyncio.run(c.on_proposal_button(inter, "yes", pid))
+            self.assertIsNone(inter.response.edit_message.call_args.kwargs["view"])
+            self.assertIsNotNone(ch.messages[new_mid]["embed"])
+
+
 if __name__ == "__main__":
     unittest.main()

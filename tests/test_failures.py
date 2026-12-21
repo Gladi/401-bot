@@ -36,7 +36,8 @@ class VoteStartTests(unittest.TestCase):
     def cog(self):
         c = votes.VotesCog.__new__(votes.VotesCog)
         c._error_notice, c._seat_check, c._support_retry = {}, {}, {}
-        c._seat_lock, c._channel_missing, c._pending_refresh = asyncio.Lock(), set(), set()
+        c._seat_lock, c._card_locks = asyncio.Lock(), {}
+        c._channel_missing, c._pending_refresh = set(), set()
         c._admin = AsyncMock()
         c.seats_for = AsyncMock(return_value={})
         c.vote_message = AsyncMock(return_value=(MagicMock(), MagicMock()))
