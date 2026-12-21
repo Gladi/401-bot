@@ -76,6 +76,57 @@ def assert_db_invariants(testcase: unittest.TestCase, did: int):
                 seen[tid] = s["tag"]
 
 
+class AmendRecoveryAndAtomicityTests(unittest.TestCase):
+    def test_f3b_restart_without_map_reloads_and_never_creates_zombie(self):
+        did = setup_running_draft(714)
+        db.update_slot_sync(did, 1, status="done", picks=json.dumps([I["D"], I["C"]]), picked_at=1.0)
+        db.update_slot_sync(did, 2, status="done", picks=json.dumps([I["H"], I["F"]]), picked_at=2.0)
+        db.update_slot_sync(did, 3, status="active")
+        aid = db.create_amend_sync(
+            did,
+            {"ALPHA": [I["D"], I["C"], I["G"]], "BRAVO": [I["H"], I["F"], I["E"]]},
+            ["ALPHA", "BRAVO"],
+            ["diff"],
+            900,
+        )
+        db.update_amend_sync(aid, message_id=7140, agreed=json.dumps({"ALPHA": 101}))
+
+        # Fall 1: Karte lässt sich vorübergehend nicht laden -> agreed darf NICHT geschrieben werden
+        cog_fail = make_cog(with_map=False)
+        cog_fail.load_map = AsyncMock(return_value=None)
+        asyncio.run(cog_fail.amend_agree(make_interaction(714, 202), aid))
+        self.assertEqual(db.get_amend_sync(aid)["status"], "pending")
+        self.assertEqual(json.loads(db.get_amend_sync(aid)["agreed"]), {"ALPHA": 101})
+
+        # Fall 2: Neustart mit fehlender Karte, load_map() lädt sie nach -> Übernahme klappt im ersten Klick
+        cog_ok = make_cog(with_map=False)
+        cog_ok._edit_amend = AsyncMock()
+        asyncio.run(cog_ok.amend_agree(make_interaction(714, 202), aid))
+        self.assertEqual(db.get_amend_sync(aid)["status"], "applied")
+        self.assertEqual(json.loads(db.draft_slots_sync(did)[0]["picks"]), [I["D"], I["C"], I["G"]])
+        self.assertEqual(json.loads(db.draft_slots_sync(did)[1]["picks"]), [I["H"], I["F"], I["E"]])
+        assert_db_invariants(self, did)
+
+    def test_f3c_apply_amend_is_atomic_rollback_on_stale_slot(self):
+        did = setup_running_draft(715)
+        db.update_slot_sync(did, 1, status="done", picks=json.dumps([I["A"], I["E"]]), picked_at=1.0)
+        db.update_slot_sync(did, 2, status="waiting", picks="[]")  # Slot 2 ist NICHT done!
+        aid = db.create_amend_sync(
+            did,
+            {"ALPHA": [I["A"], I["E"], I["F"]], "BRAVO": [I["H"]]},
+            ["ALPHA", "BRAVO"],
+            ["diff"],
+            900,
+        )
+        ok = db.apply_amend_sync(aid, did, {"ALPHA": 101, "BRAVO": 202}, {1: [I["A"], I["E"], I["F"]], 2: [I["H"]]})
+        self.assertFalse(ok)
+        # Rollback: weder draft_amends noch Slot 1 wurden geändert
+        self.assertEqual(db.get_amend_sync(aid)["status"], "pending")
+        self.assertEqual(json.loads(db.get_amend_sync(aid)["agreed"]), {})
+        self.assertEqual(json.loads(db.draft_slots_sync(did)[0]["picks"]), [I["A"], I["E"]])
+        assert_db_invariants(self, did)
+
+
 class AmendConcurrencyAndLifecycleTests(unittest.TestCase):
     def test_f4a_cancel_and_agree_are_serialized(self):
         did = setup_running_draft(721)

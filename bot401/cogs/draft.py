@@ -1964,27 +1964,36 @@ class DraftCog(commands.GroupCog, group_name="draft", group_description="Territo
     async def amend_agree(self, interaction: discord.Interaction, amend_id: int):
         guild, user = interaction.guild, interaction.user
         await interaction.response.defer(ephemeral=True, thinking=True)
+        if self.map is None and await self.load_map() is None:
+            await interaction.followup.send(tu(interaction, "draft_no_map"), ephemeral=True)
+            return
         async with self.lock:
             amend = await db.get_amend(amend_id)
             draft = await db.get_draft(amend["draft_id"]) if amend else None
             if amend is None or amend["status"] != "pending" or draft is None or draft["status"] not in AMEND_STATUS:
                 await interaction.followup.send(tu(interaction, "draft_amend_closed"), ephemeral=True)
                 return
+            affected = json.loads(amend["affected"])
             agreed = json.loads(amend["agreed"])
-            mine = [tag for tag in json.loads(amend["affected"]) if user.id in await self.contacts(guild, tag)]
+            mine = [tag for tag in affected if user.id in await self.contacts(guild, tag)]
             if not mine:
                 await interaction.followup.send(tu(interaction, "draft_amend_not_yours"), ephemeral=True)
                 return
             todo = [tag for tag in mine if tag not in agreed]
-            if not todo:
+            already_full = set(agreed) >= set(affected)
+            if not todo and not already_full:
                 await interaction.followup.send(tu(interaction, "draft_amend_already", tag=mine[0]), ephemeral=True)
                 return
-            agreed.update({tag: user.id for tag in todo})
-            await db.update_amend(amend_id, agreed=json.dumps(agreed))
-            amend = await db.get_amend(amend_id)
-            done = set(agreed) >= set(json.loads(amend["affected"]))
-            result = await self._apply_amend(draft, amend) if done else None
-        await interaction.followup.send(tu(interaction, "draft_amend_agreed", tag=", ".join(todo)), ephemeral=True)
+            new_agreed = dict(agreed, **{tag: user.id for tag in todo})
+            done = set(new_agreed) >= set(affected)
+            if not done:
+                await db.update_amend(amend_id, agreed=json.dumps(new_agreed))
+                amend = await db.get_amend(amend_id)
+                result = None
+            else:
+                result = await self._apply_amend(draft, amend, new_agreed)
+        await interaction.followup.send(tu(interaction, "draft_amend_agreed", tag=", ".join(todo or mine)),
+                                        ephemeral=True)
         slots = await db.draft_slots(amend["draft_id"])
         if not done:
             await self._edit_amend(guild, amend, slots, "pending")
@@ -2001,21 +2010,20 @@ class DraftCog(commands.GroupCog, group_name="draft", group_description="Territo
                         image=await self.image(slots, title=f"Season {draft['season']}"))
         await self.write_sheet(amend["draft_id"])
 
-    async def _apply_amend(self, draft: dict, amend: dict) -> List[str]:
-        """Unter self.lock: erneut prüfen (Stand kann sich geändert haben) und übernehmen. -> Fehler ([] = übernommen)"""
+    async def _apply_amend(self, draft: dict, amend: dict, agreed: Optional[Dict[str, int]] = None) -> List[str]:
+        """Unter self.lock: erneut prüfen (Stand kann sich geändert haben) und atomar übernehmen. -> Fehler ([] = übernommen)"""
         slots = await db.draft_slots(draft["id"])
         new = json.loads(amend["new"])
         entries = {s["tag"]: new.get(s["tag"], picks_of(s)) for s in slots}
         _changed, errors, _hints = amend_check(self.map, entries, slots, draft["season"])
+        final_agreed = agreed if agreed is not None else json.loads(amend["agreed"])
         if errors:
-            await db.update_amend(amend["id"], only_if={"status": "pending"}, status="failed", closed_at=time.time())
+            await db.update_amend(amend["id"], only_if={"status": "pending"}, agreed=json.dumps(final_agreed),
+                                  status="failed", closed_at=time.time())
             return errors
-        if not await db.update_amend(amend["id"], only_if={"status": "pending"}, status="applied",
-                                     closed_at=time.time()):
+        slot_picks = {slot["rank"]: new[slot["tag"]] for slot in slots if slot["tag"] in new}
+        if not await db.apply_amend(amend["id"], draft["id"], final_agreed, slot_picks):
             return [t("draft_amend_closed")]
-        for slot in slots:
-            if slot["tag"] in new:
-                await db.update_slot(draft["id"], slot["rank"], picks=json.dumps(new[slot["tag"]]))
         return []
 
     async def amend_cancel(self, interaction: discord.Interaction, amend_id: int):

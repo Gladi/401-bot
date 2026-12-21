@@ -747,6 +747,31 @@ def update_amend_sync(amend_id: int, only_if: Optional[dict] = None, **fields) -
         return cur.rowcount == 1
 
 
+def apply_amend_sync(amend_id: int, draft_id: int, agreed: Dict[str, int],
+                     slot_picks: Dict[int, List[str]]) -> bool:
+    """Zustimmungen speichern, Änderung auf 'applied' setzen und alle betroffenen Plätze in einer SQLite-Transaktion
+    aktualisieren. Nur wenn die Änderung noch 'pending' ist und alle betroffenen Plätze noch 'done' sind."""
+    with _conn() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        cur = conn.execute(
+            "UPDATE draft_amends SET agreed = ?, status = 'applied', closed_at = ? "
+            "WHERE id = ? AND status = 'pending'",
+            (json.dumps(agreed), time.time(), amend_id),
+        )
+        if cur.rowcount != 1:
+            conn.rollback()
+            return False
+        for rank, picks in slot_picks.items():
+            scur = conn.execute(
+                "UPDATE draft_slots SET picks = ? WHERE draft_id = ? AND rank = ? AND status = 'done'",
+                (json.dumps(picks), draft_id, rank),
+            )
+            if scur.rowcount != 1:
+                conn.rollback()
+                return False
+        return True
+
+
 def draft_slots_sync(draft_id: int) -> List[dict]:
     with _conn() as conn:
         return [dict(r) for r in _row(conn).execute("SELECT * FROM draft_slots WHERE draft_id = ? ORDER BY rank",
@@ -788,6 +813,7 @@ create_amend = _async(create_amend_sync)
 get_amend = _async(get_amend_sync)
 pending_amends = _async(pending_amends_sync)
 update_amend = _async(update_amend_sync)
+apply_amend = _async(apply_amend_sync)
 update_slot = _async(update_slot_sync)
 swap_slots = _async(swap_slots_sync)
 
