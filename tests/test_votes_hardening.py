@@ -150,5 +150,107 @@ class ChannelResilienceTests(unittest.TestCase):
         self.assertEqual(db.get_proposal_sync(pid)["status"], "queued")
 
 
+class EveryoneBaseTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        db.init()
+
+    @staticmethod
+    def member(uid, bot=False):
+        return MagicMock(id=uid, bot=bot)
+
+    def make_guild(self, gid, members, can_see, chunked=True):
+        ch = FakeVoteChannel(7000 + gid % 100)
+        ch.permissions_for = lambda m: MagicMock(
+            view_channel=(m.id in can_see or m.id == 9999), send_messages=True, embed_links=True
+        )
+        g = MagicMock(id=gid, members=members, me=self.member(9999, bot=True), chunked=chunked)
+        g.get_channel = MagicMock(return_value=ch)
+        g.get_channel_or_thread = MagicMock(return_value=None)
+        return g, ch
+
+    def test_f5a_show_my_vote_does_not_inflate_everyone_base(self):
+        gid = 8201
+        can_see = {1, 2}
+        ms = [self.member(1), self.member(2), self.member(3), self.member(4)]
+        g, ch = self.make_guild(gid, ms, can_see, chunked=True)
+        c = make_votes_cog(g)
+        c.vote_channel = MagicMock(return_value=ch)
+        c.archive = AsyncMock(return_value=MagicMock(id=8882, jump_url="https://example.invalid/arch/8882"))
+        o = {"voters": "everyone", "mode": "open", "quorum": True, "channel": ch.id}
+        now = time.time()
+        pid = db.create_proposal_sync(gid, "admin", 1, "Admin", "Quorum Vote", "Body", '["Yes", "No"]', False)
+        vid = db.create_vote_sync(gid, "admin", pid, "Quorum Vote", '["Yes", "No"]', False,
+                                  now, now + 3600, "[]", "", json.dumps({"1": "ALPHA", "2": "BRAVO"}))
+        db.update_vote_sync(vid, message_id=100, settings=json.dumps(o))
+        db.put_ballot_sync(vid, "1", 1, "ALPHA", "open:0")
+        db.put_ballot_sync(vid, "2", 2, "BRAVO", "open:0")
+
+        # Nachzügler 3 & 4 klicken nur "Show my vote" (opt='m') -> Basis darf NICHT wachsen!
+        can_see.update({3, 4})
+        for uid in (3, 4):
+            inter = MagicMock(guild_id=gid, guild=g, user=self.member(uid), locale="en-US")
+            inter.response = MagicMock(send_message=AsyncMock())
+            asyncio.run(c.on_ballot(inter, vid, "m"))
+        self.assertEqual(sorted(json.loads(db.get_vote_sync(vid)["seats"])), ["1", "2"])
+
+        asyncio.run(c.end_vote(g, db.get_vote_sync(vid)))
+        res = json.loads(db.get_vote_sync(vid)["result"])
+        self.assertEqual(res["tag"], vt.TAG_PASSED)
+        self.assertEqual((res["total"], res["eligible"]), (2, 2))
+
+    def test_f5b_incomplete_member_cache_blocks_everyone_vote_start(self):
+        gid = 8202
+        ms = [self.member(1), self.member(2)]
+        g_not_ready, ch = self.make_guild(gid, ms, {1, 2}, chunked=False)
+        c = make_votes_cog(g_not_ready)
+        o = {"voters": "everyone", "mode": "open", "quorum": True, "channel": ch.id}
+        problem = asyncio.run(c.admin_vote_problem(g_not_ready, o))
+        self.assertNotEqual(problem, "")
+
+        pid = db.create_proposal_sync(gid, "admin", 1, "Admin", "Cache Test", "Body", '["Yes", "No"]', False)
+        vid_blocked = asyncio.run(c.start_vote(g_not_ready, db.get_proposal_sync(pid), settings=o))
+        self.assertIsNone(vid_blocked)
+
+        g_not_ready.chunked = True
+        self.assertEqual(asyncio.run(c.admin_vote_problem(g_not_ready, o)), "")
+
+    def test_verdacht1_end_vote_serializes_with_late_everyone_ballot(self):
+        gid = 8203
+        can_see = {1, 2, 10}
+        ms = [self.member(1), self.member(2), self.member(10)]
+        g, ch = self.make_guild(gid, ms, can_see, chunked=True)
+        c = make_votes_cog(g)
+        c.vote_channel = MagicMock(return_value=ch)
+        c.archive = AsyncMock(return_value=MagicMock(id=8883, jump_url="https://example.invalid/arch/8883"))
+        o = {"voters": "everyone", "mode": "open", "quorum": False, "channel": ch.id}
+        now = time.time()
+        pid = db.create_proposal_sync(gid, "admin", 1, "Admin", "Race Vote", "Body", '["Yes", "No"]', False)
+        vid = db.create_vote_sync(gid, "admin", pid, "Race Vote", '["Yes", "No"]', False,
+                                  now, now + 3600, "[]", "", json.dumps({"1": "ALPHA", "2": "BRAVO"}))
+        db.update_vote_sync(vid, message_id=100, settings=json.dumps(o))
+        db.put_ballot_sync(vid, "1", 1, "ALPHA", "open:0")
+
+        inter_late = MagicMock(guild_id=gid, guild=g, user=self.member(10), locale="en-US")
+        inter_late.response = MagicMock(send_message=AsyncMock())
+
+        async def race():
+            await asyncio.gather(
+                c.on_ballot(inter_late, vid, "0"),
+                c.end_vote(g, await db.get_vote(vid)),
+            )
+
+        asyncio.run(race())
+        res = json.loads(db.get_vote_sync(vid)["result"])
+        # Beteiligung niemals > 100 %, und wenn 10 in seats aufgenommen wurde, zählt seine Stimme auch mit!
+        self.assertLessEqual(res["participation"], 1.0)
+        voter_ids = {x[0] for x in res["voters"]}
+        seats_final = json.loads(db.get_vote_sync(vid)["seats"])
+        if "10" in seats_final:
+            self.assertIn(10, voter_ids)
+        else:
+            self.assertNotIn(10, voter_ids)
+
+
 if __name__ == "__main__":
     unittest.main()

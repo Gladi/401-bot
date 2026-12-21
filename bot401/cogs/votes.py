@@ -1289,6 +1289,8 @@ class VotesCog(commands.GroupCog, group_name="votes", group_description="Senate 
         channel = guild.get_channel(int(o["channel"])) if settings else _channel(guild, config, CHANNELS[p["kind"]][1])
         if channel is None:
             return None
+        if o["voters"] == "everyone" and not guild.chunked:
+            return None
         eligible = await self.eligible(guild) if o["voters"] not in NO_ALLIANCES else []
         seats = await self.seats_for(guild, o, eligible)
         options = options or json.loads(p["options"])
@@ -1420,13 +1422,17 @@ class VotesCog(commands.GroupCog, group_name="votes", group_description="Senate 
         guild, user = interaction.guild, interaction.user
         o = self.opts(v)
         if o["voters"] == "everyone":
-            seat = await self.everyone_seat(guild, v, o, user)
+            if not await self._can_vote_everyone(guild, v, user):
+                await interaction.response.send_message(tl(lang, "vote_no_ballot_everyone"), ephemeral=True)
+                return
+            link = await db.get_member(guild.id, user.id)
+            owner, tag = str(user.id), (link or {}).get("tag") or "–"
         else:
             seat = self.seat_of(o["voters"], await self.seats_for(guild, o, json.loads(v["alliances"])), user.id)
-        if seat is None:
-            await interaction.response.send_message(tl(lang, f"vote_no_ballot_{o['voters']}"), ephemeral=True)
-            return
-        owner, tag = seat
+            if seat is None:
+                await interaction.response.send_message(tl(lang, f"vote_no_ballot_{o['voters']}"), ephemeral=True)
+                return
+            owner, tag = seat
         key = None
         if o["mode"] == "secret":
             key = vt.load_key()
@@ -1450,7 +1456,20 @@ class VotesCog(commands.GroupCog, group_name="votes", group_description="Senate 
             await interaction.response.send_message(tl(lang, "vote_closed"), ephemeral=True)
             return
         sealed = vt.seal(key, vote_id, owner, index) if key else f"open:{index}"
-        if not await db.put_ballot(vote_id, owner, user.id, tag, sealed):
+        if o["voters"] == "everyone":
+            async with self._seat_lock:
+                v_now = await db.get_vote(vote_id)
+                if v_now is None or v_now["status"] != "running" or time.time() >= v_now["end_at"]:
+                    await interaction.response.send_message(tl(lang, "vote_closed"), ephemeral=True)
+                    return
+                if not await db.put_ballot(vote_id, owner, user.id, tag, sealed):
+                    await interaction.response.send_message(tl(lang, "vote_closed"), ephemeral=True)
+                    return
+                seats = json.loads(v_now["seats"])
+                if owner not in seats:
+                    seats[owner] = tag
+                    await db.update_vote(vote_id, seats=json.dumps(seats))
+        elif not await db.put_ballot(vote_id, owner, user.id, tag, sealed):
             await interaction.response.send_message(tl(lang, "vote_closed"), ephemeral=True)
             return
         text = tl(lang, f"vote_cast_{person}", option=plain(options[index]), tag=tag, end=_ts(v["end_at"], "R"))
@@ -1459,11 +1478,15 @@ class VotesCog(commands.GroupCog, group_name="votes", group_description="Senate 
         await interaction.response.send_message(text, ephemeral=True)
         await self.refresh_vote(guild, v)
 
+    async def _can_vote_everyone(self, guild: discord.Guild, v: dict, user) -> bool:
+        """Lese-Prüfung für Wählergruppe 'everyone': Kanal da, kein Bot, Kanal sichtbar (schreibt keine Basis)."""
+        channel = self.vote_channel(guild, v, await db.get_config(guild.id))
+        return channel is not None and not getattr(user, "bot", False) and bool(channel.permissions_for(user).view_channel)
+
     async def everyone_seat(self, guild: discord.Guild, v: dict, o: dict, user) -> Optional[Tuple[str, str]]:
         """Wählergruppe "alle": wer den Kanal jetzt sieht, darf abstimmen. Wer beim Start noch keinen Zugang hatte,
         kommt mit seiner ersten Stimme in die Basis (sonst läge die Beteiligung über 100 %)."""
-        channel = self.vote_channel(guild, v, await db.get_config(guild.id))
-        if channel is None or getattr(user, "bot", False) or not channel.permissions_for(user).view_channel:
+        if not await self._can_vote_everyone(guild, v, user):
             return None
         async with self._seat_lock:
             seats = json.loads((await db.get_vote(v["id"]))["seats"])
@@ -1536,23 +1559,24 @@ class VotesCog(commands.GroupCog, group_name="votes", group_description="Senate 
                     (t("votelog_f_vote"), f"{vt.vote_ref(v['id'])} {plain(v['title'])}", False)], t("vote_key_mismatch")))
             return
         await self.check_seats(guild, v)
-        v = await db.get_vote(v["id"])
-        seats = json.loads(v["seats"])
-        options = json.loads(v["options"])
-        counts, voters = [0] * len(options), []
-        for b in await db.ballots(v["id"]):
-            if b["owner"] not in seats:          # Sitz verloren (Senat) bzw. Allianz nicht mehr dabei
-                continue
-            choice = self.choice_of(key, v, b["owner"], b["sealed"])
-            counts[choice] += 1
-            # offen: die Wahl gehört zum Ergebnis; geheim: nur wer abgestimmt hat
-            voters.append([b["voter_id"], b["tag"]] + ([choice] if o["mode"] == "open" else []))
-        result = vt.outcome(counts, options, vt.eligible_at_end(o["voters"], seats), bool(v["runoff_of"]),
-                            quorum=bool(o.get("quorum")))
-        result |= {"counts": counts, "voters": voters}
-        if not await db.finish_vote(v["id"], "done", json.dumps(result)):
-            return
-        v = await db.get_vote(v["id"])
+        async with self._seat_lock:
+            v = await db.get_vote(v["id"])
+            seats = json.loads(v["seats"])
+            options = json.loads(v["options"])
+            counts, voters = [0] * len(options), []
+            for b in await db.ballots(v["id"]):
+                if b["owner"] not in seats:          # Sitz verloren (Senat) bzw. Allianz nicht mehr dabei
+                    continue
+                choice = self.choice_of(key, v, b["owner"], b["sealed"])
+                counts[choice] += 1
+                # offen: die Wahl gehört zum Ergebnis; geheim: nur wer abgestimmt hat
+                voters.append([b["voter_id"], b["tag"]] + ([choice] if o["mode"] == "open" else []))
+            result = vt.outcome(counts, options, vt.eligible_at_end(o["voters"], seats), bool(v["runoff_of"]),
+                                quorum=bool(o.get("quorum")))
+            result |= {"counts": counts, "voters": voters}
+            if not await db.finish_vote(v["id"], "done", json.dumps(result)):
+                return
+            v = await db.get_vote(v["id"])
         await self.refresh_vote(guild, v)
         p = await db.get_proposal(v["proposal_id"])
         applied = None
@@ -1782,6 +1806,8 @@ class VotesCog(commands.GroupCog, group_name="votes", group_description="Senate 
             return t("vote_menu_no_access", channel=channel.mention)
         if o["mode"] == "secret" and vt.load_key() is None:
             return t("vote_menu_no_key")
+        if o["voters"] == "everyone" and not guild.chunked:
+            return t("vote_menu_cache_incomplete")
         eligible = await self.eligible(guild) if o["voters"] not in NO_ALLIANCES else []
         if not await self.seats_for(guild, o, eligible):
             return t("vote_menu_nobody")

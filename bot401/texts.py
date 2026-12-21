@@ -735,6 +735,8 @@ T = {
     "vote_menu_no_access": "The bot cannot post in {channel} (needs: view, send messages, embed links).",
     "vote_menu_no_key": "The vote key is missing - secret votes cannot start. Open votes work.",
     "vote_menu_nobody": "Nobody can vote with this choice right now.",
+    "vote_menu_cache_incomplete": "The member list is not fully loaded yet (e.g. right after a restart) - please wait "
+                                  "a moment and try again.",
     "vote_menu_bad_duration": "⚠️ The duration must be between 1 hour and 14 days.",
     "vote_menu_failed": "⚠️ The vote could not start - see the bot admin channel.",
     "vote_modal_admin": "New admin vote",
