@@ -371,6 +371,23 @@ T = {
     "draft_amend_none": "ℹ️ No territory draft is running - after the end use /draft correct.",
     "draft_amend_pending": "ℹ️ A change is already waiting for agreement: {link}",
     "draft_amend_not_picked": "[{tag}] has not picked yet - a change only touches confirmed picks.",
+    "draft_amend_empty": "[{tag}] gives up all its territories and gets no new turn.",
+    "draft_amend_empty_qoda": "[{tag}] is a Qoda alliance (rule 3.5) and gives up all its territories, Qoda "
+                              "territories included. Consider cancelling and restarting the draft instead "
+                              "(/draft cancel + /draft start).",
+    "draft_amend_no_contact": "[{tag}] has nobody who can agree (no Territory, Admiral or Vice Admiral role) - the "
+                              "change stays open until someone gets one of these roles or you cancel it.",
+    "draft_amend_isolates": "This change leaves **{names}** without a free neighbour - later alliances can only get "
+                            "**1 territory** there. It is not against the rules, but you have to confirm it with "
+                            "**Post anyway**.",
+    "draft_amend_isolates_card": "Leaves **{names}** without a free neighbour - later alliances can only get 1 "
+                                 "territory there.",
+    "draft_amend_isolates_new": "⚠️ The map has changed since the preview - this change now leaves **{names}** "
+                                "without a free neighbour. Run /draft amend again to check and confirm it.",
+    "draft_amend_short_warning": "With this change the remaining alliances can no longer all get their full number of "
+                                 "territories - at least one of them will get fewer.",
+    "draft_amend_short_card": "With this change the remaining alliances can no longer all get their full number of "
+                              "territories.",
     "draft_amend_post_failed": "⚠️ Could not post the change for agreement - it was cancelled so you can try again.",
     "draft_amend_auto_cancelled": "🛑 Closed automatically: {reason}.",
     "draft_amend_reason_finish": "the draft finished",

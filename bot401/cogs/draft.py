@@ -24,7 +24,7 @@ import json
 import logging
 import os
 import time
-from typing import Dict, Iterable, List, Optional, Tuple
+from typing import Dict, Iterable, List, Optional, Set, Tuple
 
 import aiohttp
 import discord
@@ -477,9 +477,13 @@ class CorrectView(SafeView):
 class AmendView(SafeView):
     """Vorschau für /draft amend - erst nach "Post for agreement" kommt die Änderung in den Draft-Kanal."""
 
-    def __init__(self, cog: "DraftCog", user_id: int, draft_id: int, new: Dict[str, List[str]]):
+    def __init__(self, cog: "DraftCog", user_id: int, draft_id: int, new: Dict[str, List[str]],
+                 isolates: List[str] = ()):
         super().__init__(timeout=900)
         self.cog, self.user_id, self.draft_id, self.new = cog, user_id, draft_id, new
+        self.isolates = list(isolates)
+        if self.isolates:                      # schließt ein T1 ein: bewusst bestätigen (Nutzer 2026-12-21)
+            self.go.label, self.go.style = "Post anyway", discord.ButtonStyle.danger
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         return await still_admin(interaction, self.user_id)
@@ -488,19 +492,34 @@ class AmendView(SafeView):
     async def go(self, interaction: discord.Interaction, button: discord.ui.Button):
         await interaction.response.edit_message(view=None)
         self.stop()
-        await self.cog.post_amend(interaction, self.draft_id, self.new)
+        await self.cog.post_amend(interaction, self.draft_id, self.new, self.isolates)
 
 
 def amend_check(m: tt.TerritoryMap, entries: Dict[str, List[str]], slots: List[dict],
                 season: str) -> Tuple[Dict[str, List[str]], List[str], List[str]]:
     """Wie correction(), aber während der Wahl: nur bestätigte Wahlen dürfen sich ändern; wer noch nicht gewählt
-    hat, bekommt über eine Änderung keine Gebiete. -> (neue Gebiete der geänderten Allianzen, Fehler, Hinweise)"""
+    hat, bekommt über eine Änderung keine Gebiete. Eine Allianz darf alles abgeben (0 Gebiete) - das ist nur eine
+    Warnung, siehe DraftCog.amend_warnings (Nutzer 2026-12-21). -> (neue Gebiete der geänderten Allianzen, Fehler,
+    Hinweise)"""
     new, errors, hints = correction(m, entries, slots, season)
     for slot in slots:
         if slot["status"] != "done" and set(new.get(slot["tag"], [])) != set(picks_of(slot)):
             errors.append(t("draft_amend_not_picked", tag=slot["tag"]))
     changed = {s["tag"]: new.get(s["tag"], []) for s in slots if set(new.get(s["tag"], [])) != set(picks_of(s))}
     return changed, errors, hints
+
+
+def amend_isolates(m: tt.TerritoryMap, slots: List[dict], new: Dict[str, List[str]]) -> List[str]:
+    """Freie T1, die erst durch diese Änderung keinen freien Nachbarn mehr haben - wie lonely_t1 bei einer Wahl:
+    spätere Allianzen bekommen dort nur noch 1 Gebiet. Nur, solange noch jemand wählt."""
+    if not any(s["status"] in ("active", "waiting") for s in slots):
+        return []
+    amended = [dict(s, picks=json.dumps(new[s["tag"]])) if s["tag"] in new else s for s in slots]
+
+    def lonely(free: Set[str]) -> Set[str]:
+        return {x for x in free if m.territories[x].tier == 1 and not (m.territories[x].neighbors & free)}
+
+    return sorted(lonely(m.selectable - taken_by(amended)) - lonely(m.selectable - taken_by(slots)))
 
 
 @app_commands.guild_only()
@@ -1867,6 +1886,44 @@ class DraftCog(commands.GroupCog, group_name="draft", group_description="Territo
         except Exception as exc:  # noqa: BLE001 - nicht kritisch
             log.warning("Blatt Territory Draft nicht beschreibbar: %s", exc)
 
+    async def amend_shortfall(self, slots: List[dict], new: Dict[str, List[str]]) -> bool:
+        """True, wenn vor dieser Änderung noch alle offenen Ränge (inkl. aktivem Zug) ihre volle Anzahl bekommen
+        konnten, danach aber nicht mehr."""
+        if self.map is None:
+            return False
+        sizes = [tt.count_for_rank(s["rank"]) for s in slots if s["status"] in ("active", "waiting")]
+        if not sizes:
+            return False
+        old_taken = taken_by(slots)
+        new_taken = taken_by(self._amended(slots, new))
+        if old_taken == new_taken:
+            return False
+        async with self.search:
+            before = await asyncio.to_thread(self.map.can_fill, sizes, old_taken)
+            if before is not True:
+                return False
+            after = await asyncio.to_thread(self.map.can_fill, sizes, new_taken)
+        return after is False
+
+    async def amend_warnings(self, guild: discord.Guild, slots: List[dict], new: Dict[str, List[str]],
+                             isolates: bool = True) -> List[str]:
+        """Warnungen zu einer Änderung (Nutzer 2026-12-21: nur Warnungen, der Admin kann abbrechen, alle Betroffenen
+        stimmen zu): Allianz gibt alles ab (Qoda A/B mit Hinweis auf Abbruch + Neustart), niemand kann zustimmen,
+        T1 wird eingeschlossen."""
+        out = []
+        by_tag = {s["tag"]: s for s in slots}
+        for tag, tids in new.items():
+            slot = by_tag.get(tag)
+            if slot is not None and not tids and picks_of(slot):
+                out.append(t("draft_amend_empty_qoda" if slot["qoda"] in ("A", "B") else "draft_amend_empty",
+                             tag=tag))
+            if not await self.contacts(guild, tag):
+                out.append(t("draft_amend_no_contact", tag=tag))
+        lonely = amend_isolates(self.map, slots, new) if isolates and self.map is not None else []
+        if lonely:                                  # in der Vorschau eigenes Feld (siehe amend)
+            out.append(t("draft_amend_isolates_card", names=self.map.names(lonely)))
+        return out
+
     async def _cancel_pending_amends(self, draft_id: int) -> List[dict]:
         """Unter self.lock: alle offenen Änderungen dieses Drafts auf 'cancelled' setzen."""
         closed = []
@@ -1920,15 +1977,23 @@ class DraftCog(commands.GroupCog, group_name="draft", group_description="Territo
             await interaction.followup.send(t("draft_correct_same"), ephemeral=True)
             return
         diff = changes(self.map, slots, new)
+        short = await self.amend_shortfall(slots, new)
+        isolates = amend_isolates(self.map, slots, new)
+        warnings = await self.amend_warnings(interaction.guild, slots, new, isolates=False)
         embed = discord.Embed(title=t("draft_amend_title"), color=discord.Color.orange(),
-                              description=t("draft_amend_preview_hint") + "\n\n" + "\n".join(f"✏️ {c}" for c in diff))
-        if hints:
-            embed.add_field(name=t("draft_correct_warnings"), value="\n".join(f"⚠️ {h}" for h in hints)[:1024],
-                            inline=False)
+                              description=(t("draft_amend_preview_hint") + "\n\n" + "\n".join(f"✏️ {c}" for c in diff))[:4000])
+        if isolates:
+            embed.add_field(name=t("draft_isolates_title"), inline=False,
+                            value=t("draft_amend_isolates", names=self.map.names(isolates)))
+        if short:
+            embed.add_field(name=t("draft_short_title"), value=t("draft_amend_short_warning"), inline=False)
+        if warnings or hints:
+            embed.add_field(name=t("draft_correct_warnings"), inline=False,
+                            value="\n".join(f"⚠️ {h}" for h in warnings + hints)[:1024])
         embed.set_image(url="attachment://map.png")
         await interaction.followup.send(embed=embed, ephemeral=True,
                                         file=await self.image(self._amended(slots, new), title=f"Season {draft['season']}"),
-                                        view=AmendView(self, interaction.user.id, draft["id"], new))
+                                        view=AmendView(self, interaction.user.id, draft["id"], new, isolates))
 
     @staticmethod
     def _amended(slots: List[dict], new: Dict[str, List[str]]) -> List[dict]:
@@ -1939,7 +2004,8 @@ class DraftCog(commands.GroupCog, group_name="draft", group_description="Territo
         return channel.get_partial_message(amend["message_id"]).jump_url if channel and amend["message_id"] else "–"
 
     @staticmethod
-    def _amend_build(amend: dict, slots: List[dict], state: str = "pending", note: str = ""):
+    def _amend_build(amend: dict, slots: List[dict], state: str = "pending", note: str = "", short: bool = False,
+                     warnings: List[str] = ()):
         agreed, diff = json.loads(amend["agreed"]), json.loads(amend["diff"])
 
         def build(lang):
@@ -1951,6 +2017,12 @@ class DraftCog(commands.GroupCog, group_name="draft", group_description="Territo
             if note:
                 text += "\n\n" + note
             embed = discord.Embed(title=tl(lang, f"draft_amend_title_{state}"), description=text[:4000], color=color)
+            if short and state == "pending":
+                embed.add_field(name=tl(lang, "draft_short_title"), value=tl(lang, "draft_amend_short_card"),
+                                inline=False)
+            if warnings and state == "pending":
+                embed.add_field(name=tl(lang, "draft_correct_warnings"), inline=False,
+                                value="\n".join(f"⚠️ {w}" for w in warnings)[:1024])
             embed.add_field(name=tl(lang, "draft_amend_field"), inline=False, value="\n".join(
                 f"[{tag}] " + (f"✅ <@{agreed[tag]}>" if tag in agreed else "⏳")
                 for tag in json.loads(amend["affected"]))[:1024])
@@ -1958,18 +2030,42 @@ class DraftCog(commands.GroupCog, group_name="draft", group_description="Territo
             return None, embed
         return build
 
-    async def post_amend(self, interaction: discord.Interaction, draft_id: int, new: Dict[str, List[str]]):
+    async def post_amend(self, interaction: discord.Interaction, draft_id: int, new: Dict[str, List[str]],
+                         isolates: List[str] = ()):
         guild = interaction.guild
+        if self.map is None and await self.load_map() is None:
+            await interaction.followup.send(t("draft_no_map"), ephemeral=True)
+            return
+        pre_slots = await db.draft_slots(draft_id)
+        pre_taken = taken_by(pre_slots)
+        short = await self.amend_shortfall(pre_slots, new)
         async with self.lock:
             draft = await db.get_draft(draft_id)
             if draft is None or draft["status"] not in AMEND_STATUS or await db.pending_amends(draft_id):
                 await interaction.followup.send(t("draft_amend_none"), ephemeral=True)
                 return
             slots = await db.draft_slots(draft_id)
-            affected = [s["tag"] for s in slots if s["tag"] in new]
-            diff = changes(self.map, slots, new)
-            aid = await db.create_amend(draft_id, new, affected, diff, interaction.user.id)
+            entries = {s["tag"]: new.get(s["tag"], picks_of(s)) for s in slots}
+            changed, errors, _hints = amend_check(self.map, entries, slots, draft["season"])
+            if errors:
+                await interaction.followup.send(_fit_errors("draft_correct_errors", [f"❌ {e}" for e in errors]),
+                                                ephemeral=True)
+                return
+            if not changed:
+                await interaction.followup.send(t("draft_correct_same"), ephemeral=True)
+                return
+            fresh = set(amend_isolates(self.map, slots, changed)) - set(isolates)
+            if fresh:                                   # inzwischen schließt die Änderung ein T1 ein: neu bestätigen
+                await interaction.followup.send(t("draft_amend_isolates_new", names=self.map.names(sorted(fresh))),
+                                                ephemeral=True)
+                return
+            affected = [s["tag"] for s in slots if s["tag"] in changed]
+            diff = changes(self.map, slots, changed)
+            aid = await db.create_amend(draft_id, changed, affected, diff, interaction.user.id)
         amend = await db.get_amend(aid)
+        if taken_by(slots) != pre_taken:
+            short = await self.amend_shortfall(slots, changed)
+        warnings = await self.amend_warnings(guild, slots, changed)
         ping = []
         for tag in affected:
             ping += await self.contacts(guild, tag)
@@ -1978,9 +2074,9 @@ class DraftCog(commands.GroupCog, group_name="draft", group_description="Territo
         view.add_item(AmendButton("x", aid))
         msg = None
         try:
-            img = await self.image(self._amended(slots, new), title=f"Season {draft['season']}")
-            msg = await self.post(guild, self._amend_build(amend, slots), view=view, ping=list(dict.fromkeys(ping)),
-                                  image=img)
+            img = await self.image(self._amended(slots, changed), title=f"Season {draft['season']}")
+            msg = await self.post(guild, self._amend_build(amend, slots, short=short, warnings=warnings), view=view,
+                                  ping=list(dict.fromkeys(ping)), image=img)
         except Exception:  # noqa: BLE001 - bei Fehler sofort aufräumen, sonst bleibt /draft amend blockiert
             log.exception("Änderungskarte #%s konnte nicht gepostet werden", aid)
         if msg is None:
@@ -1998,13 +2094,16 @@ class DraftCog(commands.GroupCog, group_name="draft", group_description="Territo
         if channel is None or not amend["message_id"]:
             return
         view = None
+        short, warnings = False, []
         if state == "pending":
             view = discord.ui.View(timeout=None)
             view.add_item(AmendButton("ok", amend["id"]))
             view.add_item(AmendButton("x", amend["id"]))
+            short = await self.amend_shortfall(slots, json.loads(amend["new"]))
+            warnings = await self.amend_warnings(guild, slots, json.loads(amend["new"]))
         try:
             await channel.get_partial_message(amend["message_id"]).edit(
-                embed=self._amend_build(amend, slots, state, note)("en")[1], view=view)
+                embed=self._amend_build(amend, slots, state, note, short=short, warnings=warnings)("en")[1], view=view)
         except discord.HTTPException as exc:
             log.warning("Änderungskarte %s nicht aktualisierbar: %s", amend["id"], exc)
 

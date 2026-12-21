@@ -80,6 +80,127 @@ def assert_db_invariants(testcase: unittest.TestCase, did: int):
                 seen[tid] = s["tag"]
 
 
+class AmendRulesAndShortfallTests(unittest.TestCase):
+    def test_f1b_empty_done_slot_allowed_with_warning_including_qoda(self):
+        """Nutzer 2026-12-21: eine Allianz darf alles abgeben - nur Warnung; bei Qoda A/B mit Hinweis auf Neustart."""
+        did = setup_running_draft(701, [(1, "ALPHA", 5), (2, "BRAVO", 2), (3, "CHARLIE", 2)])
+        db.update_slot_sync(
+            did, 1, status="done", qoda="A",
+            picks=json.dumps([I["Q"], I["G"], I["C"], I["B"], I["A"]]), picked_at=1.0,
+        )
+        db.update_slot_sync(did, 2, status="done", picks=json.dumps([I["E"], I["F"]]), picked_at=2.0)
+        db.update_slot_sync(did, 3, status="active")
+        slots = db.draft_slots_sync(did)
+        base = {s["tag"]: json.loads(s["picks"]) for s in slots}
+        cog = make_cog()
+        guild = MagicMock(id=701)
+
+        changed_a, errs_a, _ = draft.amend_check(M, dict(base, ALPHA=[]), slots, "15")
+        self.assertEqual(errs_a, [])
+        self.assertEqual(changed_a, {"ALPHA": []})
+        warn_a = asyncio.run(cog.amend_warnings(guild, slots, changed_a))
+        self.assertIn(draft.t("draft_amend_empty_qoda", tag="ALPHA"), warn_a)
+
+        changed_b, errs_b, _ = draft.amend_check(M, dict(base, BRAVO=[]), slots, "15")
+        self.assertEqual(errs_b, [])
+        warn_b = asyncio.run(cog.amend_warnings(guild, slots, changed_b))
+        self.assertIn(draft.t("draft_amend_empty", tag="BRAVO"), warn_b)
+        self.assertNotIn(draft.t("draft_amend_empty_qoda", tag="BRAVO"), warn_b)
+
+    def test_isolated_t1_needs_post_anyway_and_recheck(self):
+        """Nutzer 2026-12-21: schließt eine Änderung ein T1 ein, Warnung + "Post anyway"; ändert sich die Lage nach
+        der Vorschau so, dass ein neues T1 eingeschlossen wird, muss der Admin neu prüfen."""
+        did = setup_running_draft(711, [(1, "ALPHA", 5), (11, "BRAVO", 2), (12, "CHARLIE", 2)])
+        db.update_slot_sync(did, 1, status="done", picks=json.dumps([I["A"], I["B"]]), picked_at=1.0)
+        db.update_slot_sync(did, 11, status="active")
+        db.update_slot_sync(did, 12, status="waiting")
+        slots = db.draft_slots_sync(did)
+        new = {"ALPHA": [I["A"], I["B"], I["C"]]}         # C belegt -> Duro (T1) hat keinen freien Nachbarn mehr
+        self.assertEqual(draft.amend_isolates(M, slots, new), [I["D"]])
+        self.assertEqual(draft.amend_isolates(M, slots, {"ALPHA": [I["A"]]}), [])
+
+        cog = make_cog()
+        url = M.encode_link([("ALPHA", 0, new["ALPHA"]), ("BRAVO", 10, []), ("CHARLIE", 11, [])], 401, "202701212000")
+        inter = make_interaction(711, 900, admin=True)
+        asyncio.run(cog.amend.callback(cog, inter, url))
+        embed = inter.followup.send.call_args.kwargs["embed"]
+        view = inter.followup.send.call_args.kwargs["view"]
+        self.assertEqual(view.go.label, "Post anyway")
+        self.assertEqual(view.isolates, [I["D"]])
+        self.assertTrue(any(f.name == draft.t("draft_isolates_title") for f in embed.fields))
+
+        # Vorschau ohne Einschluss bestätigt, inzwischen schließt die Änderung aber ein T1 ein -> abgelehnt
+        inter2 = make_interaction(711, 900, admin=True)
+        asyncio.run(cog.post_amend(inter2, did, new, []))
+        cog.post.assert_not_called()
+        self.assertIn("Run /draft amend again", inter2.followup.send.call_args.args[0])
+        self.assertEqual(db.pending_amends_sync(did), [])
+
+        # bestätigt -> gepostet, Karte zeigt die Warnung (ohne Protokoll "bewusst bestätigt")
+        inter3 = make_interaction(711, 900, admin=True)
+        asyncio.run(cog.post_amend(inter3, did, new, view.isolates))
+        cog.post.assert_called_once()
+        card = cog.post.call_args.args[1]("en")[1]
+        warn = next(f for f in card.fields if f.name == draft.t("draft_correct_warnings"))
+        self.assertIn("Duro", warn.value)
+
+    def test_affected_alliance_without_contact_is_warned(self):
+        did = setup_running_draft(712, [(1, "ALPHA", 5), (2, "BRAVO", 5), (11, "CHARLIE", 2)])
+        db.update_slot_sync(did, 1, status="done", picks=json.dumps([I["A"], I["B"]]), picked_at=1.0)
+        db.update_slot_sync(did, 2, status="done", picks=json.dumps([I["E"], I["F"]]), picked_at=2.0)
+        db.update_slot_sync(did, 11, status="active")
+        cog = make_cog(contacts_map={"ALPHA": [101]})        # BRAVO hat niemanden, der zustimmen kann
+        url = M.encode_link([("ALPHA", 0, [I["A"], I["B"]]), ("BRAVO", 1, [I["E"], I["F"], I["H"]]),
+                             ("CHARLIE", 10, [])], 401, "202701212000")
+        inter = make_interaction(712, 900, admin=True)
+        asyncio.run(cog.amend.callback(cog, inter, url))
+        embed = inter.followup.send.call_args.kwargs["embed"]
+        warn = next(f for f in embed.fields if f.name == draft.t("draft_correct_warnings"))
+        self.assertIn(draft.t("draft_amend_no_contact", tag="BRAVO"), warn.value)
+        self.assertNotIn("[ALPHA]", warn.value)
+
+    def test_f2ab_shortfall_warning_in_preview_and_card_without_triple_confirm(self):
+        did = setup_running_draft(702, [(1, "ALPHA", 5), (11, "BRAVO", 2), (12, "CHARLIE", 2)])
+        db.update_slot_sync(did, 1, status="done", picks=json.dumps([I["A"], I["B"]]), picked_at=1.0)
+        db.update_slot_sync(did, 11, status="active")
+        db.update_slot_sync(did, 12, status="waiting")
+
+        cog = make_cog()
+        # 1) Änderungs-Link, der 3 von 4 T1 belegt -> can_fill([2, 2]) kippt True -> False
+        short_url = M.encode_link(
+            [("ALPHA", 0, [I["A"], I["E"], I["F"], I["H"]]), ("BRAVO", 10, []), ("CHARLIE", 11, [])],
+            401, "202701212000",
+        )
+        inter_prev = make_interaction(702, 900, admin=True)
+        asyncio.run(cog.amend.callback(cog, inter_prev, short_url))
+        prev_embed = inter_prev.followup.send.call_args.kwargs["embed"]
+        prev_view = inter_prev.followup.send.call_args.kwargs["view"]
+        self.assertIsInstance(prev_view, draft.AmendView)
+        self.assertEqual(len(prev_view.children), 1)  # keine dreifache Rückfrage
+        self.assertTrue(any(f.name == draft.t("draft_short_title") for f in prev_embed.fields))
+
+        # 2) Posten der Änderungskarte -> Karte enthält das Shortfall-Warnfeld für die Allianzen
+        inter_post = make_interaction(702, 900, admin=True)
+        asyncio.run(cog.post_amend(inter_post, did, {"ALPHA": [I["A"], I["E"], I["F"], I["H"]]}))
+        build_fn = cog.post.call_args.args[1]
+        _, card_embed = build_fn("en")
+        self.assertTrue(any(f.name == draft.t("draft_short_title") for f in card_embed.fields))
+
+        # 3) Harmlose Änderung ohne Unterdeckung ([A] -> [A, B], lässt [D, C] und [E, F, H] frei) -> KEIN Warnfeld
+        did_ok = setup_running_draft(703, [(1, "ALPHA", 5), (11, "BRAVO", 2), (12, "CHARLIE", 2)])
+        db.update_slot_sync(did_ok, 1, status="done", picks=json.dumps([I["A"]]), picked_at=1.0)
+        db.update_slot_sync(did_ok, 11, status="active")
+        db.update_slot_sync(did_ok, 12, status="waiting")
+        ok_url = M.encode_link(
+            [("ALPHA", 0, [I["A"], I["B"]]), ("BRAVO", 10, []), ("CHARLIE", 11, [])],
+            401, "202701212000",
+        )
+        inter_ok = make_interaction(703, 900, admin=True)
+        asyncio.run(cog.amend.callback(cog, inter_ok, ok_url))
+        ok_embed = inter_ok.followup.send.call_args.kwargs["embed"]
+        self.assertFalse(any(f.name == draft.t("draft_short_title") for f in ok_embed.fields))
+
+
 class AmendRecoveryAndAtomicityTests(unittest.TestCase):
     def test_f3a_post_failure_and_none_immediately_cancel_amend(self):
         # Fall 1: self.post() wirft HTTPException
@@ -239,6 +360,17 @@ class AmendConcurrencyAndLifecycleTests(unittest.TestCase):
 
         asyncio.run(run_undo_vs_confirm())
         assert_db_invariants(self, did2)
+
+    def test_f4c_post_amend_rechecks_after_preview_window(self):
+        did = setup_running_draft(724)
+        db.update_slot_sync(did, 1, status="done", picks=json.dumps([I["D"], I["C"]]), picked_at=1.0)
+        db.update_slot_sync(did, 2, status="done", picks=json.dumps([I["H"], I["F"]]), picked_at=2.0)
+        # Inzwischen hat CHARLIE [A, B] gewählt -> B ist nicht mehr frei!
+        db.update_slot_sync(did, 3, status="done", picks=json.dumps([I["A"], I["B"]]), picked_at=3.0)
+        cog = make_cog()
+        asyncio.run(cog.post_amend(make_interaction(724, 900, admin=True), did, {"ALPHA": [I["D"], I["C"], I["B"]]}))
+        self.assertEqual(db.pending_amends_sync(did), [])
+        cog.post.assert_not_awaited()
 
     def test_f6abc_lifecycle_closes_pending_amends_and_removes_buttons(self):
         # Hilfsfunktion: Mock-Channel mit editierbarer Nachricht
