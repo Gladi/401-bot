@@ -494,6 +494,8 @@ class VotesCog(commands.GroupCog, group_name="votes", group_description="Senate 
         self._sizes_task: Optional[asyncio.Task] = None
         self._support_retry: Dict[int, int] = {}
         self._seat_lock = asyncio.Lock()
+        self._channel_missing: set = set()
+        self._pending_refresh: set = set()
         super().__init__()
 
     async def cog_load(self):
@@ -872,7 +874,11 @@ class VotesCog(commands.GroupCog, group_name="votes", group_description="Senate 
         if p["kind"] not in CHANNELS:              # Admin-Abstimmung: keine Vorschlagskarte
             return
         channel = _channel(guild, await db.get_config(guild.id), CHANNELS[p["kind"]][0])
-        if channel is None or not p["message_id"]:
+        if channel is None:
+            if p["message_id"] and p["status"] in vt.CLOSED:
+                self._pending_refresh.add(("prop", pid))
+            return
+        if not p["message_id"]:
             return
         embed, view = await self.card(guild, p)
         try:
@@ -1063,8 +1069,6 @@ class VotesCog(commands.GroupCog, group_name="votes", group_description="Senate 
                 self._sizes_task = asyncio.create_task(self._refresh_sizes_safe(guild))
             config = await db.get_config(guild.id)
             for kind in vt.KINDS + ("admin",):
-                if kind != "admin" and not self._configured(guild, config, kind):
-                    continue
                 try:
                     await self._tick_kind(guild, kind)
                 except Exception:  # noqa: BLE001 - nächste Minute erneut
@@ -1140,6 +1144,21 @@ class VotesCog(commands.GroupCog, group_name="votes", group_description="Senate 
 
     async def _tick_kind(self, guild: discord.Guild, kind: str):
         now = time.time()
+        config = await db.get_config(guild.id)
+        configured = (kind == "admin") or self._configured(guild, config, kind)
+        if kind != "admin":
+            if configured:
+                self._channel_missing.discard((guild.id, kind))
+            else:
+                any_cfg = any(config.get(st.channel_key(k)) for k in CHANNELS[kind] + ("vote_archive",))
+                has_active = any(v["kind"] == kind and v["status"] in ("running", "blocked")
+                                 for v in await db.votes(guild.id)) or (
+                             any_cfg and any(p["kind"] == kind and p["status"] in OPEN_PROPOSAL
+                                             for p in await db.proposals(guild.id)))
+                if has_active and (guild.id, kind) not in self._channel_missing:
+                    self._channel_missing.add((guild.id, kind))
+                    await self._admin(guild, logs.embed(t("votelog_t_channel_missing"), logs.ORANGE, [],
+                                                        t("vote_channel_missing", kind=KIND_LABEL[kind])))
         # jeder Eintrag einzeln: ein Fehler hält die anderen nicht auf (nächste Minute erneut)
         for p in await db.proposals(guild.id, status="discussion"):
             if p["kind"] == kind and now >= await self.discussion_end(p):
@@ -1188,10 +1207,47 @@ class VotesCog(commands.GroupCog, group_name="votes", group_description="Senate 
                         await self.step_failed(guild, "proposal", p["id"], p["title"], exc)
         if check and kind == "admin":
             self._seat_check[guild.id] = now
+        await self._catch_up_finished(guild, kind, config, now)
         if kind != "admin":
             await self.process_queue(guild, kind)
 
+    async def _catch_up_finished(self, guild: discord.Guild, kind: str, config: Dict[str, str], now: float):
+        """Fehlende Archiv-Beiträge und Karten-Updates nachholen, sobald ein zuvor fehlender Kanal wieder da ist."""
+        if isinstance(_channel(guild, config, "vote_archive"), discord.ForumChannel):
+            for v in await db.votes(guild.id, status="done"):
+                if v["kind"] != kind or v["archive_id"] is not None or not v.get("result") or not v.get("closed_at") \
+                        or now - v["closed_at"] >= vt.CARD_KEEP:
+                    continue
+                p = await db.get_proposal(v["proposal_id"])
+                if p is None:
+                    continue
+                res = json.loads(v["result"])
+                thread = await self.archive(guild, p, v, res, res["tag"])
+                if thread is not None:
+                    await db.update_vote(v["id"], archive_id=thread.id)
+                    await db.update_proposal(p["id"], archive_id=thread.id)
+                    await self.refresh_card(guild, p["id"])
+                    await self.refresh_vote(guild, await db.get_vote(v["id"]))
+        for item in list(self._pending_refresh):
+            what, item_id = item
+            if what == "vote":
+                v = await db.get_vote(item_id)
+                if v is None or v["kind"] != kind:
+                    continue
+                if self.vote_channel(guild, v, config) is not None:
+                    self._pending_refresh.discard(item)
+                    await self.refresh_vote(guild, v)
+            elif what == "prop":
+                p = await db.get_proposal(item_id)
+                if p is None or p["kind"] != kind or kind not in CHANNELS:
+                    continue
+                if _channel(guild, config, CHANNELS[kind][0]) is not None:
+                    self._pending_refresh.discard(item)
+                    await self.refresh_card(guild, item_id)
+
     async def process_queue(self, guild: discord.Guild, kind: str):
+        if not self._configured(guild, await db.get_config(guild.id), kind):
+            return
         queued = sorted((p for p in await db.proposals(guild.id, status="queued") if p["kind"] == kind),
                         key=lambda p: p["requested_at"] or 0)
         if not queued:
@@ -1331,7 +1387,11 @@ class VotesCog(commands.GroupCog, group_name="votes", group_description="Senate 
 
     async def refresh_vote(self, guild: discord.Guild, v: dict):
         channel = self.vote_channel(guild, v, await db.get_config(guild.id))
-        if channel is None or not v["message_id"]:
+        if channel is None:
+            if v["message_id"] and v["status"] in ("done", "cancelled"):
+                self._pending_refresh.add(("vote", v["id"]))
+            return
+        if not v["message_id"]:
             return
         embed, view = await self.vote_message(guild, v, await db.get_proposal(v["proposal_id"]),
                                               json.loads(v["result"]) if v["result"] else None)

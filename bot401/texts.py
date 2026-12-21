@@ -673,6 +673,10 @@ T = {
     "vote_card_missing": "The card was deleted in Discord. The bot posted it again; buttons, votes and deadlines are unchanged.",
     "vote_cancelled_message": "🛑 This vote was cancelled by {user}. No result.",
     "votelog_t_key_missing": "Vote Key Problem", "votelog_t_seats": "Seats Changed During a Vote",
+    "votelog_t_channel_missing": "Vote Channel Missing",
+    "vote_channel_missing": "At least one configured channel for {kind} votes is missing. Running votes will still "
+                            "finish, and missing archive posts or card updates will be caught up once the channel is "
+                            "back.",
     "votelog_t_archive_failed": "Vote Archive Failed", "votelog_t_cancelled": "Vote Cancelled",
     "votelog_t_tie": "Run-off Tied Again", "votelog_t_admin_tie": "Admin Vote Tied",
     "vote_tie_admin": "The vote ended in a tie - there is no run-off without the 51 % rule. Archive: {link}",

@@ -38,6 +38,7 @@ class Todo18FailSafeTests(unittest.TestCase):
         c = votes.VotesCog.__new__(votes.VotesCog)
         c._error_notice, c._seat_check = {}, {}
         c._support_retry = {}
+        c._seat_lock, c._channel_missing, c._pending_refresh = asyncio.Lock(), set(), set()
         c._admin = AsyncMock()
         c.queue = AsyncMock()
         c.close_proposal = AsyncMock()
