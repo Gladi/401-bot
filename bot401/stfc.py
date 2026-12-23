@@ -163,6 +163,9 @@ def suggestions(players: Dict[int, Player], name: str, limit: int = 5, cutoff: f
     return [by_norm[h] for h in difflib.get_close_matches(normalize(name), list(by_norm), n=limit, cutoff=cutoff)]
 
 
+SERVER_HOOK = None   # async (server, Liste AllianceInfo) - jede frisch geladene Serverseite (X12: Stand mit Abrufzeit)
+
+
 class StfcPro:
     """Abrufe mit Zwischenspeicher; liefert None, wenn stfc.pro nicht erreichbar ist."""
 
@@ -198,6 +201,11 @@ class StfcPro:
             return fallback
         self._failed.pop(path, None)
         self._cache[path] = (time.monotonic(), data)
+        if SERVER_HOOK is not None and path.startswith("/servers/"):
+            try:
+                await SERVER_HOOK(int(path.rsplit("/", 1)[1]), data)
+            except Exception:                           # noqa: BLE001 - Speichern darf den Abruf nie stören
+                log.warning("Serverseite nicht gespeichert", exc_info=True)
         return data
 
     async def ranking(self, server: int = HOME_SERVER, stale_ok: bool = True) -> Optional[List[AllianceInfo]]:

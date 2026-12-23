@@ -32,7 +32,7 @@ from discord import app_commands
 from discord.ext import commands, tasks
 
 from bot401 import access, db, locks, logs, ranking as rk, rule_values as rv, sheets, stfc, suggest, territory as tt
-from bot401.cogs.draft_ranking import RankingMixin, RankQodaButton
+from bot401.cogs.draft_ranking import RankCacheButton, RankingMixin, RankQodaButton
 from bot401.cogs.setup import _channel, _role, admin_channel
 from bot401.cogs.verify import is_admin
 from bot401.texts import lang_of, t, tl, tu
@@ -241,6 +241,7 @@ STARTED = ("launching", "qoda", "running", "paused", "done", "failed")   # ein D
 RANKING_DELAY_RETRY = 3600         # stfc.pro beim Ranking nicht erreichbar: stündlich erneut (W4)
 RANKING_DELAY_PING = 12 * 3600     # ... nach 12 h Admin-Ping, danach alle 12 h
 LAUNCH_WAIT = 3600                 # Draftstart fällig, Ranking noch nicht eingefroren: 1 h später erneut
+CACHE_OFFER_AFTER = 24 * 3600      # X12: Karte „Use cached stfc.pro data“ nach 24 h Ranking-Verzug
 
 
 def short_list(items: List[str], limit: int = 30) -> str:
@@ -826,7 +827,8 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
 
     async def cog_load(self):
         self.bot.add_dynamic_items(SubmitButton, SuggestButton, QodaButton, AmendButton, MergeChoiceButton,
-                                   RankQodaButton)
+                                   RankQodaButton, RankCacheButton)
+        stfc.SERVER_HOOK = self.save_server_page          # X12: Serverseite mit Abrufzeit speichern
         self.deadlines.start()
         if self.map is None:
             self.map = tt.load_cache()
@@ -835,6 +837,8 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
 
     async def cog_unload(self):
         self.deadlines.cancel()
+        if stfc.SERVER_HOOK == self.save_server_page:
+            stfc.SERVER_HOOK = None
         for task in list(self._restart_tasks):
             task.cancel()
 
@@ -1349,6 +1353,9 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
             draft = await db.scheduled_draft_for(r["id"])
             if draft is not None and draft.get("begin_at"):
                 await db.update_draft(draft["id"], begin_at=draft["begin_at"] + shift)
+            if now - since >= CACHE_OFFER_AFTER and not r.get("cache_offer_id") and \
+                    now - (r.get("cache_offered_at") or 0) >= CACHE_OFFER_AFTER:
+                await self.offer_cache(guild, dict(r, delayed_since=since), now)    # X12
             if now - since >= RANKING_DELAY_PING and (not r["delay_pinged_at"] or
                                                      now - r["delay_pinged_at"] >= RANKING_DELAY_PING):
                 fields["delay_pinged_at"] = now

@@ -517,7 +517,7 @@ T = {
     "rank_log_missing_rosters": "Member lists missing for {tags} - fetched again at the start.",
     "rank_log_late": "Note: ranking taken later than 14 days before season start (rule 2.2.2).",
     "rank_source_auto": "on schedule", "rank_source_late": "taken when planning", "rank_source_manual": "/draft ranking",
-    "rank_source_sheet": "from the sheet",
+    "rank_source_sheet": "from the sheet", "rank_source_cache": "from saved stfc.pro data",
     "rules_first_run_next": "Version {version} of the territory rules was found on the first check.",
     "list_more": "… and {n} more",
     "rank_locked": "The selection for season **{season}** has already started - its ranking can no longer be replaced.",
@@ -555,6 +555,17 @@ T = {
     "rank_log_old_ranking_kept": "The ranking time {when} from the old command is kept: the ranking for season "
                                  "**{season}** (season start {start}) is taken then. Please plan the territory "
                                  "selection with `/draft start season_start:{date}` - the ranking stays as it is.",
+    "rank_cache_card_t": "Ranking Delayed - Use Saved Data?",
+    "rank_cache_card": "⚠️ The ranking for season **{season}** is {hours} h late: stfc.pro does not answer. The bot "
+                       "keeps trying every hour, and the territory selection start moves by the same time (rule "
+                       "1.3.4). The bot has a saved stfc.pro ranking from {when}. Use it now, or keep waiting?",
+    "rank_btn_cache_use": "Use saved data ({when})", "rank_btn_cache_wait": "Keep waiting",
+    "rank_cache_used": "🗄️ Ranking taken from the saved stfc.pro data from {when}.",
+    "rank_cache_waiting": "⏳ Keep waiting - the bot tries again every hour (asks again after 24 h).",
+    "rank_cache_gone": "The saved data could not be used - the bot keeps trying.",
+    "rank_log_cache": "🗄️ Ranking for season **{season}** taken by {user} from the saved stfc.pro data from {when} "
+                      "(stfc.pro did not answer for more than 24 h). Member lists are fetched at the start.",
+    "rank_log_cache_wait": "⏳ {user} chose to keep waiting for stfc.pro (ranking of season **{season}**).",
     "rank_log_start_waits": "⚠️ The territory selection for season **{season}** is due, but its ranking is not frozen "
                             "yet. Next try {when}.",
     "rank_plan_moved": "⚠️ The ranking of this season was frozen for the season start {old}. Keep it, or take a new "

@@ -117,6 +117,8 @@ CREATE TABLE IF NOT EXISTS vote_ballots (
     vote_id INTEGER NOT NULL, owner TEXT NOT NULL, voter_id INTEGER NOT NULL, tag TEXT NOT NULL,
     sealed TEXT NOT NULL, at REAL NOT NULL,
     PRIMARY KEY (vote_id, owner));
+CREATE TABLE IF NOT EXISTS stfc_snapshots (
+    server INTEGER PRIMARY KEY, taken_at REAL NOT NULL, payload TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS rankings (
     id INTEGER PRIMARY KEY AUTOINCREMENT, guild_id INTEGER NOT NULL, season TEXT NOT NULL, season_start REAL NOT NULL,
     ranking_at REAL, draft_at REAL, status TEXT NOT NULL DEFAULT 'planned', taken_at REAL, source TEXT,
@@ -198,7 +200,8 @@ def _async(fn):
 
 MIGRATIONS = {                                           # neue Spalten in vorhandenen Tabellen
     "rankings": {"monitor_at": "REAL", "monitor_pre": "INTEGER NOT NULL DEFAULT 0",   # W2: Überwachung bis zum Start
-                 "monitor_seen": "TEXT NOT NULL DEFAULT '[]'"},
+                 "monitor_seen": "TEXT NOT NULL DEFAULT '[]'", "cache_offer_id": "INTEGER",   # X12: Karte
+                 "cache_offered_at": "REAL"},
     "members": {"missing_since": "REAL", "verified_by": "INTEGER",
                 "pronouns": "TEXT"},                                # she/her, he/him, they/them, any (To-do 4)
     "verifications": {"kind": "TEXT NOT NULL DEFAULT 'verify'",       # verify / name (manuelle Prüfung)
@@ -1877,11 +1880,24 @@ def fill_draft_slots_sync(draft_id: int, slots: List[Tuple[int, str, int]], qoda
         return True
 
 
+def save_stfc_snapshot_sync(server: int, taken_at: float, payload: str):
+    with _conn() as conn:
+        conn.execute("INSERT INTO stfc_snapshots (server, taken_at, payload) VALUES (?, ?, ?) ON CONFLICT (server) "
+                     "DO UPDATE SET taken_at = excluded.taken_at, payload = excluded.payload", (server, taken_at, payload))
+
+
+def stfc_snapshot_sync(server: int) -> Optional[dict]:
+    """Letzte gespeicherte Serverseite von stfc.pro (übersteht einen Neustart, X12)."""
+    with _conn() as conn:
+        row = _row(conn).execute("SELECT * FROM stfc_snapshots WHERE server = ?", (server,)).fetchone()
+        return dict(row) if row else None
+
+
 # ----------------- Ranking-Datensatz je Season (2.3) -----------------
 RANKING_FIELDS = {"season", "season_start", "ranking_at", "draft_at", "status", "taken_at", "source", "entries",
                   "rosters", "missing_rosters", "rule_values", "value_sources", "qoda_a_id", "qoda_b_id", "qoda_hand",
                   "qoda_by", "excluded", "delayed_since", "delay_pinged_at", "card_message_id", "monitor_at",
-                  "monitor_pre", "monitor_seen"}
+                  "monitor_pre", "monitor_seen", "cache_offer_id", "cache_offered_at"}
 RANKING_OPEN = ("planned", "frozen")
 
 
@@ -1991,6 +2007,8 @@ draft_started_for = _async(draft_started_for_sync)
 draft_seasons = _async(draft_seasons_sync)
 scheduled_draft_for = _async(scheduled_draft_for_sync)
 fill_draft_slots = _async(fill_draft_slots_sync)
+save_stfc_snapshot = _async(save_stfc_snapshot_sync)
+stfc_snapshot = _async(stfc_snapshot_sync)
 create_ranking = _async(create_ranking_sync)
 get_ranking = _async(get_ranking_sync)
 season_ranking = _async(season_ranking_sync)

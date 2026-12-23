@@ -518,5 +518,57 @@ class Review8FlowTests(unittest.TestCase):
         self.assertEqual(c.frozen(db.get_ranking_sync(rid))[2]["hours"], 12)
 
 
+class CacheCardTests(unittest.TestCase):
+    def setUp(self):
+        db.init()
+
+    def test_after_24_hours_the_saved_page_is_offered_and_can_be_used(self):
+        from bot401 import stfc
+        c, ch = cog(None), FakeChannel()                             # stfc.pro antwortet nicht
+        page = [stfc.AllianceInfo(alliance_id=600 + i, tag=f"A{i}", name=f"N{i}", server=401, power=900 - i,
+                                  players=30) for i in range(6)]
+        c._snapshot_at = 0.0
+        asyncio.run(c.save_server_page(401, page))
+        now = time.time()
+        season = now + 20 * DAY
+        rid = db.create_ranking_sync(9001, "15", season, now - 25 * 3600, season - 10 * DAY, 9)
+        with patch.object(draft_ranking, "admin_channel", return_value=ch):
+            asyncio.run(c.due_rankings(MagicMock(id=9001), now=now))
+        self.assertIn("is 25 h late", ch.sent[-1].kw["embed"].description)
+        self.assertEqual(db.get_ranking_sync(rid)["cache_offer_id"], ch.sent[-1].id)
+        n = len(ch.sent)
+        with patch.object(draft_ranking, "admin_channel", return_value=ch):
+            asyncio.run(c.due_rankings(MagicMock(id=9001), now=now + 3700))      # nicht jede Stunde neu
+        self.assertEqual(len([m for m in ch.sent[n:] if "late" in m.kw["embed"].description]), 0)
+        i = inter(9001)
+        i.message = SimpleNamespace(id=db.get_ranking_sync(rid)["cache_offer_id"])
+        i.response.defer, i.edit_original_response = AsyncMock(), AsyncMock()
+        with forums(), patch.object(draft_ranking, "is_admin", return_value=True), \
+                patch.object(draft_ranking, "admin_channel", return_value=ch):
+            asyncio.run(c.rank_cache(i, rid, "use"))
+        r = db.get_ranking_sync(rid)
+        self.assertEqual((r["status"], r["source"]), ("frozen", "cache"))
+        self.assertEqual([e["tag"] for e in c.frozen(r)[0]][:2], ["A0", "A1"])
+        self.assertTrue(c._admin.await_args.kwargs["ping"])
+
+    def test_keep_waiting_closes_the_card(self):
+        c, ch = cog(None), FakeChannel()
+        from bot401 import stfc
+        c._snapshot_at = 0.0
+        asyncio.run(c.save_server_page(401, [stfc.AllianceInfo(alliance_id=1, tag="A0", name="x", server=401)]))
+        now = time.time()
+        rid = db.create_ranking_sync(9002, "15", now + 20 * DAY, now - 25 * 3600, None, 9)
+        with patch.object(draft_ranking, "admin_channel", return_value=ch):
+            asyncio.run(c.due_rankings(MagicMock(id=9002), now=now))
+        i = inter(9002)
+        i.message = SimpleNamespace(id=db.get_ranking_sync(rid)["cache_offer_id"])
+        i.response.edit_message = AsyncMock()
+        with patch.object(draft_ranking, "is_admin", return_value=True):
+            asyncio.run(c.rank_cache(i, rid, "wait"))
+        r = db.get_ranking_sync(rid)
+        self.assertEqual((r["status"], r["cache_offer_id"]), ("planned", None))
+        self.assertIn("Keep waiting", i.response.edit_message.await_args.kwargs["content"])
+
+
 if __name__ == "__main__":
     unittest.main()

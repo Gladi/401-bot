@@ -13,17 +13,23 @@ from typing import Dict, List, Optional, Tuple
 
 import discord
 
-from bot401 import db, logs, ranking as rk, rule_values as rv, sheets
+from bot401 import db, logs, ranking as rk, rule_values as rv, sheets, stfc
 from bot401.cogs.setup import admin_channel, forum_map
 from bot401.cogs.verify import is_admin
 from bot401.texts import t
 from bot401.util import guarded
 
 log = logging.getLogger("bot401.draft")
+
+
+def dt_text(ts: float) -> str:
+    """Zeitpunkt für Knopf-Beschriftungen (kein Discord-Zeitformat möglich): "2027-01-07 13:05 UTC"."""
+    return time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(ts))
 LATE_GRACE = 3600            # Ranking später als 1 h nach dem Termin (Regel 2.2.2) -> Hinweis im Admin-Log
 MONITOR_EVERY = 24 * 3600    # W2: zwischen Ranking und Start einmal täglich ...
 MONITOR_BEFORE = 3600        # ... und zusätzlich 1 h vor dem Start
 MONITOR_RETRY = 600          # stfc.pro nicht erreichbar bei der Prüfung vor dem Start: nach 10 Minuten erneut
+SNAPSHOT_EVERY = 600            # gespeicherte Serverseite höchstens alle 10 Minuten erneuern
 
 
 class RankQodaButton(discord.ui.DynamicItem[discord.ui.Button], template=r"b401:rank:qoda:(?P<rid>\d+)"):
@@ -59,7 +65,103 @@ class RankQodaModal(discord.ui.Modal, title="Change Qoda"):
         await self.cog.rank_qoda_submit(interaction, self.ranking_id, a, b)
 
 
+class RankCacheButton(discord.ui.DynamicItem[discord.ui.Button],
+                      template=r"b401:rank:cache:(?P<act>use|wait):(?P<rid>\d+)"):
+    """X12: Ranking seit 24 h verzögert - mit dem gespeicherten stfc.pro-Stand einfrieren oder weiter warten."""
+
+    def __init__(self, act: str, ranking_id: int, when: str = ""):
+        label = t("rank_btn_cache_use", when=when) if act == "use" else t("rank_btn_cache_wait")
+        super().__init__(discord.ui.Button(label=label[:80], emoji="🗄️" if act == "use" else "⏳",
+                                           style=discord.ButtonStyle.danger if act == "use"
+                                           else discord.ButtonStyle.secondary,
+                                           custom_id=f"b401:rank:cache:{act}:{ranking_id}"))
+        self.act, self.ranking_id = act, ranking_id
+
+    @classmethod
+    async def from_custom_id(cls, interaction: discord.Interaction, item: discord.ui.Button, match):
+        return cls(match["act"], int(match["rid"]))
+
+    @guarded
+    async def callback(self, interaction: discord.Interaction):
+        await interaction.client.get_cog("DraftCog").rank_cache(interaction, self.ranking_id, self.act)
+
+
 class RankingMixin:
+    # ---------- gespeicherter stfc.pro-Stand (X12) ----------
+    async def save_server_page(self, server: int, ranking: list):
+        if server != stfc.HOME_SERVER or time.time() - getattr(self, "_snapshot_at", 0.0) < SNAPSHOT_EVERY:
+            return
+        self._snapshot_at = time.time()
+        payload = json.dumps([{"alliance_id": a.alliance_id, "tag": a.tag, "name": a.name, "server": a.server,
+                               "power": a.power, "rank": a.rank, "players": a.players} for a in ranking])
+        await db.save_stfc_snapshot(server, time.time(), payload)
+
+    @staticmethod
+    async def cached_server_page() -> Tuple[Optional[Dict[str, "stfc.AllianceInfo"]], Optional[float]]:
+        row = await db.stfc_snapshot(stfc.HOME_SERVER)
+        if row is None:
+            return None, None
+        try:
+            ranking = [stfc.AllianceInfo(**a) for a in json.loads(row["payload"])]
+        except (ValueError, TypeError):
+            return None, None
+        return (stfc.by_tag(ranking) if ranking else None), row["taken_at"]
+
+    async def offer_cache(self, guild: discord.Guild, ranking: dict, now: float) -> bool:
+        """Karte nach 24 h Verzug (einmal je 24 h), nur wenn ein gespeicherter Stand da ist. True = gepostet."""
+        found, taken_at = await self.cached_server_page()
+        if not found:
+            return False
+        channel = admin_channel(guild, await db.get_config(guild.id))
+        if channel is None:
+            return False
+        when = f"<t:{int(taken_at)}:f>"
+        view = discord.ui.View(timeout=None)
+        stamp = dt_text(taken_at)
+        view.add_item(RankCacheButton("use", ranking["id"], stamp))
+        view.add_item(RankCacheButton("wait", ranking["id"]))
+        try:
+            msg = await channel.send(embed=logs.embed(t("rank_cache_card_t"), logs.ORANGE, [], description=t(
+                "rank_cache_card", season=ranking["season"], when=when,
+                hours=int((now - (ranking.get("delayed_since") or ranking["ranking_at"])) // 3600))), view=view)
+        except discord.HTTPException as exc:
+            log.warning("Cache-Karte nicht gepostet: %s", exc)
+            return False
+        await db.update_ranking(ranking["id"], cache_offer_id=msg.id, cache_offered_at=now)
+        return True
+
+    async def rank_cache(self, interaction: discord.Interaction, ranking_id: int, act: str):
+        if not is_admin(interaction.user, await db.get_config(interaction.guild_id)):
+            await interaction.response.send_message(t("admin_only"), ephemeral=True)
+            return
+        row = await db.get_ranking(ranking_id)
+        mid = getattr(interaction.message, "id", None)
+        if row is None or row["status"] != "planned" or not row.get("cache_offer_id") or \
+                (mid is not None and mid != row["cache_offer_id"]):
+            await interaction.response.send_message(t("rank_card_closed"), ephemeral=True)
+            return
+        if not await db.update_ranking(ranking_id, only_if={"cache_offer_id": row["cache_offer_id"]},
+                                       cache_offer_id=None):
+            await interaction.response.send_message(t("rank_card_closed"), ephemeral=True)
+            return
+        if act == "wait":
+            await interaction.response.edit_message(view=None, content=t("rank_cache_waiting"))
+            await self._admin(interaction.guild, t("rank_log_cache_wait", season=row["season"],
+                                                   user=interaction.user.mention))
+            return
+        await interaction.response.defer()
+        found, taken_at = await self.cached_server_page()
+        frozen = await self.freeze_season(interaction.guild, row, "cache", by=interaction.user.id,
+                                          found=found) if found else None
+        if frozen is None:
+            await db.update_ranking(ranking_id, cache_offer_id=row["cache_offer_id"])
+            await interaction.followup.send(t("rank_cache_gone"), ephemeral=True)
+            return
+        await interaction.edit_original_response(view=None, content=t("rank_cache_used",
+                                                                      when=f"<t:{int(taken_at)}:f>"))
+        await self._admin(interaction.guild, t("rank_log_cache", season=row["season"], user=interaction.user.mention,
+                                               when=f"<t:{int(taken_at)}:f>"), ping=True)
+
     async def season_values(self, guild_id: int, season_start: float) -> Tuple[dict, Dict[str, int], List[str]]:
         rc = self.bot.get_cog("RulesCog")
         if rc is None:
@@ -76,17 +178,18 @@ class RankingMixin:
             return []
 
     async def freeze_season(self, guild: discord.Guild, ranking: dict, source: str,
-                            by: Optional[int] = None) -> Optional[dict]:
+                            by: Optional[int] = None, found: Optional[dict] = None) -> Optional[dict]:
         """Friert das Ranking dieser Season ein. None = stfc.pro nicht erreichbar (nichts geändert).
         source: auto (Termin), late (beim Planen nachgezogen), manual (/draft ranking), sheet (Rückfall)."""
         rename_cog = self.bot.get_cog("RenameCog")
         pro = getattr(rename_cog, "pro", None)
         if pro is None:
             return None
-        try:
-            found = await pro.alliances(stale_ok=False)
-        except Exception:                                   # noqa: BLE001
-            found = None
+        if found is None:                                   # found: gespeicherter Stand (X12, nur auf Admin-Klick)
+            try:
+                found = await pro.alliances(stale_ok=False)
+            except Exception:                               # noqa: BLE001
+                found = None
         if not found:
             return None
         id_items = [(a.alliance_id, a.tag, a.name if isinstance(getattr(a, "name", None), str) else a.tag)
