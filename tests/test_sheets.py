@@ -61,7 +61,7 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(errors, [])
         self.assertEqual(types, sheets.DEFAULT_TYPES)
         self.assertEqual(settings, {"sync_minutes": 10, "unrepresented_days": 7, "inactive_days": 14,
-                                    "answer_days": 7, "closed_delete_days": 21, "draft_hours": 16, "draft_lead_days": 10, "draft_remind_hours": 8,
+                                    "answer_days": 7, "closed_delete_days": 21, "draft_lead_days": 10, "draft_remind_hours": 8,
                                     "vote_min_members": 10, "vote_discussion_days": 4, "vote_min_support": 5, "vote_min_margin": 3,
                                     "vote_gap_days": 7,
                                     "rules_roe_votes": 1, "rules_territory_votes": 1})

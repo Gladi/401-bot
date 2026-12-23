@@ -255,6 +255,7 @@ class NoPickTests(unittest.TestCase):
             map=MagicMock(),
             hours=MagicMock(return_value=16),
             remind_at=MagicMock(return_value=None),
+            check_remind=AsyncMock(return_value=None),
             post_turn=AsyncMock(),
             write_sheet=AsyncMock(),
             _admin=AsyncMock(),

@@ -49,7 +49,6 @@ SETTINGS = {   # Name im Sheet -> (Schlüssel, Standard, kleinster, größter We
     "Reports: close after inactive days": ("inactive_days", 14, 4, 365),
     "Resolve request: agreed after days": ("answer_days", 7, 2, 60),
     "Closed reports: delete after days": ("closed_delete_days", 21, 1, 365),
-    "Territory draft: hours per turn": ("draft_hours", 16, 1, 72),
     "Territory draft: starts days before season": ("draft_lead_days", 10, 1, 60),     # Regel 1.3.4
     "Territory draft: reminder after hours": ("draft_remind_hours", 8, 1, 72),
     "Votes: minimum alliance members (in game)": ("vote_min_members", 10, 1, 1000),
@@ -63,6 +62,8 @@ SETTINGS = {   # Name im Sheet -> (Schlüssel, Standard, kleinster, größter We
 SETTING_RENAMES = {   # alter Name im Sheet -> neuer (der Bot benennt die Zeile beim nächsten Abgleich um)
     "Votes: minimum verified members": "Votes: minimum alliance members (in game)",
 }
+# Zeilen, die nicht mehr gelten: still ignoriert, nicht neu angelegt (2.2: Stunden je Zug kommen aus Regel 4.3)
+SETTINGS_RETIRED = {"Territory draft: hours per turn"}
 DEFAULT_SHEET_NAMES = {"Sheet1", "Tabellenblatt1", "Tabelle1", "Feuille 1", "Hoja 1", "Foglio1", "Blad1", "Лист1"}
 MAX_TYPES = 25                                                        # Grenze eines Discord-Auswahlfelds
 TAG_RE = re.compile(r"^[^\W_]{1,6}$")   # Buchstaben/Ziffern, auch Ø, Ä …
@@ -162,6 +163,8 @@ def parse_config(rows: List[List[str]]) -> Tuple[List[str], Dict[str, int], List
         key, value = cells[4].strip(), cells[5].strip()
         if key:
             key = next((new for old, new in SETTING_RENAMES.items() if _norm(old) == _norm(key)), key)
+            if any(_norm(old) == _norm(key) for old in SETTINGS_RETIRED):
+                continue
             match = next((v for k, v in SETTINGS.items() if _norm(k) == _norm(key)), None)
             if match is None:
                 errors.append(f"{CONFIG} row {number}: unknown setting \"{key}\"")

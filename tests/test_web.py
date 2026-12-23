@@ -452,7 +452,7 @@ class TranslationTests(unittest.TestCase):
     def test_guide_matches_code(self):
         """Zahlen, Fristen und Knopfnamen der englischen Anleitung wie im Code (Drift-Schutz)."""
         import re
-        from bot401 import counting, games, settings as st, sheets, territory as tt, votes as vt
+        from bot401 import counting, games, rule_values, settings as st, sheets, territory as tt, votes as vt
         from bot401.cogs import reports, verify
         from bot401.texts import T
         from web401 import guide
@@ -465,7 +465,7 @@ class TranslationTests(unittest.TestCase):
                         f"{verify.REJECT_HOURS} hours", f"up to {reports.MAX_FILES} screenshots",
                         f"after {s['unrepresented_days']} days", f"within {s['answer_days']} days",
                         f"reminder {reports.NOTICE_DAYS} days before", f"{s['inactive_days']} days without activity",
-                        f"after {s['closed_delete_days']} days", f"{s['draft_hours']} hours",
+                        f"after {s['closed_delete_days']} days", f"{rule_values.DEFAULTS['hours']} hours",
                         f"After {s['draft_remind_hours']} hours", f"{s['vote_min_members']} members",
                         f"{vt.DISCUSSION_DAYS} days", f"at least {vt.MIN_SUPPORT} supporters",
                         f"at least {vt.MIN_MARGIN} more", f"{vt.VOTE_DAYS} days", f"{int(vt.QUORUM * 100)} % turnout",

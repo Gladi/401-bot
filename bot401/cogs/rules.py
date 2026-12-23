@@ -21,8 +21,8 @@ import discord
 from discord import app_commands
 from discord.ext import commands, tasks
 
-from bot401 import ai, db, logs, rules as rl
-from bot401.cogs.setup import _channel, admin_channel
+from bot401 import ai, db, logs, rule_values as rv, rules as rl
+from bot401.cogs.setup import _channel, _role, admin_channel
 from bot401.cogs.verify import is_admin
 from bot401.texts import t
 from bot401.util import loop_safe, plain
@@ -35,6 +35,47 @@ LANG_CHOICES = [app_commands.Choice(name=n, value=v) for v, n in
                  ("off", "off"))]
 RETRY = 3600                    # fehlgeschlagene Übersetzung frühestens nach einer Stunde erneut
 ARCHIVE_TAG = "Rules"
+DAY = 86400
+RANKING_BEFORE = 14 * DAY       # Regel 2.2.2 (fest im Code, 2.1)
+STARTED = ("launching", "qoda", "running", "paused", "done", "failed")
+
+
+def when_ts(when: str) -> Optional[float]:
+    """drafts.start_date (JJJJMMTTHHMM, UTC) -> Zeitstempel."""
+    try:
+        return dt.datetime.strptime(when, "%Y%m%d%H%M").replace(tzinfo=dt.timezone.utc).timestamp()
+    except (TypeError, ValueError):
+        return None
+
+
+def source_of(row: dict) -> Tuple[str, Optional[int]]:
+    """Herkunft einer Fassung aus ihrem Vermerk: (import/vote/edit/restore, Vorschlags-ID)."""
+    reason = row.get("reason") or ""
+    if row["version"] == 1:
+        return "import", None
+    if reason.startswith("vote #"):
+        number = reason[6:].split(":", 1)[0]
+        return "vote", int(number) if number.isdigit() else None
+    if reason.startswith("restore of"):
+        return "restore", None
+    return "edit", None
+
+
+class ApplyNowButton(discord.ui.DynamicItem[discord.ui.Button],
+                     template=r"b401:rules:now:(?P<rs>[a-z]+):(?P<v>\d+)"):
+    """Admin-Log "applies from the next season": Knopf "Apply now (rule 1.4)" (nur Admins, geloggt)."""
+
+    def __init__(self, ruleset: str, version: int):
+        super().__init__(discord.ui.Button(label=t("rules_btn_apply_now"), style=discord.ButtonStyle.danger,
+                                           custom_id=f"b401:rules:now:{ruleset}:{version}"))
+        self.ruleset, self.version = ruleset, version
+
+    @classmethod
+    async def from_custom_id(cls, interaction: discord.Interaction, item: discord.ui.Button, match):
+        return cls(match["rs"], int(match["v"]))
+
+    async def callback(self, interaction: discord.Interaction):
+        await interaction.client.get_cog("RulesCog").apply_now(interaction, self.ruleset, self.version)
 
 
 def split_text(text: str, limit: int) -> List[str]:
@@ -107,10 +148,13 @@ class RulesCog(commands.GroupCog, group_name="rules", group_description="Rule se
         super().__init__()
 
     async def cog_load(self):
+        self.bot.add_dynamic_items(ApplyNowButton)
         self.retry_translations.start()
+        self.reconcile.start()
 
     async def cog_unload(self):
         self.retry_translations.cancel()
+        self.reconcile.cancel()
 
     def lock(self, guild_id: int, ruleset: str) -> asyncio.Lock:
         return self._busy.setdefault((guild_id, ruleset), asyncio.Lock())
@@ -260,7 +304,228 @@ class RulesCog(commands.GroupCog, group_name="rules", group_description="Rule se
                           reason: str) -> Tuple[int, bool, str]:
         version = await db.add_rule_version(guild.id, ruleset, rl.dumps(blocks), by, reason)
         ok, text = await self.publish(guild, ruleset)
+        await self.watch(guild, ruleset)
         return version, ok, text
+
+    # ---------- Regelwerte (2.1) und Gültigkeit (2.4) ----------
+    async def season_estimate(self, guild_id: int) -> Optional[float]:
+        """Season-Start (2.4): aus der geplanten/laufenden Gebietswahl; sonst Ranking-Termin + 14 Tage; sonst letzter
+        Season-Start + 12 Wochen. None = nichts bekannt."""
+        current, last = await db.season_dates(guild_id)
+        if current and (ts := when_ts(current)):
+            return ts
+        config = await db.get_config(guild_id)
+        try:
+            if config.get("ranking_at"):
+                return float(config["ranking_at"]) + RANKING_BEFORE
+        except ValueError:
+            pass
+        if last and (ts := when_ts(last)):
+            return rv.next_season(ts, time.time())
+        return None
+
+    @staticmethod
+    def _values(row: Optional[dict]) -> Optional[dict]:
+        if not row or not row.get("rule_values"):
+            return None
+        try:
+            return json.loads(row["rule_values"])
+        except ValueError:
+            return None
+
+    async def annotate(self, guild: discord.Guild, ruleset: str, row: dict, previous: Optional[dict],
+                       report: bool = True) -> dict:
+        """Eine Fassung auswerten (Herkunft, Abstimmungsbeginn, gelesene Werte, Urteil) und - wenn report - die
+        Änderung gegenüber der vorigen im Admin-Log melden. Gibt die gespeicherten Felder zurück."""
+        source, proposal = source_of(row)
+        vote_id, vote_start = (await db.proposal_vote_start(guild.id, proposal)) if proposal else (None, None)
+        if vote_start is None:
+            vote_start = row["created_at"]          # /rules edit, restore: zählt wie eine Abstimmung ab jetzt (R12)
+        fields = {"source": source, "vote_id": vote_id, "vote_start": vote_start, "checked": 1}
+        blocks, before = rl.loads(row["blocks"]), rl.loads(previous["blocks"]) if previous else []
+        changes, unreadable = [], []
+        if ruleset == "territory":
+            old = self._values(previous) if previous else None
+            values, unreadable = rv.read_all(blocks, old)
+            fields.update(rule_values=json.dumps(values), unreadable=json.dumps(unreadable),
+                          vote_days=(old or rv.DEFAULTS)["vote_days"])
+            if old is not None:
+                changes = [(n, old.get(n, rv.DEFAULTS[n]), values[n]) for n in rv.KEY_OF if old.get(n) != values[n]]
+            if changes and source != "import":
+                season = rv.next_season(await self.season_estimate(guild.id), row["created_at"])
+                fields["season_start"] = season
+                if season is not None:
+                    fields["verdict"] = "season" if rv.in_time(vote_start, season, fields["vote_days"]) else "next"
+        await db.update_rule_version(guild.id, ruleset, row["version"], **fields)
+        row.update(fields)
+        if report and previous is not None:
+            await self.report_change(guild, ruleset, row, before, blocks, changes, unreadable)
+        return fields
+
+    async def report_change(self, guild: discord.Guild, ruleset: str, row: dict, before: List[dict],
+                            blocks: List[dict], changes: List[tuple], unreadable: List[str]):
+        """Admin-Log zu einer neuen Fassung (2.1/2.4). Angenommene Abstimmung: andere Änderungen mit Admin-Ping
+        "check whether the bot needs an update"; /rules edit und restore: nur Info."""
+        keys = [k for k in rv.changed_keys(before, blocks)
+                if not rl.admin_only(ruleset, blocks, k) and not rl.admin_only(ruleset, before, k)]
+        if not keys:
+            return
+        old_text = {b["key"]: b["text"] for b in before}
+        new_text = {b["key"]: b["text"] for b in blocks}
+        changed_names = {n for n, *_ in changes}
+        unreadable = [n for n in unreadable if rv.KEY_OF[n] in keys]       # nur in geänderten Abschnitten melden
+        lines, other, loud = [], [], row["source"] == "vote"
+        for key in keys:
+            name = rv.WATCHED.get(key) if ruleset == "territory" else None
+            if name and name in unreadable and key in new_text:
+                lines.append(t("rules_value_unreadable", rule=key, what=t(f"rules_value_{name}"),
+                               old=rv.fmt(name, (self._values(row) or rv.DEFAULTS)[name])))
+                loud = True
+                continue
+            if name and key in old_text and key in new_text and \
+                    rv.residue(name, old_text[key]) == rv.residue(name, new_text[key]) and name in changed_names:
+                continue                                  # nur der gelesene Wert hat sich geändert
+            other.append(key)
+        for name, old, new in changes:
+            if name in unreadable:
+                continue
+            lines.append(t("rules_value_changed", rule=rv.KEY_OF[name], what=t(f"rules_value_{name}"),
+                           old=rv.fmt(name, old), new=rv.fmt(name, new)) + " " + self.verdict_text(row))
+        if other:
+            lines.append(t("rules_check_update" if row["source"] == "vote" else "rules_changed_info",
+                           keys=", ".join(other)))
+        view = None
+        if row.get("verdict") == "next":
+            view = discord.ui.View(timeout=None)
+            view.add_item(ApplyNowButton(ruleset, row["version"]))
+        await self._admin_text(guild, "\n".join(lines), ping=loud and (bool(other) or bool(unreadable)) or
+                               row.get("verdict") == "next", view=view, version=row["version"], ruleset=ruleset)
+
+    @staticmethod
+    def verdict_text(row: dict) -> str:
+        season = row.get("season_start")
+        if row.get("verdict") == "season":
+            return t("rules_applies_season", day=f"<t:{int(season)}:D>")
+        if row.get("verdict") == "next":
+            return t("rules_applies_next", start=f"<t:{int(row['vote_start'])}:D>", days=row.get("vote_days"),
+                     day=f"<t:{int(season)}:D>")
+        return t("rules_applies_unknown")
+
+    async def _admin_text(self, guild: discord.Guild, text: str, ping: bool = False, view=None,
+                          version: Optional[int] = None, ruleset: str = "territory"):
+        config = await db.get_config(guild.id)
+        channel = admin_channel(guild, config)
+        if channel is None or not text:
+            return
+        role = _role(guild, config, "admin") if ping else None
+        title = t("ruleslog_t_values", ruleset=rl.RULESETS[ruleset][0], version=version or "?")
+        try:
+            kwargs = {"view": view} if view is not None else {}
+            await channel.send(content=role.mention if role is not None else None,
+                               embed=logs.embed(title, logs.ORANGE if ping else logs.BLUE, [], description=text[:4000]),
+                               allowed_mentions=discord.AllowedMentions(roles=True) if role is not None else NONE,
+                               **kwargs)
+        except discord.HTTPException as exc:
+            log.warning("Admin-Kanal nicht beschreibbar: %s", exc)
+
+    async def watch(self, guild: discord.Guild, ruleset: str):
+        """Alle noch nicht ausgewerteten Fassungen der Reihe nach auswerten (nach jeder neuen Fassung und beim Start,
+        damit auch Fassungen älteren Codes erfasst werden). Erster Lauf überhaupt: still, danach eine Übersicht."""
+        async with self.lock(guild.id, "watch:" + ruleset):
+            rows = await db.rule_versions_full(guild.id, ruleset)
+            if not rows:
+                return
+            first = all(not r.get("checked") for r in rows)
+            for i, row in enumerate(rows):
+                if row.get("checked"):
+                    continue
+                await self.annotate(guild, ruleset, row, rows[i - 1] if i else None, report=not first)
+            if first and ruleset == "territory":
+                await self._admin_text(guild, await self.overview(guild.id, rows), version=rows[-1]["version"])
+            self.bot.dispatch("rule_values_changed", guild, ruleset)
+
+    async def overview(self, guild_id: int, rows: Optional[List[dict]] = None) -> str:
+        rows = rows or await db.rule_versions_full(guild_id, "territory")
+        latest = self._values(rows[-1]) or rv.DEFAULTS
+        lines = [t("rules_values_read"), *(f"- {rv.KEY_OF[n]} {t(f'rules_value_{n}')}: {rv.fmt(n, latest[n])}"
+                                           for n in rv.KEY_OF)]
+        season = await self.season_estimate(guild_id)
+        if season is not None:
+            values, _src, notes = await self.season_values(guild_id, season, rows)
+            lines.append(t("rules_values_season", day=f"<t:{int(season)}:D>"))
+            lines += [f"- {rv.KEY_OF[n]} {t(f'rules_value_{n}')}: {rv.fmt(n, values[n])}" for n in rv.KEY_OF
+                      if values[n] != latest[n]] or [t("rules_values_same")]
+            lines += notes
+        return "\n".join(lines)
+
+    async def season_values(self, guild_id: int, season_start: Optional[float] = None,
+                            rows: Optional[List[dict]] = None) -> Tuple[dict, Dict[str, int], List[str]]:
+        """Für die Season gültige Werte (2.4): (Werte, Wert -> Fassung, Hinweise für Admins). Ohne Season-Start
+        (nichts bekannt): die Werte des aktuellen Texts."""
+        rows = rows if rows is not None else await db.rule_versions_full(guild_id, "territory")
+        versions = [dict(r, values=self._values(r) or {}) for r in rows]
+        if not versions:
+            return dict(rv.DEFAULTS), {}, []
+        if season_start is None:
+            return dict(rv.DEFAULTS, **versions[-1]["values"]), {n: versions[-1]["version"] for n in rv.KEY_OF}, []
+        values, source = rv.effective(versions, season_start)
+        notes = [t("rules_kept_valid", version=v["version"], day=f"<t:{int(season_start)}:D>")
+                 for v in versions[1:] if v.get("verdict") == "season" and not v.get("apply_now_at")
+                 and v["created_at"] < season_start and v.get("vote_start") is not None
+                 and not rv.in_time(v["vote_start"], season_start, v.get("vote_days") or rv.DEFAULTS["vote_days"])]
+        return values, source, notes
+
+    async def value(self, guild_id: int, name: str):
+        """Ein für die kommende/laufende Season gültiger Wert (Schätzung des Season-Starts nach 2.4)."""
+        values, _src, _notes = await self.season_values(guild_id, await self.season_estimate(guild_id))
+        return values[name]
+
+    async def apply_now(self, interaction: discord.Interaction, ruleset: str, version: int):
+        """"Apply now (rule 1.4)": eine zu spät begonnene Änderung gilt schon für die kommende Season. Nur Admins;
+        gesperrt ab dem ersten tatsächlichen Start der Gebietswahl dieser Season bis zum Season-Start."""
+        guild = interaction.guild
+        if guild is None or not is_admin(interaction.user, await db.get_config(guild.id)):
+            await interaction.response.send_message(t("admin_only"), ephemeral=True)
+            return
+        row = await db.rule_version(guild.id, ruleset, version)
+        if row is None or row.get("verdict") != "next" or row.get("apply_now_at"):
+            await interaction.response.send_message(t("rules_apply_now_gone"), ephemeral=True)
+            return
+        season = row.get("season_start")
+        if season and time.time() >= season:
+            await interaction.response.send_message(t("rules_apply_now_gone"), ephemeral=True)
+            return
+        if season and await db.draft_started_for(guild.id, dt.datetime.fromtimestamp(
+                season, dt.timezone.utc).strftime("%Y%m%d%H%M"), STARTED):
+            await interaction.response.send_message(t("rules_apply_now_locked"), ephemeral=True)
+            return
+        if not await db.update_rule_version(guild.id, ruleset, version, only_if={"apply_now_at": None},
+                                            apply_now_at=time.time(), apply_now_by=interaction.user.id):
+            await interaction.response.send_message(t("rules_apply_now_gone"), ephemeral=True)
+            return
+        embed = interaction.message.embeds[0] if interaction.message and interaction.message.embeds else None
+        if embed is not None:
+            logs.add_status(embed, t("rules_apply_now_done", user=interaction.user.mention))
+        await interaction.response.edit_message(embed=embed, view=None)
+        await self._admin_text(guild, t("rules_apply_now_log", user=interaction.user.mention, version=version,
+                                        day=f"<t:{int(season)}:D>" if season else "?"), version=version,
+                               ruleset=ruleset)
+        self.bot.dispatch("rule_values_changed", guild, ruleset)
+
+    @tasks.loop(count=1)
+    @loop_safe
+    async def reconcile(self):
+        """Beim Start: Fassungen, die noch niemand ausgewertet hat (z. B. vom alten Code übernommen), abgleichen."""
+        for guild in self.bot.guilds:
+            for ruleset in rl.RULESETS:
+                try:
+                    await self.watch(guild, ruleset)
+                except Exception:                                   # noqa: BLE001 - ein Server darf nicht stören
+                    log.exception("Regel-Abgleich fehlgeschlagen (%s, %s)", guild.id, ruleset)
+
+    @reconcile.before_loop
+    async def _before_reconcile(self):
+        await self.bot.wait_until_ready()
 
     async def apply_vote(self, guild: discord.Guild, change: dict, title: str, proposal_id: int) -> Tuple[bool, str]:
         """Angenommene Regeländerung übernehmen. (ok, Text für Archiv/Admins)."""
@@ -379,6 +644,7 @@ class RulesCog(commands.GroupCog, group_name="rules", group_description="Rule se
             await self._admin(i.guild, logs.embed(t("ruleslog_t_import"), logs.BLUE, [
                 (t("ruleslog_f_ruleset"), ruleset.name, True), (t("ruleslog_f_version"), str(version), True),
                 (t("rolelog_f_by"), i.user.mention, True)]))
+            await self.watch(i.guild, ruleset.value)
             return t("rules_imported", version=version, ruleset=ruleset.name)
         await interaction.followup.send(embed=e, view=Confirm(interaction.user.id, run), ephemeral=True)
 

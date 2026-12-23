@@ -226,6 +226,11 @@ MIGRATIONS = {                                           # neue Spalten in vorha
               "reminder_id": "INTEGER",           # Erinnerung im Abstimmungskanal (letzte)
               "reminder_ids": "TEXT",             # alle Erinnerungsnachrichten (JSON-Liste), beim Ende gelöscht (6.2)
               "draft_restart_id": "INTEGER"},     # Verknüpfung zur Gebietswahl (Neustart-Abstimmung)
+    # Regelwerte und Gültigkeit je Fassung (2.1/2.4): Herkunft (import/vote/edit/restore), Abstimmungsbezug und -beginn,
+    # Urteil beim Übernehmen (season/next), gelesene Werte (JSON), nicht lesbare, abgeglichen, "Apply now" (1.4)
+    "rule_versions": {"source": "TEXT", "vote_id": "INTEGER", "vote_start": "REAL", "vote_days": "INTEGER",
+                      "verdict": "TEXT", "season_start": "REAL", "rule_values": "TEXT", "unreadable": "TEXT",
+                      "checked": "INTEGER", "apply_now_at": "REAL", "apply_now_by": "INTEGER"},
 }
 
 
@@ -1745,6 +1750,62 @@ def rule_version_sync(guild_id: int, ruleset: str, version: Optional[int] = None
         return dict(row) if row else None
 
 
+RULE_VERSION_FIELDS = {"source", "vote_id", "vote_start", "vote_days", "verdict", "season_start", "rule_values",
+                       "unreadable", "checked", "apply_now_at", "apply_now_by"}
+
+
+def update_rule_version_sync(guild_id: int, ruleset: str, version: int, only_if: Optional[dict] = None,
+                             **fields) -> bool:
+    bad = set(fields) - RULE_VERSION_FIELDS
+    if bad:
+        raise ValueError(bad)
+    where, args = "guild_id = ? AND ruleset = ? AND version = ?", [guild_id, ruleset, version]
+    for key, value in (only_if or {}).items():
+        if key not in RULE_VERSION_FIELDS:
+            raise ValueError(key)
+        where += f" AND {key} IS ?"
+        args.append(value)
+    with _conn() as conn:
+        return conn.execute(f"UPDATE rule_versions SET {', '.join(f'{k} = ?' for k in fields)} WHERE {where}",
+                            (*fields.values(), *args)).rowcount > 0
+
+
+def rule_versions_full_sync(guild_id: int, ruleset: str) -> List[dict]:
+    """Alle Fassungen samt Inhalt und Gültigkeitsangaben, aufsteigend."""
+    with _conn() as conn:
+        return [dict(r) for r in _row(conn).execute(
+            "SELECT * FROM rule_versions WHERE guild_id = ? AND ruleset = ? ORDER BY version", (guild_id, ruleset))]
+
+
+def proposal_vote_start_sync(guild_id: int, proposal_id: int) -> Tuple[Optional[int], Optional[float]]:
+    """Abstimmung zu einem Vorschlag: (erste Abstimmungs-ID, frühester Beginn) - eine Stichwahl zählt mit dem Beginn
+    der ursprünglichen Abstimmung."""
+    with _conn() as conn:
+        row = conn.execute("SELECT MIN(id), MIN(start_at) FROM votes WHERE guild_id = ? AND proposal_id = ?",
+                           (guild_id, proposal_id)).fetchone()
+        return (row[0], row[1]) if row and row[0] is not None else (None, None)
+
+
+def season_dates_sync(guild_id: int) -> Tuple[Optional[str], Optional[str]]:
+    """(Season-Start der geplanten/laufenden Gebietswahl, Season-Start der letzten Gebietswahl überhaupt) als
+    JJJJMMTTHHMM oder None."""
+    with _conn() as conn:
+        current = conn.execute("SELECT start_date FROM drafts WHERE guild_id = ? AND status IN ('scheduled', "
+                               "'launching', 'qoda', 'running', 'paused', 'failed') ORDER BY id DESC LIMIT 1",
+                               (guild_id,)).fetchone()
+        last = conn.execute("SELECT start_date FROM drafts WHERE guild_id = ? AND start_date != '' "
+                            "ORDER BY start_date DESC LIMIT 1", (guild_id,)).fetchone()
+        return (current[0] if current and current[0] else None), (last[0] if last else None)
+
+
+def draft_started_for_sync(guild_id: int, start_date: str, statuses) -> bool:
+    """Hat eine Gebietswahl für diesen Season-Start (JJJJMMTTHHMM) schon tatsächlich begonnen?"""
+    with _conn() as conn:
+        return conn.execute(f"SELECT 1 FROM drafts WHERE guild_id = ? AND start_date = ? AND status IN "
+                            f"({', '.join('?' * len(statuses))}) LIMIT 1",
+                            (guild_id, start_date, *statuses)).fetchone() is not None
+
+
 def rule_versions_sync(guild_id: int, ruleset: str) -> List[dict]:
     with _conn() as conn:
         return [dict(r) for r in _row(conn).execute(
@@ -1781,6 +1842,11 @@ def delete_rule_posts_sync(guild_id: int, ruleset: str, lang: str) -> bool:
 add_rule_version = _async(add_rule_version_sync)
 rule_version = _async(rule_version_sync)
 rule_versions = _async(rule_versions_sync)
+update_rule_version = _async(update_rule_version_sync)
+rule_versions_full = _async(rule_versions_full_sync)
+proposal_vote_start = _async(proposal_vote_start_sync)
+season_dates = _async(season_dates_sync)
+draft_started_for = _async(draft_started_for_sync)
 rule_posts = _async(rule_posts_sync)
 set_rule_posts = _async(set_rule_posts_sync)
 delete_rule_posts = _async(delete_rule_posts_sync)

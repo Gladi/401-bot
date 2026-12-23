@@ -31,7 +31,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands, tasks
 
-from bot401 import access, db, locks, logs, sheets, stfc, suggest, territory as tt
+from bot401 import access, db, locks, logs, rule_values as rv, sheets, stfc, suggest, territory as tt
 from bot401.cogs.setup import _channel, _role, admin_channel, forum_map
 from bot401.cogs.verify import is_admin
 from bot401.texts import lang_of, t, tl, tu
@@ -769,6 +769,8 @@ class DraftCog(commands.GroupCog, group_name="draft", group_description="Territo
         self._restart_tasks: set = set()              # Hintergrund-Tasks für Senats-Neustarts (2d)
         self._restart_vote_ids: set = set()           # Dedup laufender Neustart-Tasks je vote_id (2d)
         self._health_at: Dict[int, float] = {}        # letzter Auflösungs-/Fusions-Check je Guild (b2)
+        self.rule_hours: Optional[int] = None          # Regel 4.3 (2.2), aus RulesCog
+        self._rules_at: Dict[int, float] = {}         # letzter Abgleich der Regelwerte je Guild
         super().__init__()
 
     async def cog_load(self):
@@ -795,7 +797,32 @@ class DraftCog(commands.GroupCog, group_name="draft", group_description="Territo
         return self.bot.get_cog("SheetCog")
 
     def hours(self) -> int:
-        return (self.sheet.settings if self.sheet else {}).get("draft_hours", 16)
+        """Stunden je Zug aus Regel 4.3 (für die Season gültiger Wert, 2.2/2.4) - das Sheet-Feld entfällt."""
+        return self.rule_hours or rv.DEFAULTS["hours"]
+
+    async def refresh_rule_values(self, guild: discord.Guild):
+        rc = self.bot.get_cog("RulesCog")
+        if rc is None:
+            return
+        try:
+            self.rule_hours = int(await rc.value(guild.id, "hours"))
+        except Exception:                                   # noqa: BLE001 - alter Wert bleibt
+            log.exception("Regelwerte nicht gelesen")
+
+    @commands.Cog.listener()
+    async def on_rule_values_changed(self, guild: discord.Guild, ruleset: str):
+        if ruleset == "territory":
+            await self.refresh_rule_values(guild)
+
+    async def check_remind(self, guild: discord.Guild, draft_id: int) -> Optional[float]:
+        """remind_at(); liegt die Erinnerung nicht vor dem Zugende, einmal je Draft eine Admin-Meldung (2.2)."""
+        at = self.remind_at()
+        if at is None:
+            config = await db.get_config(guild.id)
+            if config.get("draft_remind_warned") != str(draft_id):
+                await db.set_config(guild.id, {"draft_remind_warned": str(draft_id)})
+                await self._admin(guild, t("draft_log_remind_too_late", remind=self.remind_hours(), hours=self.hours()))
+        return at
 
     # ---------- Daten ----------
     async def load_map(self, refresh: bool = False) -> Optional[tt.TerritoryMap]:
@@ -2071,7 +2098,7 @@ class DraftCog(commands.GroupCog, group_name="draft", group_description="Territo
                         deadline = time.time() + self.hours() * HOUR
                         if not await db.update_slot(draft_id, slot["rank"], only_if={"status": "waiting"},
                                                     status="active", deadline=deadline, qoda=role,
-                                                    count=possible, remind_at=self.remind_at()):
+                                                    count=possible, remind_at=await self.check_remind(guild, draft_id)):
                             return
                         action = ("turn", (draft, slot["rank"], await db.draft_slots(draft_id),
                                            possible < rank_count, unavoidable and bool(possible)))
@@ -2099,7 +2126,7 @@ class DraftCog(commands.GroupCog, group_name="draft", group_description="Territo
                     deadline = time.time() + self.hours() * HOUR
                     if not await db.update_slot(draft_id, slot["rank"], only_if={"status": "waiting"},
                                                 status="active", deadline=deadline, qoda=role,
-                                                count=possible, remind_at=self.remind_at()):
+                                                count=possible, remind_at=await self.check_remind(guild, draft_id)):
                         return
                     fresh_slots = await db.draft_slots(draft_id)
                 await self.post_turn(guild, fresh_draft, next(s for s in fresh_slots if s["rank"] == slot["rank"]),
@@ -2396,6 +2423,9 @@ class DraftCog(commands.GroupCog, group_name="draft", group_description="Territo
     @loop_safe
     async def deadlines(self):
         for guild in self.bot.guilds:                             # geplante Rangliste (/draft ranking schedule)
+            if time.time() - self._rules_at.get(guild.id, 0) >= 600:   # Season-Schätzung kann sich ändern (2.4)
+                self._rules_at[guild.id] = time.time()
+                await self.refresh_rule_values(guild)
             try:
                 await self.scheduled_ranking(guild)
             except Exception:  # noqa: BLE001 - nächste Minute erneut
@@ -2556,7 +2586,7 @@ class DraftCog(commands.GroupCog, group_name="draft", group_description="Territo
                 if below is None:                                   # letzte Allianz: bleibt, neue Frist
                     deadline = time.time() + self.hours() * HOUR
                     await db.update_slot(draft["id"], slot["rank"], deadline=deadline, misses=slot["misses"] + 1,
-                                         remind_at=self.remind_at())
+                                         remind_at=await self.check_remind(guild, draft["id"]))
                     slots = await db.draft_slots(draft["id"])
                     fresh = next(s for s in slots if s["rank"] == slot["rank"])
                     await self.post_turn(guild, draft, fresh, slots,
@@ -2722,8 +2752,9 @@ class DraftCog(commands.GroupCog, group_name="draft", group_description="Territo
         await self.next_turn(interaction.guild, draft["id"])
 
     @app_commands.command(name="extend", description="Give the alliance whose turn it is more time")
-    @app_commands.describe(hours="Extra hours")
-    async def extend(self, interaction: discord.Interaction, hours: app_commands.Range[int, 1, 72]):
+    @app_commands.describe(hours="Extra hours (default: one turn after rule 4.3)")
+    async def extend(self, interaction: discord.Interaction, hours: Optional[app_commands.Range[int, 1, 72]] = None):
+        hours = hours or self.hours()
         async with self.lock:
             draft = await self._current(interaction)
             if draft is None:
