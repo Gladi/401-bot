@@ -280,7 +280,7 @@ T = {
     "draft_suggest_none": "ℹ️ The bot finds no valid selection - please enter your territories yourself.", "draft_btn_keep": "[{tag}] keeps the Qoda claim",
     "draft_btn_pass": "[{tag}] passes on Qoda", "draft_map": "Map",
     "draft_map_link": "🗺️ [Open the current map on territory.lol]({url})",
-    "draft_modal_title": "Territories for [{tag}]", "draft_modal_label": "Your {count} territories",
+    "draft_modal_title": "Territories for [{tag}]", "draft_modal_label": "Up to {count} territories",
     "draft_modal_hint": "Names (e.g. Perim, Tefkari, Hoobishan) or your territory.lol link",
     "draft_modal_placeholder": "Perim, Tefkari, Hoobishan  - or -  https://territory.lol/?d=…",
     "draft_cancelled_pick": "Nothing was saved - submit again whenever you are ready.",
@@ -481,6 +481,7 @@ T = {
     "draft_bad_link": "⚠️ This territory.lol link cannot be read - please copy it again from the address bar.",
     "draft_link_which": "⚠️ The link does not show which territories are yours - name the alliance [{tag}] on the "
                         "map or write the names instead.",
+    "terr_did_you_mean": "{part} (did you mean {name}?)",
     "draft_unknown": "⚠️ Unknown territories: {names}",
     "draft_invalid": "Your selection: {names}\n{errors}",
     # Prüfregeln der Gebietswahl (territory.validate/hints) - in der Sprache des Mitglieds (Paket 1.2)
@@ -518,11 +519,12 @@ T = {
     "draft_fewer_warning": "You chose **{n}** of your **{count}** territories. The others stay free for the alliances after you (each within its own number).",
     "draft_fewer_sure": "⚠️ **Are you sure?** You take only {n} of your {count} territories.",
     "draft_fewer_really": "⚠️ **Really?** Only the admins can undo a confirmed pick.",
-    "draft_turn_fewer": "You may also take fewer (at least 1) - the bot then asks twice.",
+    "draft_turn_fewer": "You may also take fewer (at least {min}) - the bot then asks twice.",
     "draft_short_sure": "⚠️ **Are you sure?** With this pick at least one alliance after you gets fewer territories.",
     "draft_short_really": "⚠️ **Really?** Only the admins can undo a confirmed pick.",
     "draft_short_public": "⚠️ Since this pick not every following alliance can get its full number of territories - "
                           "confirmed twice on purpose.",
+    "draft_log_fewer": "[{tag}] took fewer territories than allowed: {n} of {count} (confirmed twice by {user}).",
     "draft_log_short": "[{tag}] confirmed a pick after which not every following alliance can get its full number "
                        "({user}).",
     "draft_ranking_title": "📋 Territory selection - Season {season}",

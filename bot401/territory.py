@@ -40,6 +40,19 @@ class Msg(str):
     def tr(self, lang: str) -> str:
         return _tl(lang, self.key, **self.kw)
 
+    def __reduce__(self):                      # copy/deepcopy/pickle (Prozess-Pool, Review R7): aus Schlüssel + Werten
+        return _msg, (self.key, self.kw)
+
+    def __copy__(self):
+        return self
+
+    def __deepcopy__(self, memo):
+        return self
+
+
+def _msg(key: str, kw: dict) -> "Msg":
+    return Msg(key, **kw)
+
 
 def tr_msg(msg, lang: str) -> str:
     """Meldung in der Sprache lang (fremde Texte bleiben, wie sie sind)."""
@@ -159,7 +172,8 @@ class TerritoryMap:
                 found.append(self.by_key[close[0]])
             else:
                 hint = difflib.get_close_matches(k, keys, n=1, cutoff=0.5)
-                unknown.append(part + (f" (did you mean {self.territories[self.by_key[hint[0]]].name}?)" if hint else ""))
+                unknown.append(Msg("terr_did_you_mean", part=part, name=self.territories[self.by_key[hint[0]]].name)
+                               if hint else part)
         return list(dict.fromkeys(found)), unknown
 
     def names(self, tids: Iterable[str]) -> str:

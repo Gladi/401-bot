@@ -216,9 +216,12 @@ def changes(m: tt.TerritoryMap, slots: List[dict], new: Dict[str, List[str]]) ->
     return out
 
 
-def reach_of(slots: List[dict]) -> int:
-    """Regel 4.2 schützt nur Gebiete, die noch jemand nehmen kann: höchste Gebietszahl, die noch gewählt wird."""
-    return max((s["count"] for s in slots if s["status"] in ("active", "waiting")), default=0)
+def reach_of(slots: List[dict], exclude: Optional[int] = None) -> int:
+    """Regel 4.2 schützt nur Gebiete, die noch jemand nehmen kann: höchste Gebietszahl, die noch gewählt wird.
+    exclude: Rang der Allianz, deren Wahl gerade geprüft wird - für den Zustand nach ihrer Wahl zählen nur die
+    Allianzen danach (Review R7: mit der eigenen Zahl blieb ein neu unerreichbares Gebiet unerkannt)."""
+    return max((s["count"] for s in slots if s["status"] in ("active", "waiting") and s["rank"] != exclude),
+               default=0)
 
 
 def upcoming(draft: dict, slots: List[dict], rank: int) -> List[int]:
@@ -502,7 +505,8 @@ class QodaModal(discord.ui.Modal, title="Change Qoda"):
                 t("draft_qoda_bad", tag=bad[0]) if bad else t("draft_qoda_same"), ephemeral=True)
             return
         self.view.plan.update(a=a, b=b)
-        await interaction.response.edit_message(content=self.view.cog.preview_text(self.view.plan), view=self.view)
+        await interaction.response.edit_message(content=fit_lines(self.view.cog.preview_text(self.view.plan).split("\n")),
+                                                view=self.view)
 
 
 class CorrectView(SafeView):
@@ -1723,9 +1727,10 @@ class DraftCog(commands.GroupCog, group_name="draft", group_description="Territo
                 await db.update_slot_identity(draft["id"], rank, restore_hint_at=now)
                 await self._admin(guild, t("draft_log_back_after_action", tag=s["tag"], rank=rank))
 
-    async def _still_lost(self, entry: dict) -> Optional[bool]:
+    async def _still_lost(self, entry: dict, known: Optional[Dict[int, dict]] = None) -> Optional[bool]:
         """Frische Prüfung vor einer aufgeschobenen Ausführung: True = weiter weg/geschrumpft, False = wieder da,
-        None = stfc.pro nicht erreichbar (dann jetzt nichts ausführen)."""
+        None = stfc.pro nicht erreichbar (dann jetzt nichts ausführen). Fusion mit denselben Kriterien wie
+        _check_back: wieder da nur mit > 5 Mitgliedern UND < 60 % der Start-Mitglieder beim Ziel (Review R7)."""
         rename_cog = self.bot.get_cog("RenameCog")
         if rename_cog is None or getattr(rename_cog, "pro", None) is None:
             return None
@@ -1739,7 +1744,18 @@ class DraftCog(commands.GroupCog, group_name="draft", group_description="Territo
         if info is None:
             return True
         if entry.get("merge_alerted_tag"):
-            return int(getattr(info, "players", 0) or 0) <= MERGE_SHRINK_MAX
+            if int(getattr(info, "players", 0) or 0) <= MERGE_SHRINK_MAX:
+                return True
+            ev = json.loads(entry.get("merge_event_json") or "{}")
+            dst_id = ev.get("target_id") if ev.get("kind") == "into_new" else \
+                ((known or {}).get(ev.get("dst_rank")) or {}).get("stfc_id")
+            start = set(entry.get("members") or [])
+            if dst_id is None or not start:
+                return False
+            roster = (await self._fetch_rosters(rename_cog, [dst_id])).get(dst_id)
+            if roster is None:
+                return None
+            return len(start & roster) / len(start) >= MERGE_THRESHOLD
         return False
 
     async def flush_pending_health_actions(self, guild: discord.Guild, draft_id: int):
@@ -1751,12 +1767,13 @@ class DraftCog(commands.GroupCog, group_name="draft", group_description="Territo
         if draft is None or draft["status"] != "running":
             return
         seen_events: Set[str] = set()
-        for init_rank, s in sorted((await db.draft_snapshot(draft_id)).items()):
+        known = await db.draft_snapshot(draft_id)
+        for init_rank, s in sorted(known.items()):
             if s.get("action_applied_at") is not None:
                 continue
             pending = (s.get("merge_alerted_tag") and s.get("merge_event_json")) or \
                 (s.get("dissolve_alerted_at") is not None and not s.get("merge_alerted_tag"))
-            if pending and await self._still_lost(s) is not True:
+            if pending and await self._still_lost(s, known) is not True:
                 continue
             if s.get("merge_alerted_tag") and s.get("merge_event_json"):
                 raw = s["merge_event_json"]
@@ -1790,7 +1807,7 @@ class DraftCog(commands.GroupCog, group_name="draft", group_description="Territo
             text += t("draft_ranking_dropped", tags=", ".join(f"[{x}]" for x in plan["dropped"]))
         if plan.get("renamed"):
             text += t("draft_ranking_renamed", pairs=", ".join(f"[{o}]→[{n}]" for o, n in plan["renamed"]))
-        return text[:1990]
+        return text                                  # gekürzt wird beim Senden mit fit_lines (ganze Zeilen)
 
     @staticmethod
     def busy_text(draft: dict) -> str:
@@ -2083,7 +2100,8 @@ class DraftCog(commands.GroupCog, group_name="draft", group_description="Territo
                 else:
                     role = qoda_role(draft, slot["tag"])
                     rank_count = tt.count_for_rank(slot["rank"])
-                    possible = self.map.max_possible(rank_count, taken_by(slots), reach=reach_of(slots))
+                    possible = self.map.max_possible(rank_count, taken_by(slots),
+                                                     reach=reach_of(slots, slot["rank"]))
                     unavoidable = not possible
                     if unavoidable:
                         possible = self.map.max_possible(rank_count, taken_by(slots), strict=False)
@@ -2150,7 +2168,7 @@ class DraftCog(commands.GroupCog, group_name="draft", group_description="Territo
         taken = taken_by(slots)
         qoda_taken = [tid for s in slots if s["qoda"] == "A" and s["status"] == "done" for tid in picks_of(s)]
         options = await asyncio.to_thread(suggest.candidates, self.map, count, taken, role, qoda_taken,
-                                          strict=strict, reach=reach_of(slots))
+                                          strict=strict, reach=reach_of(slots, slot["rank"]))
         if len(options) != 1:
             return False
         picks = sorted(options[0])
@@ -2209,8 +2227,9 @@ class DraftCog(commands.GroupCog, group_name="draft", group_description="Territo
                 lines.insert(0, tl(lang, "draft_turn_restart_vote", link=restart_vote[1]))
             if reduced:
                 lines.append(tl(lang, "draft_turn_reduced" + ("_one" if slot["count"] == 1 else ""), count=slot["count"], rank=slot["rank"]))
-            if slot["count"] > 1:
-                lines.append(tl(lang, "draft_turn_fewer"))
+            least = 2 if role in ("A", "B") else 1      # Qoda A/B: Qoda bzw. Nujord + eins der beiden (3.5)
+            if slot["count"] > least:
+                lines.append(tl(lang, "draft_turn_fewer", min=least))
             if role == "A":
                 lines.append(tl(lang, "draft_turn_qoda_a"))
             elif role == "B":
@@ -2263,7 +2282,8 @@ class DraftCog(commands.GroupCog, group_name="draft", group_description="Territo
                 return [], [tl(lang, "draft_link_which", tag=tag)]
             return next(iter(mine.values())), []
         tids, unknown = self.map.parse_names(text)
-        return tids, ([tl(lang, "draft_unknown", names=", ".join(unknown))] if unknown else [])
+        return tids, ([tl(lang, "draft_unknown", names=", ".join(tt.tr_msg(u, lang) for u in unknown))]
+                      if unknown else [])
 
     # ---------- Vorschlag per Klick ----------
     async def suggest(self, interaction: discord.Interaction, draft_id: int, rank: int, mode: str):
@@ -2280,7 +2300,8 @@ class DraftCog(commands.GroupCog, group_name="draft", group_description="Territo
         qoda_taken = [tid for s in slots if s["qoda"] == "A" and s["status"] == "done" for tid in picks_of(s)]
         async with self.search:
             picks = await asyncio.to_thread(suggest.suggest, self.map, mode, slot["count"], taken_by(slots),
-                                            slot["qoda"], qoda_taken, upcoming(draft, slots, rank), reach_of(slots))
+                                            slot["qoda"], qoda_taken, upcoming(draft, slots, rank),
+                                            reach_of(slots, rank))
         if not picks:
             await interaction.followup.send(tu(interaction, "draft_suggest_none"), ephemeral=True)
             return
@@ -2318,7 +2339,7 @@ class DraftCog(commands.GroupCog, group_name="draft", group_description="Territo
             await interaction.followup.send(_fit("\n".join(problems)), ephemeral=True)
             return
         qoda_taken = [tid for s in slots if s["qoda"] == "A" and s["status"] == "done" for tid in picks_of(s)]
-        reach = reach_of(slots)
+        reach = reach_of(slots, rank)
         strict = self.map.max_possible(slot["count"], taken, reach=reach) > 0
         errors, hints = self.map.validate(picks, slot["count"], taken, slot["qoda"], qoda_taken, strict=strict,
                                           reach=reach)
@@ -2372,7 +2393,7 @@ class DraftCog(commands.GroupCog, group_name="draft", group_description="Territo
                 return
             qoda_taken = [tid for s in slots if s["qoda"] == "A" and s["status"] == "done" for tid in picks_of(s)]
             taken = taken_by(slots)
-            reach = reach_of(slots)
+            reach = reach_of(slots, rank)
             strict = self.map.max_possible(slot["count"], taken, reach=reach) > 0
             errors, _hints = self.map.validate(picks, slot["count"], taken, slot["qoda"], qoda_taken, strict=strict,
                                                reach=reach)
@@ -2393,6 +2414,9 @@ class DraftCog(commands.GroupCog, group_name="draft", group_description="Territo
                                        user=interaction.user.mention))
         if short_ok:
             await self._admin(guild, t("draft_log_short", tag=slot["tag"], user=interaction.user.mention))
+        if len(picks) < slot["count"]:                # 8.1: freiwillig weniger (Spur im Admin-Log, Review R7)
+            await self._admin(guild, t("draft_log_fewer", tag=slot["tag"], n=len(picks), count=slot["count"],
+                                       user=interaction.user.mention))
 
         def build(lang):
             lines = [tl(lang, "draft_picked_text", names=self.map.names(picks), user=interaction.user.mention)]

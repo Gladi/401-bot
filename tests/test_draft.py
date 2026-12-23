@@ -27,6 +27,8 @@ class OrderTests(unittest.TestCase):
              {"rank": 3, "count": 2, "status": "waiting"}, {"rank": 4, "count": 4, "status": "skipped"}]
         self.assertEqual(draft.reach_of(s), 3)
         self.assertEqual(draft.reach_of(s[:1]), 0)
+        top = max(s, key=lambda x: x["count"] if x["status"] in ("active", "waiting") else -1)
+        self.assertLessEqual(draft.reach_of(s, top["rank"]), draft.reach_of(s))
 
     def test_qoda_first_then_rank(self):
         d = {"qoda_a": "CRN", "qoda_b": "DLT", "a_choice": "keep", "b_choice": "keep"}

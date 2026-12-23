@@ -43,9 +43,11 @@ class CanFillTests(unittest.TestCase):
         self.assertIsNone(M.can_fill([2, 2, 2, 2], set(), budget=0))       # zu groß -> unbekannt, keine Warnung
 
 
-def setup_draft(gid):
+def setup_draft(gid, later=3):
+    """later: Zahl im Slot von BRV - sie bestimmt die Reichweite nach dem Zug (reach_of ohne die Allianz am Zug).
+    3 = Reichweite wie vorher (nur Fehlbestand), 2 = echte Werte (dann isoliert A,E,F ein Gebiet, Review R7)."""
     db.init()
-    did = db.create_draft_sync(gid, "15", "202701212000", [(7, "ALP", 3), (11, "BRV", 2), (12, "CRN", 2)])
+    did = db.create_draft_sync(gid, "15", "202701212000", [(7, "ALP", 3), (11, "BRV", later), (12, "CRN", 2)])
     db.update_draft_sync(did, status="running")
     db.update_slot_sync(did, 7, status="active", deadline=time.time() + 3600)
     return did
@@ -114,6 +116,14 @@ class FlowTests(unittest.TestCase):
             asyncio.run(c.confirm(inter(), did, 7, picks, lonely, short_ok=True))
         self.assertEqual(json.loads(db.draft_slots_sync(did)[0]["picks"]), picks)
         self.assertIn("full number", c._admin.await_args.args[1])
+
+    def test_reach_after_the_pick_counts_only_later_alliances(self):
+        did, c = setup_draft(74, later=2), cog()
+        i = inter()
+        asyncio.run(c.check_submission(i, did, 7, names("A", "E", "F")))
+        sent = i.followup.send.await_args
+        self.assertNotIn("view", sent.kwargs)                    # abgelehnt: Regel 4.2 für die 2er danach
+        self.assertIn("isolated", sent.args[0])
 
     def test_no_warning_for_a_harmless_pick(self):
         did, c = setup_draft(73), cog()

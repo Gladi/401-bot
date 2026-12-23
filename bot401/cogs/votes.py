@@ -486,9 +486,6 @@ class AdminVoteModal(discord.ui.Modal):
         await send(tu(interaction, "error"), ephemeral=True)
 
 
-# ----------------- Modul -----------------
-@app_commands.guild_only()
-@app_commands.default_permissions(administrator=True)
 def reminder_ids(v: dict) -> List[int]:
     """Alle gespeicherten Erinnerungsnachrichten einer Abstimmung (Liste + ältere Einzelspalte)."""
     ids = json.loads(v.get("reminder_ids") or "[]")
@@ -497,6 +494,9 @@ def reminder_ids(v: dict) -> List[int]:
     return ids
 
 
+# ----------------- Modul -----------------
+@app_commands.guild_only()
+@app_commands.default_permissions(administrator=True)
 class VotesCog(commands.GroupCog, group_name="votes", group_description="Senate and Admiral votes (admins)"):
     def __init__(self, bot: commands.Bot):
         self.bot = bot
