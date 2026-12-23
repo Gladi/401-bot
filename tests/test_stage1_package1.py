@@ -38,12 +38,14 @@ class LocalisedChecksTests(unittest.TestCase):
                 self.assertEqual(want, have, (lang, k))
 
     def test_validate_messages_stay_english_strings_but_translate(self):
-        errors, _ = M.validate([I["A"]], 3, set(), None, [])
+        errors, _ = M.validate([I["A"], I["B"]], 1, set(), None, [])
         self.assertTrue(errors)
         first = errors[0]
         self.assertIsInstance(first, str)
-        self.assertTrue(str(first).startswith("You need exactly 3"))
-        self.assertTrue(tt.tr_msg(first, "de").startswith("Du brauchst genau 3"))
+        self.assertTrue(str(first).startswith("You need exactly 1"))
+        self.assertTrue(tt.tr_msg(first, "de").startswith("Du brauchst genau 1"))
+        errors, _ = M.validate([I["A"], I["B"], I["C"]], 2, set(), None, [])
+        self.assertTrue(tt.tr_msg(errors[0], "fr").startswith("Choisis de 1 à 2"))
         self.assertEqual(tt.tr_msg("plain", "de"), "plain")
         self.assertEqual(tt.tr_msg(first, "xx"), str(first))     # unbekannte Sprache -> Englisch
 
@@ -57,6 +59,55 @@ class GuideLineTests(unittest.TestCase):
             self.assertLessEqual(len(embed.description), 4096)
         embed, _view = panels.panel_message("admin")
         self.assertNotIn("🌐 Guide:", embed.description)
+
+
+
+class FewerConfirmTests(unittest.TestCase):
+    """Paket 8.1: weniger Gebiete nur mit doppelter Bestätigung; mit Fehlbestand drei Schritte."""
+
+    def _view(self, **kw):
+        import asyncio
+        from unittest.mock import AsyncMock, MagicMock
+        from bot401.cogs import draft
+        cog = MagicMock()
+        cog.confirm = AsyncMock()
+
+        async def build():
+            return draft.ConfirmView(cog, 1, 5, 3, ["a"], **kw)
+        return asyncio.run(build()), cog
+
+    def _click(self, view):
+        import asyncio
+        from unittest.mock import AsyncMock, MagicMock
+        inter = MagicMock(locale="de")
+        inter.response.edit_message = AsyncMock()
+        asyncio.run(view.confirm.callback(inter))
+        return inter
+
+    def test_fewer_needs_two_clicks_before_confirm(self):
+        view, cog = self._view(fewer=(1, 3))
+        self.assertEqual(view.confirm.label, "Confirm anyway")
+        i1 = self._click(view)
+        self.assertIn("Bist du sicher", i1.response.edit_message.await_args.kwargs["content"])
+        i2 = self._click(view)
+        self.assertIn("Wirklich", i2.response.edit_message.await_args.kwargs["content"])
+        cog.confirm.assert_not_awaited()
+        self._click(view)
+        cog.confirm.assert_awaited_once()
+
+    def test_fewer_and_shortfall_ask_three_times(self):
+        view, cog = self._view(short=True, fewer=(1, 3))
+        for _ in range(3):
+            self._click(view)
+        cog.confirm.assert_not_awaited()
+        self._click(view)
+        cog.confirm.assert_awaited_once()
+
+    def test_full_pick_confirms_at_once(self):
+        view, cog = self._view()
+        self.assertEqual(view.confirm.label, "Confirm")
+        self._click(view)
+        cog.confirm.assert_awaited_once()
 
 
 if __name__ == "__main__":

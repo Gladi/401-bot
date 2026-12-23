@@ -90,8 +90,13 @@ class RuleTests(unittest.TestCase):
         self.assertTrue(any("connected" in e for e in errors))
         errors = M.validate([I["B"], I["C"]], 2, set())[0]
         self.assertTrue(any("Tier 1" in e for e in errors))
-        errors = M.validate([I["A"]], 2, set())[0]
-        self.assertTrue(any("exactly 2" in e for e in errors))
+        self.assertEqual(M.validate([I["A"]], 2, set())[0], [])          # Paket 8.1: weniger erlaubt
+        errors = M.validate([I["A"], I["B"], I["C"]], 2, set())[0]
+        self.assertTrue(any("Choose 1 to 2" in e for e in errors))
+        errors = M.validate([], 2, set())[0]
+        self.assertTrue(any("Choose 1 to 2" in e for e in errors))
+        errors = M.validate([I["A"], I["B"]], 1, set())[0]
+        self.assertTrue(any("exactly 1" in e for e in errors))
         errors = M.validate([I["A"], I["B"]], 2, {I["B"]})[0]
         self.assertTrue(any("Already taken" in e for e in errors))
 

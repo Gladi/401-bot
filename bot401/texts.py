@@ -483,6 +483,7 @@ T = {
     "draft_invalid": "Your selection: {names}\n{errors}",
     # Prüfregeln der Gebietswahl (territory.validate/hints) - in der Sprache des Mitglieds (Paket 1.2)
     "terr_count": "You need exactly {count} territories (you named {n}).",
+    "terr_count_range": "Choose 1 to {count} territories (you named {n}).",
     "terr_taken": "Already taken: {names}.",
     "terr_tutorial": "{names} cannot be chosen (tutorial zone).",
     "terr_need_t1": "Your selection needs at least one Tier 1 territory.",
@@ -511,6 +512,11 @@ T = {
     "draft_short_warning": "With this pick the alliances after you can no longer all get their full number of "
                            "territories - at least one of them will get fewer. You can still take it, but you have to "
                            "confirm twice.",
+    "draft_fewer_title": "📉 Fewer territories",
+    "draft_fewer_warning": "You chose **{n}** of your **{count}** territories. The others stay free for the alliances after you (each within its own number).",
+    "draft_fewer_sure": "⚠️ **Are you sure?** You take only {n} of your {count} territories.",
+    "draft_fewer_really": "⚠️ **Really?** Only the admins can undo a confirmed pick.",
+    "draft_turn_fewer": "You may also take fewer (at least 1) - the bot then asks twice.",
     "draft_short_sure": "⚠️ **Are you sure?** With this pick at least one alliance after you gets fewer territories.",
     "draft_short_really": "⚠️ **Really?** Only the admins can undo a confirmed pick.",
     "draft_short_public": "⚠️ Since this pick not every following alliance can get its full number of territories - "

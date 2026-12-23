@@ -293,14 +293,30 @@ class NoPickTests(unittest.TestCase):
         c.post, c.image, c.link = AsyncMock(), AsyncMock(return_value=None), MagicMock(return_value="x")
         c.map.names = MagicMock(return_value="Qeyma")
         with unittest.mock.patch.object(draft, "_channel", side_effect=no_discussion(ch)), \
-                unittest.mock.patch.object(draft.suggest, "candidates", return_value=[frozenset({"30"})]):
+                unittest.mock.patch.object(c.map, "max_possible", return_value=2), \
+                unittest.mock.patch.object(draft.suggest, "candidates", return_value=[frozenset({"30", "31"})]):
             asyncio.run(c.next_turn(MagicMock(id=54), did))
         s = {x["rank"]: (x["status"], x["picks"], x["picked_by"], x["deadline"]) for x in db.draft_slots_sync(did)}
-        self.assertEqual(s[18], ("done", '["30"]', None, None))
+        self.assertEqual(s[18], ("done", '["30", "31"]', None, None))
         c.post_turn.assert_not_awaited()
         c.post.assert_awaited_once()
         self.assertIn("only one valid selection", c._admin.await_args.args[1])
         c.finish.assert_awaited_once()
+
+    def test_last_rank_with_one_reduced_choice_gets_a_normal_turn(self):
+        """Paket 8.1: automatisch nur mit voller Zahl - ist nur weniger möglich, gibt es eine normale Zugkarte."""
+        db.init()
+        did = db.create_draft_sync(57, "14", "202612242000", [(17, "VQN", 2), (18, "DZG", 2)])
+        db.update_draft_sync(did, status="running")
+        db.update_slot_sync(did, 17, status="done", picks=json.dumps(["10", "11"]), picked_at=1.0)
+        c, ch = self.cog(1), self.channel()
+        with unittest.mock.patch.object(draft, "_channel", side_effect=no_discussion(ch)), \
+                unittest.mock.patch.object(c.map, "max_possible", return_value=1), \
+                unittest.mock.patch.object(draft.suggest, "candidates", return_value=[frozenset({"30"})]):
+            asyncio.run(c.next_turn(MagicMock(id=57), did))
+        slot = next(x for x in db.draft_slots_sync(did) if x["rank"] == 18)
+        self.assertEqual((slot["status"], slot["count"]), ("active", 1))
+        c.post_turn.assert_awaited_once()
 
     def test_one_choice_but_others_still_waiting_gets_a_normal_turn(self):
         db.init()

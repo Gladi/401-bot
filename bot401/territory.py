@@ -248,8 +248,9 @@ class TerritoryMap:
         errors, hints = [], []
         picks = list(dict.fromkeys(picks))
         chosen = set(picks)
-        if len(picks) != count:
-            errors.append(Msg("terr_count", count=count, n=len(picks)))
+        if not 1 <= len(picks) <= count:              # Paket 8.1: weniger erlaubt („up to“), mindestens 1
+            errors.append(Msg("terr_count", count=count, n=len(picks)) if count == 1
+                          else Msg("terr_count_range", count=count, n=len(picks)))
         busy = sorted(chosen & taken)
         if busy:
             errors.append(Msg("terr_taken", names=self.names(busy)))

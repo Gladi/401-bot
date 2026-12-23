@@ -418,11 +418,20 @@ class SubmitModal(discord.ui.Modal):
 
 class ConfirmView(SafeView):
     def __init__(self, cog: "DraftCog", user_id: int, draft_id: int, rank: int, picks: List[str],
-                 isolates: List[str] = (), short: bool = False):
+                 isolates: List[str] = (), short: bool = False, fewer: Optional[Tuple[int, int]] = None):
         super().__init__(timeout=900)
         self.cog, self.user_id, self.draft_id, self.rank, self.picks = cog, user_id, draft_id, rank, picks
         self.isolates, self.short, self.asked = list(isolates), short, 0
-        if self.isolates or short:             # isoliert ein T1 / nicht alle bekommen ihre Anzahl: bewusst bestätigen
+        self.fewer = fewer                     # (gewählt, Zahl) bei weniger Gebieten (Paket 8.1)
+        # Rückfragen der Reihe nach: weniger Gebiete „Bist du sicher?“ -> „Wirklich?“, Fehlbestand ebenso (To-do 34)
+        self.steps: List[Tuple[str, dict, str]] = []
+        if fewer:
+            self.steps.append(("draft_fewer_sure", {"n": fewer[0], "count": fewer[1]}, "Yes, I'm sure"))
+        if short:
+            self.steps.append(("draft_short_sure", {}, "Yes, I'm sure"))
+        if self.steps:
+            self.steps.append(("draft_fewer_really" if not short else "draft_short_really", {}, "Yes, really"))
+        if self.isolates or short or fewer:    # isoliert ein T1 / Fehlbestand / weniger Gebiete: bewusst bestätigen
             self.confirm.label, self.confirm.style = "Confirm anyway", discord.ButtonStyle.danger
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
@@ -430,11 +439,11 @@ class ConfirmView(SafeView):
 
     @discord.ui.button(label="Confirm", emoji="✅", style=discord.ButtonStyle.success)
     async def confirm(self, interaction: discord.Interaction, button: discord.ui.Button):
-        if self.short and self.asked < 2:      # To-do 34: "Bist du sicher?" - ja - "Wirklich?" - ja
+        if self.asked < len(self.steps):
+            key, kw, label = self.steps[self.asked]
             self.asked += 1
-            button.label = "Yes, I'm sure" if self.asked == 1 else "Yes, really"
-            await interaction.response.edit_message(
-                content=tu(interaction, "draft_short_sure" if self.asked == 1 else "draft_short_really"), view=self)
+            button.label = label
+            await interaction.response.edit_message(content=tu(interaction, key, **kw), view=self)
             return
         await interaction.response.edit_message(content=None, view=None)
         self.stop()
@@ -2077,7 +2086,9 @@ class DraftCog(commands.GroupCog, group_name="draft", group_description="Territo
                 continue
             if kind == "maybe_auto":
                 draft, slots, slot, role, rank_count, possible, unavoidable = payload
-                if await self.auto_assign(guild, draft, slots, slot, role, possible, strict=not unavoidable):
+                # Paket 8.1: automatisch nur mit voller Zahl ohne 4.2-Verstoß (sonst normale Zugkarte)
+                if possible == rank_count and not unavoidable and \
+                        await self.auto_assign(guild, draft, slots, slot, role, possible, strict=True):
                     continue
                 async with self.lock:
                     fresh_draft = await db.get_draft(draft_id)
@@ -2171,6 +2182,8 @@ class DraftCog(commands.GroupCog, group_name="draft", group_description="Territo
                 lines.insert(0, tl(lang, "draft_turn_restart_vote", link=restart_vote[1]))
             if reduced:
                 lines.append(tl(lang, "draft_turn_reduced" + ("_one" if slot["count"] == 1 else ""), count=slot["count"], rank=slot["rank"]))
+            if slot["count"] > 1:
+                lines.append(tl(lang, "draft_turn_fewer"))
             if role == "A":
                 lines.append(tl(lang, "draft_turn_qoda_a"))
             elif role == "B":
@@ -2295,6 +2308,10 @@ class DraftCog(commands.GroupCog, group_name="draft", group_description="Territo
                               description=(intro + "\n" if intro else "") +
                               tu(interaction, "draft_preview_text", names=self.map.names(picks)),
                               color=discord.Color.orange() if lonely or stranded or short else discord.Color.green())
+        fewer = (len(picks), slot["count"]) if len(picks) < slot["count"] else None
+        if fewer:
+            embed.add_field(name=tu(interaction, "draft_fewer_title"),
+                            value=tu(interaction, "draft_fewer_warning", n=fewer[0], count=fewer[1]), inline=False)
         if short:
             embed.add_field(name=tu(interaction, "draft_short_title"), value=tu(interaction, "draft_short_warning"),
                             inline=False)
@@ -2311,7 +2328,7 @@ class DraftCog(commands.GroupCog, group_name="draft", group_description="Territo
         file = await self.image(slots, picks, extra=(slot["tag"], slot["rank"] - 1, picks))
         await interaction.followup.send(embed=embed, file=file, ephemeral=True,
                                         view=ConfirmView(self, interaction.user.id, draft_id, rank, picks,
-                                                         lonely + stranded, short))
+                                                         lonely + stranded, short, fewer))
 
     async def confirm(self, interaction: discord.Interaction, draft_id: int, rank: int, picks: List[str],
                       isolates: List[str] = (), short_ok: bool = False):
