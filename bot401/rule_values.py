@@ -26,7 +26,10 @@ _WORDS = {w: i for i, w in enumerate("zero one two three four five six seven eig
                                      "fourteen fifteen sixteen seventeen eighteen nineteen twenty".split())}
 _WORD_RE = "|".join(sorted(_WORDS, key=len, reverse=True))
 # Zahl: "Five (5)" -> 5 (nur die Klammer zählt), "5", "five"
-NUM = rf"(?P<{{g}}x>[A-Za-z]+\s*\(\s*(?P<{{g}}p>\d+)\s*\)|(?P<{{g}}d>\d+)|(?P<{{g}}w>{_WORD_RE}))"
+# Ziffern nie als Teil einer Dezimalzahl ("1.5" ist unlesbar, nicht 5 - Review R8)
+NUM = rf"(?P<{{g}}x>[A-Za-z]+\s*\(\s*(?P<{{g}}p>\d+)\s*\)|(?<![\d.,])(?P<{{g}}d>\d+)(?![.,]\d)|(?P<{{g}}w>{_WORD_RE}))"
+_WORD_NEXT = re.compile(rf"[\s-]+(?:{_WORD_RE}|hundred)\b", re.I)
+_WORD_PREV = re.compile(rf"\b(?:{_WORD_RE})[\s-]+$", re.I)
 
 
 def _num(name: str) -> str:
@@ -39,7 +42,12 @@ def _value(m: re.Match, name: str) -> Tuple[Optional[int], Tuple[int, int]]:
     if m.group(name + "d") is not None:
         return int(m.group(name + "d")), m.span(name + "d")
     word = m.group(name + "w")
-    return (_WORDS[word.lower()], m.span(name + "w")) if word is not None else (None, (0, 0))
+    if word is None:
+        return None, (0, 0)
+    start, end = m.span(name + "w")
+    if _WORD_NEXT.match(m.string, end) or _WORD_PREV.search(m.string[:start]):
+        return None, (start, end)                   # "twenty four": zusammengesetztes Zahlwort -> unlesbar
+    return _WORDS[word.lower()], (start, end)
 
 
 def normalize(text: str) -> str:
@@ -47,7 +55,9 @@ def normalize(text: str) -> str:
 
 
 BAND_RE = re.compile(rf"Ranks?\s+(?P<lo>\d+)(?:\s*-\s*(?P<hi>\d+))?\s*[:*\s]*\s*{_num('n')}\s+territor", re.I)
-TIER_RE = re.compile(r"(?:\bT|\btier\s*)?(?P<t>\d+)\s*(?:\*|-?\s*stars?)?\s*(?:or|and)\s+(?:higher|above|more)", re.I)
+# Stufe nur mit Kennzeichen: "T2", "tier 2", "2*" oder "2 stars" - nicht jede Zahl vor "or higher" (Review R8)
+TIER_RE = re.compile(r"(?:\bT(?P<t1>\d)\b|\btier\s*(?P<t2>\d)\b|(?<![\d.,])(?P<t3>\d)\s*(?:\*|-?\s*stars?))"
+                     r"\s*(?:or|and)\s+(?:higher|above|more)", re.I)
 HOURS_RE = re.compile(rf"\b{_num('h')}\s*(?:-\s*)?hours?\b", re.I)
 DAYS_RE = re.compile(rf"\b{_num('d')}\s*days?\s+before\b", re.I)
 TOP_RE = re.compile(rf"\btop\s+{_num('n')}\b", re.I)
@@ -83,7 +93,9 @@ def read_one(name: str, text: str):
     if name == "bands":
         return _bands(text)
     if name == "min_tier":
-        value, spans = _first(TIER_RE, "t", text, digits_only=True)
+        m = TIER_RE.search(text)
+        group = next((g for g in ("t1", "t2", "t3") if m and m[g] is not None), None)
+        value, spans = (int(m[group]), [m.span(group)]) if group else (None, [])
     elif name == "hours":
         value, spans = _first(HOURS_RE, "h", text)
     elif name == "vote_days":
@@ -175,7 +187,7 @@ def is_valid(version: dict, season_start: float) -> bool:
     start = version.get("vote_start")
     if start is None:
         start = created
-    return in_time(start, season_start, version.get("vote_days") or DEFAULTS["vote_days"])
+    return in_time(start, season_start, DEFAULTS["vote_days"] if version.get("vote_days") is None else version["vote_days"])
 
 
 def effective(versions: List[dict], season_start: float) -> Tuple[dict, Dict[str, int]]:

@@ -518,6 +518,7 @@ T = {
     "rank_log_late": "Note: ranking taken later than 14 days before season start (rule 2.2.2).",
     "rank_source_auto": "on schedule", "rank_source_late": "taken when planning", "rank_source_manual": "/draft ranking",
     "rank_source_sheet": "from the sheet",
+    "rules_first_run_next": "Version {version} of the territory rules was found on the first check.",
     "rank_locked": "The selection for season **{season}** has already started - its ranking can no longer be replaced.",
     "rank_done": "✅ Ranking for season **{season}** frozen again ({n} alliances):",
     "rank_need_start": "No season is planned yet - please give the season start (`season_start`).",
@@ -547,6 +548,9 @@ T = {
                          "Please plan it again with /draft start (only the season start is needed now).",
     "rank_log_old_ranking_at": "The old ranking time {when} no longer applies - the ranking is now taken automatically "
                                "14 days before the season start.",
+    "rank_log_old_ranking_kept": "The ranking time {when} from the old command is kept: the ranking for season "
+                                 "**{season}** (season start {start}) is taken then. Please plan the territory "
+                                 "selection with `/draft start season_start:{date}` - the ranking stays as it is.",
     "rank_log_start_waits": "⚠️ The territory selection for season **{season}** is due, but its ranking is not frozen "
                             "yet. Next try {when}.",
     "rank_plan_moved": "⚠️ The ranking of this season was frozen for the season start {old}. Keep it, or take a new "

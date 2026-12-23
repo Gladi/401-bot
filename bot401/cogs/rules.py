@@ -36,6 +36,7 @@ LANG_CHOICES = [app_commands.Choice(name=n, value=v) for v, n in
 RETRY = 3600                    # fehlgeschlagene Übersetzung frühestens nach einer Stunde erneut
 ARCHIVE_TAG = "Rules"
 DAY = 86400
+STALE_SEASON = 7 * DAY          # Draft-Season-Start länger vorbei: nicht mehr die kommende Season (2.4)
 STARTED = ("launching", "qoda", "running", "paused", "done", "failed")
 
 
@@ -312,6 +313,8 @@ class RulesCog(commands.GroupCog, group_name="rules", group_description="Rule se
         (2.3); sonst letzter Season-Start + 12 Wochen. None = nichts bekannt."""
         current, last = await db.season_dates(guild_id)
         if current and (ts := when_ts(current)):
+            if ts < time.time() - STALE_SEASON:      # R8: z. B. „failed“ aus einer vergangenen Season
+                return rv.next_season(ts, time.time())
             return ts
         starts = [r["season_start"] for r in await db.open_rankings(guild_id)
                   if r.get("season_start") and r["season_start"] > time.time()]
@@ -439,7 +442,22 @@ class RulesCog(commands.GroupCog, group_name="rules", group_description="Rule se
                 await self.annotate(guild, ruleset, row, rows[i - 1] if i else None, report=not first)
             if first and ruleset == "territory":
                 await self._admin_text(guild, await self.overview(guild.id, rows), version=rows[-1]["version"])
+                await self.first_run_late(guild, ruleset)
             self.bot.dispatch("rule_values_changed", guild, ruleset)
+
+    async def first_run_late(self, guild: discord.Guild, ruleset: str):
+        """Erstlauf (R8): Fassungen, die erst ab der nächsten Season gelten und deren Season noch nicht begonnen hat,
+        bekommen trotzdem je eine Meldung mit „Apply now“ - ohne Ping (die Übersicht ersetzt nur die Einzelmeldungen)."""
+        for row in await db.rule_versions_full(guild.id, ruleset):
+            season = row.get("season_start")
+            if row.get("verdict") != "next" or row.get("apply_now_at") or not season or season <= time.time():
+                continue
+            if await db.draft_started_for(guild.id, season, STARTED):
+                continue
+            view = discord.ui.View(timeout=None)
+            view.add_item(ApplyNowButton(ruleset, row["version"]))
+            await self._admin_text(guild, t("rules_first_run_next", version=row["version"]) + " " +
+                                   self.verdict_text(row), view=view, version=row["version"], ruleset=ruleset)
 
     async def overview(self, guild_id: int, rows: Optional[List[dict]] = None) -> str:
         rows = rows or await db.rule_versions_full(guild_id, "territory")
@@ -492,8 +510,7 @@ class RulesCog(commands.GroupCog, group_name="rules", group_description="Rule se
         if season and time.time() >= season:
             await interaction.response.send_message(t("rules_apply_now_gone"), ephemeral=True)
             return
-        if season and await db.draft_started_for(guild.id, dt.datetime.fromtimestamp(
-                season, dt.timezone.utc).strftime("%Y%m%d%H%M"), STARTED):
+        if season and await db.draft_started_for(guild.id, season, STARTED):
             await interaction.response.send_message(t("rules_apply_now_locked"), ephemeral=True)
             return
         if not await db.update_rule_version(guild.id, ruleset, version, only_if={"apply_now_at": None},

@@ -8,6 +8,7 @@ nicht erreichbar ist.
 """
 import asyncio
 import contextlib
+import datetime as dt
 import functools
 import json
 import os
@@ -1801,10 +1802,10 @@ def rule_versions_full_sync(guild_id: int, ruleset: str) -> List[dict]:
 
 def proposal_vote_start_sync(guild_id: int, proposal_id: int) -> Tuple[Optional[int], Optional[float]]:
     """Abstimmung zu einem Vorschlag: (erste Abstimmungs-ID, frühester Beginn) - eine Stichwahl zählt mit dem Beginn
-    der ursprünglichen Abstimmung."""
+    der ursprünglichen Abstimmung; abgebrochene Läufe zählen nicht (sonst ließe sich die Frist aus 1.2 umgehen)."""
     with _conn() as conn:
-        row = conn.execute("SELECT MIN(id), MIN(start_at) FROM votes WHERE guild_id = ? AND proposal_id = ?",
-                           (guild_id, proposal_id)).fetchone()
+        row = conn.execute("SELECT MIN(id), MIN(start_at) FROM votes WHERE guild_id = ? AND proposal_id = ? "
+                           "AND status != 'cancelled'", (guild_id, proposal_id)).fetchone()   # R8: Abbruch zählt nicht
         return (row[0], row[1]) if row and row[0] is not None else (None, None)
 
 
@@ -1820,12 +1821,17 @@ def season_dates_sync(guild_id: int) -> Tuple[Optional[str], Optional[str]]:
         return (current[0] if current and current[0] else None), (last[0] if last else None)
 
 
-def draft_started_for_sync(guild_id: int, start_date: str, statuses) -> bool:
-    """Hat eine Gebietswahl für diesen Season-Start (JJJJMMTTHHMM) schon tatsächlich begonnen?"""
+def draft_started_for_sync(guild_id: int, season_start: float, statuses, window_days: int = 7) -> bool:
+    """Hat eine Gebietswahl für diese Season schon tatsächlich begonnen? Verglichen wird der UTC-Tag des
+    Season-Starts ± window_days (Seasons liegen 12 Wochen auseinander) - nicht die Uhrzeit, weil eine Schätzung
+    (z. B. aus dem Ranking-Termin) eine andere Uhrzeit oder einen Nachbartag haben kann (Review R8)."""
+    day = dt.datetime.fromtimestamp(season_start, dt.timezone.utc)
+    lo = (day - dt.timedelta(days=window_days)).strftime("%Y%m%d")
+    hi = (day + dt.timedelta(days=window_days)).strftime("%Y%m%d")
     with _conn() as conn:
-        return conn.execute(f"SELECT 1 FROM drafts WHERE guild_id = ? AND start_date = ? AND status IN "
-                            f"({', '.join('?' * len(statuses))}) LIMIT 1",
-                            (guild_id, start_date, *statuses)).fetchone() is not None
+        return conn.execute(f"SELECT 1 FROM drafts WHERE guild_id = ? AND substr(start_date, 1, 8) BETWEEN ? AND ? "
+                            f"AND status IN ({', '.join('?' * len(statuses))}) LIMIT 1",
+                            (guild_id, lo, hi, *statuses)).fetchone() is not None
 
 
 def draft_seasons_sync(guild_id: int) -> List[str]:

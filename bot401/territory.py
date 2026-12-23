@@ -218,7 +218,7 @@ class TerritoryMap:
                 if number >= len(self.order):                # Gebiet gibt es auf dieser Karte nicht
                     raise ValueError("index")
                 tids.append(self.order[number])
-            out[name] = tids
+            out[name] = list(dict.fromkeys(tids))       # ein Gebiet mehrfach im Link zählt einmal (Review R8)
         return out
 
     # ---------- Regeln ----------

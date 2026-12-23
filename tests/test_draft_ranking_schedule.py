@@ -229,7 +229,23 @@ class TransitionAndLockTests(unittest.TestCase):
         self.assertFalse(db.get_config_sync(8401).get("ranking_at"))
         texts = " ".join(call.args[1] for call in c._admin.await_args_list)
         self.assertIn("old way", texts)
-        self.assertIn("no longer applies", texts)
+        self.assertIn("is kept", texts)                                   # R8/F3: Termin in der Zukunft bleibt
+        r = db.open_rankings_sync(8401)[-1]
+        self.assertEqual((r["status"], r["season"], r["created_by"]), ("planned", "16", 9))
+        self.assertEqual(time.gmtime(r["season_start"]).tm_hour, 20)
+        self.assertAlmostEqual(r["ranking_at"], float(db.get_config_sync(8401).get("ranking_at") or r["ranking_at"]))
+        # /draft start mit dem passenden Tag findet den Datensatz (Name aus dem Datensatz, nicht +1)
+        i = inter(8401)
+        day = time.strftime("%Y-%m-%d", time.gmtime(r["season_start"]))
+        asyncio.run(draft.DraftCog.start.callback(c, i, day, ""))
+        self.assertEqual(i.followup.send.await_args.kwargs["view"].plan["ranking_id"], r["id"])
+
+    def test_past_old_ranking_time_is_dropped(self):
+        c = cog(live())
+        db.set_config_sync(8404, {"ranking_at": str(time.time() - DAY)})
+        asyncio.run(c.retire_old_plans(MagicMock(id=8404)))
+        self.assertIn("no longer applies", c._admin.await_args.args[1])
+        self.assertEqual(db.open_rankings_sync(8404), [])
 
     def test_new_style_plan_is_kept(self):
         c = cog(live())

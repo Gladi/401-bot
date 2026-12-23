@@ -992,7 +992,7 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
         if row is None:
             await interaction.followup.send(error, ephemeral=True)
             return
-        if await db.draft_started_for(guild.id, rk.when_of(row["season_start"]), STARTED):
+        if await db.draft_started_for(guild.id, row["season_start"], STARTED):
             await interaction.followup.send(t("rank_locked", season=row["season"]), ephemeral=True)
             return
         frozen = await self.freeze_season(guild, row, "manual", by=interaction.user.id)
@@ -1053,7 +1053,10 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
         if dates["season_at"] <= now:
             await interaction.followup.send(t("rank_season_past"), ephemeral=True)
             return
-        name = season.strip() or rk.next_season_name(await self.known_seasons(gid)) or "?"
+        same_day = [r for r in await db.open_rankings(gid)
+                    if rk.when_of(r["season_start"])[:8] == rk.when_of(dates["season_at"])[:8]]
+        name = season.strip() or (same_day[-1]["season"] if same_day else "") or \
+            rk.next_season_name(await self.known_seasons(gid)) or "?"
         plan = dict(dates, season=name, when=rk.when_of(dates["season_at"]), ranking_id=None)
         existing = await db.season_ranking(gid, name)
         if existing is not None:
@@ -1112,7 +1115,7 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
         if row is None or row["status"] not in db.RANKING_OPEN:
             await interaction.followup.send(t("rank_gone"), ephemeral=True)
             return
-        if await db.draft_started_for(guild.id, rk.when_of(row["season_start"]), STARTED):
+        if await db.draft_started_for(guild.id, row["season_start"], STARTED):
             await interaction.followup.send(t("rank_locked", season=row["season"]), ephemeral=True)
             return
         fields = {"season_start": plan["season_at"], "draft_at": plan["draft_at"]}
@@ -1266,7 +1269,20 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
         config = await db.get_config(guild.id)
         if config.get("ranking_at"):
             await db.set_config(guild.id, {"ranking_at": None, "ranking_by": None})
-            await self._admin(guild, t("rank_log_old_ranking_at", when=f"<t:{int(float(config['ranking_at']))}:F>"))
+            try:
+                at = float(config["ranking_at"])
+            except ValueError:
+                at = 0.0
+            if at > time.time():                       # R8/F3: Termin übernehmen - Season-Start = Termin + 14 Tage
+                day = dt.datetime.fromtimestamp(at, dt.timezone.utc).date() + dt.timedelta(days=rk.RANKING_DAYS)
+                season_at = rk.at_hour(day, rk.SEASON_HOUR).timestamp()
+                name = rk.next_season_name(await self.known_seasons(guild.id)) or "?"
+                by = int(config["ranking_by"]) if str(config.get("ranking_by") or "").isdigit() else None
+                await db.create_ranking(guild.id, name, season_at, at, None, by)
+                await self._admin(guild, t("rank_log_old_ranking_kept", when=f"<t:{int(at)}:F>", season=name,
+                                           start=f"<t:{int(season_at)}:F>", date=day.isoformat()), ping=True)
+            else:
+                await self._admin(guild, t("rank_log_old_ranking_at", when=f"<t:{int(at)}:F>"))
 
     @staticmethod
     async def bot_tags() -> Optional[Dict[int, str]]:
@@ -2000,14 +2016,15 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
             else t("draft_preview_now")
         early = t("draft_preview_early", days=self.lead_days(), day=f"<t:{int(plan['rule_day'])}:D>") \
             if plan["early"] else ""
-        text = t("draft_preview", season=plan["season"], start=f"<t:{int(plan['season_at'])}:F>",
-                 map=self.map.season if self.map else "?", lines=lines, a=plan["a"] or "–", b=plan["b"] or "–",
-                 hours=self.hours(), go=go, early=early)
+        notes = ""                                   # R8: Hinweise vor die Rangliste - fit_lines kürzt am Ende
         if plan.get("dropped"):
-            text += t("draft_ranking_dropped", tags=", ".join(f"[{x}]" for x in plan["dropped"]))
+            notes += t("draft_ranking_dropped", tags=", ".join(f"[{x}]" for x in plan["dropped"]))
         if plan.get("renamed"):
-            text += t("draft_ranking_renamed", pairs=", ".join(f"[{o}]→[{n}]" for o, n in plan["renamed"]))
-        return text                                  # gekürzt wird beim Senden mit fit_lines (ganze Zeilen)
+            notes += t("draft_ranking_renamed", pairs=", ".join(f"[{o}]→[{n}]" for o, n in plan["renamed"]))
+        lines = notes.strip("\n") + "\n\n" + lines if notes else lines
+        return t("draft_preview", season=plan["season"], start=f"<t:{int(plan['season_at'])}:F>",
+                 map=self.map.season if self.map else "?", lines=lines, a=plan["a"] or "–", b=plan["b"] or "–",
+                 hours=self.hours(), go=go, early=early)   # gekürzt wird beim Senden mit fit_lines (ganze Zeilen)
 
     @staticmethod
     def busy_text(draft: dict) -> str:
@@ -2510,7 +2527,7 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
                 mine = {k: v for k, v in entries.items() if set(v) - taken}
             if len(mine) != 1:
                 return [], [tl(lang, "draft_link_which", tag=tag)]
-            return next(iter(mine.values())), []
+            return list(dict.fromkeys(next(iter(mine.values())))), []   # R8: doppeltes Gebiet zählt einmal
         tids, unknown = self.map.parse_names(text)
         return tids, ([tl(lang, "draft_unknown", names=", ".join(tt.tr_msg(u, lang) for u in unknown))]
                       if unknown else [])
@@ -2744,6 +2761,9 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
     @deadlines.before_loop
     async def _before_deadlines(self):
         await self.bot.wait_until_ready()
+        for guild in self.bot.guilds:                 # R8: Regel 4.3 gilt schon vor dem ersten Takt (nicht 16)
+            self._rules_at[guild.id] = time.time()
+            await self.refresh_rule_values(guild)
         try:
             await self.unlock_leftovers()
         except Exception:  # noqa: BLE001 - die Fristen laufen trotzdem
