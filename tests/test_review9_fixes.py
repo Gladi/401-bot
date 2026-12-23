@@ -208,5 +208,23 @@ class SeasonNameModalTests(unittest.TestCase):
         self.assertEqual(modal.season.default, "S" * 20)
 
 
+class StartQodaFormTests(unittest.TestCase):
+    def test_start_form_only_accepts_the_top_n_like_the_card(self):
+        plan = {"a": "A0", "b": "A1", "qoda_top": 3,
+                "slots": [(r + 1, f"A{r}", 5) for r in range(8)]}
+        view = SimpleNamespace(plan=plan)
+
+        async def submit(a, b):
+            modal = draft.QodaModal(view)
+            modal.a._value, modal.b._value = a, b
+            i = MagicMock()
+            i.response.send_message, i.response.edit_message = AsyncMock(), AsyncMock()
+            await modal.on_submit(i)
+            return i
+        i = asyncio.run(submit("A5", "A1"))
+        self.assertEqual(i.response.send_message.await_args.args[0], T["rank_qoda_not_top"].format(tag="A5", top=3))
+        self.assertEqual(plan["a"], "A0")
+
+
 if __name__ == "__main__":
     unittest.main()

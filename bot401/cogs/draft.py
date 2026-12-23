@@ -544,10 +544,13 @@ class QodaModal(discord.ui.Modal, title="Change Qoda"):
     async def on_submit(self, interaction: discord.Interaction):
         a, b = (x.value.strip("[] ").upper() or None for x in (self.a, self.b))
         tags = [tag for _rank, tag, _count in self.view.plan["slots"]]
+        top = self.view.plan.get("qoda_top")            # Review R9 N2: wie die Qoda-Karte nur die Top N (3.1.1)
         bad = [x for x in (a, b) if x and x not in tags]
-        if bad or (a and a == b):
+        far = [x for x in (a, b) if x and top and x in tags and x not in tags[:top]]
+        if bad or far or (a and a == b):
             await interaction.response.send_message(
-                t("draft_qoda_bad", tag=bad[0]) if bad else t("draft_qoda_same"), ephemeral=True)
+                t("draft_qoda_bad", tag=bad[0]) if bad else
+                t("rank_qoda_not_top", tag=far[0], top=top) if far else t("draft_qoda_same"), ephemeral=True)
             return
         self.view.plan.update(a=a, b=b, qoda_hand=True, qoda_by=interaction.user.id)
         await interaction.response.edit_message(content=fit_lines(self.view.cog.preview_text(self.view.plan).split("\n")),
@@ -1428,7 +1431,7 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
             pair = sorted(remaining[:want], key=kept.index)            # aufgefüllt: A/B nach Rang (5.2.1)
         a, b = (pair + [None, None])[0], (pair + [None, None])[1]
         return {"slots": slots, "dropped": dropped, "renamed": renamed, "initial_ranking": initial, "a": a, "b": b,
-                "merged": merged}
+                "merged": merged, "qoda_top": values["qoda_top"]}
 
     async def merge_before_start(self, ranking: dict, entries: List[dict]) -> Tuple[List[dict], List[Tuple[str, str]]]:
         """Fusion zwischen Ranking und Start (4.3, R8/F2 [A-auto]): mit denselben Kriterien wie im Draft (Y fehlt oder
