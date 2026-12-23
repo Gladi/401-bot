@@ -173,6 +173,16 @@ CREATE TABLE IF NOT EXISTS draft_merge_choices (
     keep_tag TEXT NOT NULL, drop_tag TEXT NOT NULL,
     message_id INTEGER, deadline REAL NOT NULL,
     status TEXT NOT NULL DEFAULT 'pending', decided_by INTEGER, decided_at REAL);
+CREATE TABLE IF NOT EXISTS admin_cards (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, guild_id INTEGER NOT NULL, draft_id INTEGER, kind TEXT NOT NULL,
+    ref TEXT NOT NULL DEFAULT '', channel_id INTEGER, message_id INTEGER, status TEXT NOT NULL DEFAULT 'open',
+    revision INTEGER NOT NULL DEFAULT 0, data TEXT NOT NULL DEFAULT '{}', created_at REAL NOT NULL,
+    closed_at REAL, closed_reason TEXT);
+CREATE INDEX IF NOT EXISTS admin_cards_open ON admin_cards (draft_id) WHERE status = 'open';
+CREATE TABLE IF NOT EXISTS draft_events (
+    draft_id INTEGER NOT NULL, seq INTEGER NOT NULL, kind TEXT NOT NULL, slot INTEGER, revision INTEGER NOT NULL,
+    feasible INTEGER, created_at REAL NOT NULL,
+    PRIMARY KEY (draft_id, seq));
 """
 
 
@@ -217,8 +227,12 @@ MIGRATIONS = {                                           # neue Spalten in vorha
                "restart_vote_id": "INTEGER",                # laufende/letzte Senats-Abstimmung über Neustart
                "restart_handled": "INTEGER NOT NULL DEFAULT 0",
                "restart_new_draft_id": "INTEGER",           # Ziel-Draft bei restart_handled = 2 -> 1 (2c)
-               "initial_ranking": "TEXT"},                  # unveränderliche gezogene Rangliste (JSON)
-    "draft_slots": {"remind_at": "REAL"},                  # Erinnerung des Zugs (Territory, Admiral, Vize)
+               "initial_ranking": "TEXT",                   # unveränderliche gezogene Rangliste (JSON)
+               "pause_reasons": "TEXT NOT NULL DEFAULT '[]'",  # Stufe 2: Pausengründe als Menge (manual, help ...)
+               "paused_from": "TEXT",                       # Stufe 2: Status vor der Pause (qoda / running)
+               "revision": "INTEGER NOT NULL DEFAULT 0"},   # Stufe 2: Brett-Revision des Drafts
+    "draft_slots": {"remind_at": "REAL",                   # Erinnerung des Zugs (Territory, Admiral, Vize)
+                    "revision": "INTEGER NOT NULL DEFAULT 0"},   # Stufe 2: Revision des Platzes
     "draft_slot_identities": {"prev_status": "TEXT", "prev_picks": "TEXT",  # Sicherung für /draft restore (b3)
                               "action_applied_at": "REAL",                  # Trennung Erkennung vs. Ausführung (2a)
                               "merge_event_json": "TEXT",                   # gemerktes Fusions-Event bei paused (2a)
@@ -714,6 +728,10 @@ set_close_message = _async(set_close_message_sync)
 DRAFT_FIELDS = {"status", "start_date", "begin_at", "ranking_id", "paused_remind", "qoda_remind_at", "qoda_a", "qoda_b", "a_choice", "b_choice", "qoda_message_id", "paused_left",
                 "finished_at", "final_message_id", "corrected_at", "restart_vote_id", "restart_handled",
                 "restart_new_draft_id", "initial_ranking"}
+# Stufe 2 Revisionen: nur fachliche Änderungen zählen (nicht turn_message_id, remind_at, deadline u. Ä.)
+DRAFT_REV_FIELDS = {"status", "qoda_a", "qoda_b", "a_choice", "b_choice"}
+SLOT_REV_FIELDS = {"tag", "count", "status", "picks", "qoda"}
+PAUSE_REASONS = ("manual", "help", "unknown_check")   # bekannte Gründe; weitere kommen mit ihren Karten
 SLOT_FIELDS = {"tag", "count", "status", "picks", "qoda", "deadline", "picked_at", "picked_by", "misses",
                "turn_message_id", "remind_at"}
 SLOT_ID_FIELDS = {"missing_since", "missing_obs", "dissolve_alerted_at", "merge_alerted_tag",
@@ -1277,7 +1295,131 @@ def update_draft_sync(draft_id: int, only_if: Optional[dict] = None, **fields) -
     with _conn() as conn:
         cur = conn.execute(f"UPDATE drafts SET {', '.join(f'{k} = ?' for k in fields)} WHERE id = ?"
                            + "".join(f" AND {k} = ?" for k in only_if), (*fields.values(), draft_id, *only_if.values()))
+        if cur.rowcount == 1 and set(fields) & DRAFT_REV_FIELDS:
+            rev = _bump(conn, draft_id)
+            if "status" in fields:
+                _event(conn, draft_id, f"draft:{fields['status']}", None, rev)
         return cur.rowcount == 1
+
+
+def _bump(conn, draft_id: int, *ranks: int) -> int:
+    """Stufe 2: Brett-Revision des Drafts (und die Revision der genannten Plätze) in derselben Transaktion erhöhen.
+    Rückgabe: neue Brett-Revision."""
+    conn.execute("UPDATE drafts SET revision = revision + 1 WHERE id = ?", (draft_id,))
+    for rank in ranks:
+        conn.execute("UPDATE draft_slots SET revision = revision + 1 WHERE draft_id = ? AND rank = ?", (draft_id, rank))
+    row = conn.execute("SELECT revision FROM drafts WHERE id = ?", (draft_id,)).fetchone()
+    return row[0] if row else 0
+
+
+def _event(conn, draft_id: int, kind: str, slot: Optional[int], revision: int, feasible: Optional[bool] = None):
+    """Stufe 2: Ereignisprotokoll (Undo-Kette, Verursacher). feasible dreiwertig: 1 / 0 / NULL = unbekannt."""
+    seq = conn.execute("SELECT COALESCE(MAX(seq), 0) + 1 FROM draft_events WHERE draft_id = ?", (draft_id,)).fetchone()[0]
+    conn.execute("INSERT INTO draft_events (draft_id, seq, kind, slot, revision, feasible, created_at) "
+                 "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                 (draft_id, seq, kind, slot, revision, None if feasible is None else int(bool(feasible)), time.time()))
+
+
+def draft_events_sync(draft_id: int) -> List[dict]:
+    with _conn() as conn:
+        return [dict(r) for r in _row(conn).execute("SELECT * FROM draft_events WHERE draft_id = ? ORDER BY seq",
+                                                    (draft_id,))]
+
+
+def draft_revision_sync(draft_id: int) -> Tuple[int, Dict[int, int]]:
+    """(Brett-Revision, {rank: Platz-Revision}) - für Karten, die beim Klick prüfen, ob sich der Stand geändert hat."""
+    with _conn() as conn:
+        row = conn.execute("SELECT revision FROM drafts WHERE id = ?", (draft_id,)).fetchone()
+        slots = dict(conn.execute("SELECT rank, revision FROM draft_slots WHERE draft_id = ?", (draft_id,)))
+        return (row[0] if row else 0), slots
+
+
+def _reasons(row) -> List[str]:
+    """Pausengründe eines Drafts; ein alter pausierter Draft ohne Gründe gilt als manuell pausiert."""
+    try:
+        reasons = [r for r in json.loads(row["pause_reasons"] or "[]") if isinstance(r, str)]
+    except (TypeError, ValueError):
+        reasons = []
+    return reasons or (["manual"] if row["status"] == "paused" else [])
+
+
+def pause_draft_sync(draft_id: int, reason: str, now: Optional[float] = None) -> Optional[str]:
+    """Stufe 2: Pausengrund hinzufügen. Aus qoda/running wird 'paused' (paused_from merkt den Status; Frist und
+    Erinnerung des Zugs bzw. die Qoda-Erinnerung frieren als Restzeit ein). Rückgabe: 'paused' (neu pausiert),
+    'added' (weiterer Grund), 'already' (Grund war schon da) oder None (Draft nicht pausierbar)."""
+    now = time.time() if now is None else now
+    with _conn() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        row = _row(conn).execute("SELECT * FROM drafts WHERE id = ?", (draft_id,)).fetchone()
+        if row is None:
+            return None
+        if row["status"] == "paused":
+            reasons = _reasons(row)
+            if reason in reasons:
+                return "already"
+            conn.execute("UPDATE drafts SET pause_reasons = ? WHERE id = ?", (json.dumps(reasons + [reason]), draft_id))
+            _event(conn, draft_id, f"pause:{reason}", None, _bump(conn, draft_id))
+            return "added"
+        if row["status"] not in ("qoda", "running"):
+            return None
+        left = remind = None
+        if row["status"] == "running":
+            slot = _row(conn).execute("SELECT deadline, remind_at FROM draft_slots WHERE draft_id = ? AND "
+                                      "status = 'active' LIMIT 1", (draft_id,)).fetchone()
+            if slot is not None:
+                left = max(0.0, slot["deadline"] - now) if slot["deadline"] else None
+                remind = max(0.0, slot["remind_at"] - now) if slot["remind_at"] else None
+        else:
+            remind = max(0.0, row["qoda_remind_at"] - now) if row["qoda_remind_at"] else None
+        conn.execute("UPDATE drafts SET status = 'paused', paused_from = ?, pause_reasons = ?, paused_left = ?, "
+                     "paused_remind = ?, qoda_remind_at = NULL WHERE id = ?",
+                     (row["status"], json.dumps([reason]), left, remind, draft_id))
+        _event(conn, draft_id, f"pause:{reason}", None, _bump(conn, draft_id))
+        return "paused"
+
+
+def unpause_draft_sync(draft_id: int, reasons: Optional[List[str]] = None,
+                       now: Optional[float] = None) -> Optional[dict]:
+    """Stufe 2: Pausengründe entfernen (None = alle). Erst bei leerer Menge geht es zurück nach paused_from (Frist und
+    Erinnerung laufen mit der gespeicherten Restzeit weiter). Rückgabe None (nicht pausiert) oder
+    {"resumed": bool, "to": Status, "left": verbleibende Gründe, "changed": bool}."""
+    now = time.time() if now is None else now
+    with _conn() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        row = _row(conn).execute("SELECT * FROM drafts WHERE id = ?", (draft_id,)).fetchone()
+        if row is None or row["status"] != "paused":
+            return None
+        have = _reasons(row)
+        left = [] if reasons is None else [r for r in have if r not in reasons]
+        if left == have:
+            return {"resumed": False, "to": "paused", "left": have, "changed": False}
+        if left:
+            conn.execute("UPDATE drafts SET pause_reasons = ? WHERE id = ?", (json.dumps(left), draft_id))
+            _event(conn, draft_id, "unpause", None, _bump(conn, draft_id))
+            return {"resumed": False, "to": "paused", "left": left, "changed": True}
+        target = row["paused_from"] if row["paused_from"] in ("qoda", "running") else "running"
+        if target == "running":
+            slot = conn.execute("SELECT rank FROM draft_slots WHERE draft_id = ? AND status = 'active' LIMIT 1",
+                                (draft_id,)).fetchone()
+            if slot is not None and row["paused_left"] is not None:
+                conn.execute("UPDATE draft_slots SET deadline = ? WHERE draft_id = ? AND rank = ?",
+                             (now + row["paused_left"], draft_id, slot[0]))
+            if slot is not None and row["paused_remind"] is not None:     # Erinnerung läuft weiter, wo sie stand
+                conn.execute("UPDATE draft_slots SET remind_at = ? WHERE draft_id = ? AND rank = ?",
+                             (now + row["paused_remind"], draft_id, slot[0]))
+            qoda_remind = None
+        else:
+            qoda_remind = None if row["paused_remind"] is None else now + row["paused_remind"]
+        conn.execute("UPDATE drafts SET status = ?, paused_from = NULL, pause_reasons = '[]', paused_left = NULL, "
+                     "paused_remind = NULL, qoda_remind_at = ? WHERE id = ?", (target, qoda_remind, draft_id))
+        _event(conn, draft_id, f"draft:{target}", None, _bump(conn, draft_id))
+        return {"resumed": True, "to": target, "left": [], "changed": True}
+
+
+def pause_reasons_sync(draft_id: int) -> List[str]:
+    with _conn() as conn:
+        row = _row(conn).execute("SELECT status, pause_reasons FROM drafts WHERE id = ?", (draft_id,)).fetchone()
+        return _reasons(row) if row else []
 
 
 AMEND_FIELDS = {"agreed", "status", "message_id", "closed_at"}
@@ -1337,6 +1479,10 @@ def apply_amend_sync(amend_id: int, draft_id: int, agreed: Dict[str, int],
             if scur.rowcount != 1:
                 conn.rollback()
                 return False
+        if slot_picks:
+            rev = _bump(conn, draft_id, *slot_picks)
+            for rank in slot_picks:
+                _event(conn, draft_id, "slot:amend", rank, rev)
         return True
 
 
@@ -1355,6 +1501,10 @@ def update_slot_sync(draft_id: int, rank: int, only_if: Optional[dict] = None, *
         cur = conn.execute(f"UPDATE draft_slots SET {', '.join(f'{k} = ?' for k in fields)} WHERE draft_id = ? AND rank = ?"
                            + "".join(f" AND {k} = ?" for k in only_if),
                            (*fields.values(), draft_id, rank, *only_if.values()))
+        if cur.rowcount == 1 and set(fields) & SLOT_REV_FIELDS:
+            rev = _bump(conn, draft_id, rank)
+            if "status" in fields or "picks" in fields:
+                _event(conn, draft_id, f"slot:{fields['status']}" if "status" in fields else "slot:picks", rank, rev)
         return cur.rowcount == 1
 
 
@@ -1366,6 +1516,8 @@ def swap_slots_sync(draft_id: int, rank_a: int, rank_b: int):
         for mine, other in ((rank_a, rank_b), (rank_b, rank_a)):
             conn.execute("UPDATE draft_slots SET tag = ?, misses = ?, qoda = ? WHERE draft_id = ? AND rank = ?",
                          (rows[other]["tag"], rows[other]["misses"], rows[other]["qoda"], draft_id, mine))
+        rev = _bump(conn, draft_id, rank_a, rank_b)
+        _event(conn, draft_id, "slot:swap", rank_a, rev)
 
 
 def save_draft_snapshot_sync(draft_id: int,
@@ -1541,6 +1693,85 @@ get_merge_choice = _async(get_merge_choice_sync)
 pending_merge_choices = _async(pending_merge_choices_sync)
 due_merge_choices = _async(due_merge_choices_sync)
 update_merge_choice = _async(update_merge_choice_sync)
+draft_events = _async(draft_events_sync)
+draft_revision = _async(draft_revision_sync)
+pause_draft = _async(pause_draft_sync)
+unpause_draft = _async(unpause_draft_sync)
+pause_reasons = _async(pause_reasons_sync)
+
+
+# ----------------- Kartenregister (Stufe 2): offene Admin-Karten -----------------
+CARD_FIELDS = {"channel_id", "message_id", "revision", "data"}
+
+
+def open_card_in(conn, guild_id: int, draft_id: Optional[int], kind: str, ref: str = "", revision: int = 0,
+                 data: Optional[dict] = None) -> int:
+    """Karte im Register anlegen - mit der Verbindung des Vorgangs, damit Zustand und Karte zusammen entstehen.
+    Die Nachricht wird danach gepostet (set_card_message); recover postet Karten ohne message_id nach."""
+    return conn.execute("INSERT INTO admin_cards (guild_id, draft_id, kind, ref, revision, data, created_at) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?)", (guild_id, draft_id, kind, ref, revision,
+                                                          json.dumps(data or {}), time.time())).lastrowid
+
+
+def open_card_sync(guild_id: int, draft_id: Optional[int], kind: str, ref: str = "", revision: int = 0,
+                   data: Optional[dict] = None) -> int:
+    with _conn() as conn:
+        return open_card_in(conn, guild_id, draft_id, kind, ref, revision, data)
+
+
+def get_card_sync(card_id: int) -> Optional[dict]:
+    with _conn() as conn:
+        row = _row(conn).execute("SELECT * FROM admin_cards WHERE id = ?", (card_id,)).fetchone()
+        return dict(row) if row else None
+
+
+def update_card_sync(card_id: int, only_open: bool = True, **fields) -> bool:
+    if set(fields) - CARD_FIELDS:
+        raise ValueError(fields)
+    with _conn() as conn:
+        cur = conn.execute(f"UPDATE admin_cards SET {', '.join(f'{k} = ?' for k in fields)} WHERE id = ?"
+                           + (" AND status = 'open'" if only_open else ""), (*fields.values(), card_id))
+        return cur.rowcount == 1
+
+
+def close_card_sync(card_id: int, reason: str, status: str = "closed") -> bool:
+    """Erste Aktion schließt die Karte (nur wenn sie noch offen ist - zwei Klicks entscheiden nicht beide)."""
+    with _conn() as conn:
+        return conn.execute("UPDATE admin_cards SET status = ?, closed_at = ?, closed_reason = ? "
+                            "WHERE id = ? AND status = 'open'", (status, time.time(), reason, card_id)).rowcount == 1
+
+
+def open_cards_sync(guild_id: int, draft_id: Optional[int] = None, kind: Optional[str] = None) -> List[dict]:
+    query = "SELECT * FROM admin_cards WHERE guild_id = ? AND status = 'open'"
+    args: list = [guild_id]
+    if draft_id is not None:
+        query += " AND draft_id = ?"
+        args.append(draft_id)
+    if kind is not None:
+        query += " AND kind = ?"
+        args.append(kind)
+    with _conn() as conn:
+        return [dict(r) for r in _row(conn).execute(query + " ORDER BY id", args)]
+
+
+def close_draft_cards_sync(draft_id: int, reason: str) -> List[dict]:
+    """cancel/restart/finish: alle offenen Karten des Drafts in einem Schritt schließen. Rückgabe: die geschlossenen
+    Karten (zum Entfernen der Knöpfe)."""
+    with _conn() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        rows = [dict(r) for r in _row(conn).execute(
+            "SELECT * FROM admin_cards WHERE draft_id = ? AND status = 'open' ORDER BY id", (draft_id,))]
+        conn.execute("UPDATE admin_cards SET status = 'closed', closed_at = ?, closed_reason = ? "
+                     "WHERE draft_id = ? AND status = 'open'", (time.time(), reason, draft_id))
+        return rows
+
+
+open_card = _async(open_card_sync)
+get_card = _async(get_card_sync)
+update_card = _async(update_card_sync)
+close_card = _async(close_card_sync)
+open_cards = _async(open_cards_sync)
+close_draft_cards = _async(close_draft_cards_sync)
 
 
 # ----------------- Spiele (Paket 10): Stand und Punkte, keine Nachrichteninhalte -----------------
@@ -1877,6 +2108,7 @@ def fill_draft_slots_sync(draft_id: int, slots: List[Tuple[int, str, int]], qoda
                                       "pending" if qoda_b else "none", json.dumps(initial_ranking), draft_id))
         conn.executemany("INSERT INTO draft_slots (draft_id, rank, tag, count) VALUES (?, ?, ?, ?)",
                          [(draft_id, r, tag, c) for r, tag, c in slots])
+        _bump(conn, draft_id)
         return True
 
 

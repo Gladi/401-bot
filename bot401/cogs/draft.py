@@ -99,6 +99,13 @@ def taken_by(slots: List[dict], except_rank: Optional[int] = None) -> set:
     return {tid for s in slots if s["status"] == "done" and s["rank"] != except_rank for tid in picks_of(s)}
 
 
+def _inactive_key(draft: Optional[dict], slot: Optional[dict]) -> str:
+    """Klick auf eine Zugkarte, die gerade nicht gilt: in einer Pause eigener Hinweis statt „Zug vorbei“."""
+    if draft and draft["status"] == "paused" and slot and slot["status"] == "active":
+        return "draft_click_paused"
+    return "draft_not_active"
+
+
 def holders(draft: dict) -> List[str]:
     """Qoda-Allianzen, die zuerst wählen (nicht gepasst, Frist nicht verpasst)."""
     return [tag for tag, choice in ((draft["qoda_a"], draft["a_choice"]), (draft["qoda_b"], draft["b_choice"]))
@@ -440,6 +447,27 @@ class StartView(SafeView):
     @discord.ui.button(label="Change Qoda", emoji="👑", style=discord.ButtonStyle.secondary)
     async def qoda(self, interaction: discord.Interaction, button: discord.ui.Button):
         await interaction.response.send_modal(QodaModal(self))
+
+
+class ResumeConfirmView(SafeView):
+    """/draft resume bei offenen Karten-Gründen (help, unknown_check ...): erst nach Rückfrage, dann alle Gründe weg."""
+
+    def __init__(self, cog: "DraftCog", draft_id: int, user_id: int):
+        super().__init__(timeout=900)
+        self.cog, self.draft_id, self.user_id = cog, draft_id, user_id
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        return await still_admin(interaction, self.user_id)
+
+    @discord.ui.button(label="Resume anyway", style=discord.ButtonStyle.danger)
+    async def go(self, interaction: discord.Interaction, button: discord.ui.Button):
+        self.stop()
+        await self.cog.resume_all(interaction, self.draft_id)
+
+    @discord.ui.button(label="Keep paused", style=discord.ButtonStyle.secondary)
+    async def keep(self, interaction: discord.Interaction, button: discord.ui.Button):
+        self.stop()
+        await interaction.response.edit_message(content="👍", view=None)
 
 
 class QodaModal(discord.ui.Modal, title="Change Qoda"):
@@ -1632,6 +1660,50 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
                     closed.append(fresh)
         return closed
 
+    # ---------- Kartenregister (Stufe 2) ----------
+    CARD_POSTERS: Dict[str, str] = {}   # kind -> Name der Methode, die eine Karte (neu) postet: (guild, card) -> msg
+
+    async def close_all_cards(self, guild: discord.Guild, draft_id: int, reason: str):
+        """cancel/restart/finish: alle offenen Register-Karten des Drafts schließen und ihre Knöpfe entfernen."""
+        for card in await db.close_draft_cards(draft_id, reason):
+            await self._strip_card(guild, card)
+
+    async def _strip_card(self, guild: discord.Guild, card: dict):
+        channel = guild.get_channel(card["channel_id"]) if card.get("channel_id") else None
+        if channel is None or not card.get("message_id"):
+            return
+        try:
+            await channel.get_partial_message(card["message_id"]).edit(view=None)
+        except discord.HTTPException:
+            pass
+
+    async def post_registered_card(self, guild: discord.Guild, card: dict) -> bool:
+        """Karte aus dem Register posten (nach dem Anlegen oder durch recover, wenn message_id fehlt)."""
+        poster = getattr(self, self.CARD_POSTERS.get(card["kind"], ""), None)
+        if poster is None:
+            log.warning("Kartenregister: keine Darstellung für %s (#%s)", card["kind"], card["id"])
+            return False
+        message = await poster(guild, card)
+        if message is None:
+            return False
+        await db.update_card(card["id"], channel_id=message.channel.id, message_id=message.id)
+        return True
+
+    async def card_still_valid(self, card_id: int, draft_id: Optional[int], revision: Optional[int] = None,
+                               statuses: Tuple[str, ...] = ("qoda", "running", "paused")) -> Optional[str]:
+        """Jede Karten-Aktion: Karte offen, Draft im passenden Status und (falls angegeben) Brett-Revision gleich?
+        Rückgabe None = gültig, sonst ein Textschlüssel für die ephemere Antwort."""
+        card = await db.get_card(card_id)
+        if card is None or card["status"] != "open":
+            return "card_closed"
+        if draft_id is not None:
+            draft = await db.get_draft(draft_id)
+            if draft is None or draft["status"] not in statuses:
+                return "card_closed"
+            if revision is not None and draft["revision"] != revision:
+                return "card_state_changed"
+        return None
+
     async def _close_merge_cards(self, guild: discord.Guild, choices: List[dict]):
         if not choices:
             return
@@ -2409,6 +2481,9 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
     async def qoda_answer(self, interaction: discord.Interaction, draft_id: int, side: str, act: str):
         draft = await db.get_draft(draft_id)
         tag = draft and draft[f"qoda_{side}"]
+        if draft and draft["status"] == "paused" and draft["paused_from"] == "qoda":
+            await interaction.response.send_message(tu(interaction, "draft_click_paused"), ephemeral=True)
+            return
         if not draft or draft["status"] != "qoda" or draft[f"{side}_choice"] != "pending":
             await interaction.response.send_message(tu(interaction, "draft_qoda_done"), ephemeral=True)
             return
@@ -2616,7 +2691,7 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
         draft = await db.get_draft(draft_id)
         slot = next((s for s in await db.draft_slots(draft_id) if s["rank"] == rank), None) if draft else None
         if not draft or draft["status"] != "running" or not slot or slot["status"] != "active":
-            await interaction.response.send_message(tu(interaction, "draft_not_active"), ephemeral=True)
+            await interaction.response.send_message(tu(interaction, _inactive_key(draft, slot)), ephemeral=True)
             return
         if not await self.may_act(interaction.user, slot["tag"]):
             await interaction.response.send_message(tu(interaction, "draft_not_yours", tag=slot["tag"]), ephemeral=True)
@@ -2647,7 +2722,7 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
         slots = await db.draft_slots(draft_id) if draft else []
         slot = next((s for s in slots if s["rank"] == rank), None)
         if not draft or draft["status"] != "running" or not slot or slot["status"] != "active":
-            await interaction.response.send_message(tu(interaction, "draft_not_active"), ephemeral=True)
+            await interaction.response.send_message(tu(interaction, _inactive_key(draft, slot)), ephemeral=True)
             return
         if not await self.may_act(interaction.user, slot["tag"]):
             await interaction.response.send_message(tu(interaction, "draft_not_yours", tag=slot["tag"]), ephemeral=True)
@@ -2687,7 +2762,7 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
         slots = await db.draft_slots(draft_id)
         slot = next((s for s in slots if s["rank"] == rank), None)
         if not draft or draft["status"] != "running" or not slot or slot["status"] != "active":
-            await interaction.followup.send(tu(interaction, "draft_not_active"), ephemeral=True)
+            await interaction.followup.send(tu(interaction, _inactive_key(draft, slot)), ephemeral=True)
             return
         taken = taken_by(slots)
         picks, problems = self.parse(text, slot["tag"], taken, lang_of(interaction.locale))
@@ -2742,7 +2817,7 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
             slots = await db.draft_slots(draft_id)
             slot = next((s for s in slots if s["rank"] == rank), None)
             if not draft or draft["status"] != "running" or not slot or slot["status"] != "active":
-                await interaction.followup.send(tu(interaction, "draft_not_active"), ephemeral=True)
+                await interaction.followup.send(tu(interaction, _inactive_key(draft, slot)), ephemeral=True)
                 return
             if slot["deadline"] and slot["deadline"] < time.time():     # Frist vorbei, Fristen-Takt kommt gleich
                 await interaction.followup.send(tu(interaction, "draft_too_late"), ephemeral=True)
@@ -2906,6 +2981,12 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
                 for ch in await db.pending_merge_choices(draft["id"]):
                     if not ch.get("message_id"):
                         await self._post_merge_choice_card(guild, draft, ch)
+            for card in await db.open_cards(guild.id, draft["id"]):
+                if not card["message_id"]:
+                    try:
+                        await self.post_registered_card(guild, card)
+                    except Exception:  # noqa: BLE001
+                        log.exception("Register-Karte #%s nicht nachgepostet", card["id"])
             if draft["status"] == "launching":
                 await self.start_failed(guild, draft, RuntimeError("the bot restarted during the start"))
             elif draft["status"] == "running" and self.map is not None and \
@@ -3030,18 +3111,21 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
 
     @app_commands.command(name="pause", description="Pause the territory selection (stops the timer)")
     async def pause(self, interaction: discord.Interaction):
+        """Stufe 2: auch in der Qoda-Phase; Grund 'manual' kommt zur Menge der Pausengründe hinzu."""
         async with self.lock:
             draft = await self._current(interaction)
-            if draft is None or draft["status"] != "running":
-                if draft is not None:
-                    await interaction.response.send_message(t("draft_not_running"), ephemeral=True)
+            if draft is None:
                 return
-            slot = next((s for s in await db.draft_slots(draft["id"]) if s["status"] == "active"), None)
-            now = time.time()
-            await db.update_draft(draft["id"], status="paused",
-                                  paused_left=max(0, slot["deadline"] - now) if slot and slot["deadline"] else None,
-                                  paused_remind=max(0, slot["remind_at"] - now) if slot and slot["remind_at"] else None)
-        await self._announce(interaction, "draft_paused")
+            result = await db.pause_draft(draft["id"], "manual")
+        if result is None:
+            await interaction.response.send_message(t("draft_not_running"), ephemeral=True)
+        elif result == "already":
+            await interaction.response.send_message(t("draft_already_paused"), ephemeral=True)
+        elif result == "added":                       # schon aus anderem Grund pausiert: nur Admin-Log
+            await self._admin(interaction.guild, t("draft_log_pause_added", user=interaction.user.mention))
+            await interaction.response.send_message(t("draft_pause_added"), ephemeral=True)
+        else:
+            await self._announce(interaction, "draft_paused")
 
     @app_commands.command(name="resume", description="Resume the territory selection")
     async def resume(self, interaction: discord.Interaction):
@@ -3055,21 +3139,41 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
                 await db.update_draft(draft["id"], status="running", **fields)
                 refresh_qoda = True
             elif draft["status"] == "paused":
-                slot = next((s for s in await db.draft_slots(draft["id"]) if s["status"] == "active"), None)
-                if slot and draft["paused_left"] is not None:
-                    await db.update_slot(draft["id"], slot["rank"], deadline=time.time() + draft["paused_left"])
-                if slot and draft["paused_remind"] is not None:              # Erinnerung läuft dort weiter, wo sie stand
-                    await db.update_slot(draft["id"], slot["rank"], remind_at=time.time() + draft["paused_remind"])
-                await db.update_draft(draft["id"], status="running", paused_left=None, paused_remind=None)
+                others = [r for r in await db.pause_reasons(draft["id"]) if r != "manual"]
+                if others:                            # offene Karten-Gründe: nur nach Rückfrage
+                    await interaction.response.send_message(
+                        t("draft_resume_confirm", reasons=", ".join(others)),
+                        view=ResumeConfirmView(self, draft["id"], interaction.user.id), ephemeral=True)
+                    return
+                if not (await db.unpause_draft(draft["id"], ["manual"]) or {}).get("resumed"):
+                    await interaction.response.send_message(t("draft_not_paused"), ephemeral=True)
+                    return
             else:
                 await interaction.response.send_message(t("draft_not_paused"), ephemeral=True)
                 return
             draft_id = draft["id"]
         if refresh_qoda:
             await self.refresh_qoda_history(interaction.guild, await db.get_draft(draft_id))
+        await self.after_resume(interaction, draft_id)
+
+    async def after_resume(self, interaction: discord.Interaction, draft_id: int):
+        """Letzter Pausengrund entfernt: melden, dann erst Flush (3.5), dann den Zug neu prüfen und fortsetzen."""
         await self._announce(interaction, "draft_resumed")
-        await self.flush_pending_health_actions(interaction.guild, draft_id)
-        await self.next_turn(interaction.guild, draft_id)
+        draft = await db.get_draft(draft_id)
+        if draft is not None and draft["status"] == "running":
+            await self.flush_pending_health_actions(interaction.guild, draft_id)
+            await self.next_turn(interaction.guild, draft_id)
+
+    async def resume_all(self, interaction: discord.Interaction, draft_id: int):
+        """Rückfrage bestätigt: alle Pausengründe entfernen (die Karten selbst bleiben offen)."""
+        async with self.lock:
+            result = await db.unpause_draft(draft_id)
+        if not (result or {}).get("resumed"):
+            await interaction.response.edit_message(content=t("draft_not_paused"), view=None)
+            return
+        await interaction.response.edit_message(content="✅", view=None)
+        await self._admin(interaction.guild, t("draft_log_resume_forced", user=interaction.user.mention))
+        await self.after_resume(interaction, draft_id)
 
     @app_commands.command(name="skip", description="Skip the alliance whose turn it is")
     async def skip(self, interaction: discord.Interaction):
@@ -3196,6 +3300,7 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
                 early_key = None
         await self._finish_cancelled_amends(interaction.guild, draft["id"], closed_amends, "draft_amend_reason_cancel")
         await self._close_merge_cards(interaction.guild, closed_merges)
+        await self.close_all_cards(interaction.guild, draft["id"], "cancel")
         if disarmed_vid:
             await self._admin(interaction.guild, t("draft_log_cancel_disarmed_restart",
                                                    id=f"VOTE-{int(disarmed_vid):04d}", season=draft["season"]))
@@ -3236,6 +3341,7 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
             draft = await db.get_draft(draft_id)
         await self._finish_cancelled_amends(guild, draft_id, closed_amends, "draft_amend_reason_finish")
         await self._close_merge_cards(guild, closed_merges)
+        await self.close_all_cards(guild, draft_id, "finish")
         first = before["finished_at"] is None   # nach /draft undo: Qoda-Zeile nicht doppelt
         await self.post_final(guild, draft, await db.draft_slots(draft_id))
         if first and (draft["qoda_a"] or draft["qoda_b"]):
@@ -3740,6 +3846,7 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
 
             await self._finish_cancelled_amends(guild, draft_id, closed_amends, "draft_amend_reason_cancel")
             await self._close_merge_cards(guild, closed_merges)
+            await self.close_all_cards(guild, draft_id, "restart")
             if active_slot:
                 await self._close_turn_message(guild, active_slot)
             if was_done:

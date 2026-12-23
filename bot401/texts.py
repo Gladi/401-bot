@@ -289,6 +289,16 @@ T = {
     "draft_not_running": "ℹ️ The territory selection is not running right now.",
     "draft_starting": "ℹ️ The territory selection is starting right now - please try again in a minute.",
     "draft_not_paused": "ℹ️ The territory selection is not paused.",
+    "draft_already_paused": "ℹ️ The territory selection is already paused by an admin.",
+    "draft_pause_added": "⏸️ The territory selection was already paused for another reason – it now also waits for "
+                         "`/draft resume`.",
+    "draft_log_pause_added": "⏸️ {user} also paused the territory selection by hand (it was already paused).",
+    "draft_resume_confirm": "⚠️ The territory selection is also paused for: **{reasons}** – those admin cards are "
+                            "still open. Resume anyway? (The cards stay open.)",
+    "draft_log_resume_forced": "▶️ {user} resumed the territory selection although admin cards were still open.",
+    "draft_click_paused": "⏸️ The territory selection is paused right now. Please try again when it continues.",
+    "card_closed": "ℹ️ This card is closed.",
+    "card_state_changed": "ℹ️ The state changed – card refreshed. Please check it again.",
     "draft_too_late": "⏰ The deadline for this turn has passed - the selection was not saved.",
     "draft_not_active": "ℹ️ This turn is over.",
     "draft_not_yours": "🔒 Only the Territory representative, Admiral or Vice Admiral of [{tag}] can do this.",
