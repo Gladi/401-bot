@@ -116,6 +116,13 @@ CREATE TABLE IF NOT EXISTS vote_ballots (
     vote_id INTEGER NOT NULL, owner TEXT NOT NULL, voter_id INTEGER NOT NULL, tag TEXT NOT NULL,
     sealed TEXT NOT NULL, at REAL NOT NULL,
     PRIMARY KEY (vote_id, owner));
+CREATE TABLE IF NOT EXISTS rankings (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, guild_id INTEGER NOT NULL, season TEXT NOT NULL, season_start REAL NOT NULL,
+    ranking_at REAL, draft_at REAL, status TEXT NOT NULL DEFAULT 'planned', taken_at REAL, source TEXT,
+    entries TEXT NOT NULL DEFAULT '[]', rosters TEXT NOT NULL DEFAULT '{}', missing_rosters TEXT NOT NULL DEFAULT '[]',
+    rule_values TEXT, value_sources TEXT, qoda_a_id INTEGER, qoda_b_id INTEGER, qoda_hand INTEGER NOT NULL DEFAULT 0,
+    qoda_by INTEGER, excluded TEXT NOT NULL DEFAULT '[]', delayed_since REAL, delay_pinged_at REAL,
+    card_message_id INTEGER, created_at REAL NOT NULL, created_by INTEGER);
 CREATE TABLE IF NOT EXISTS rule_versions (
     guild_id INTEGER NOT NULL, ruleset TEXT NOT NULL, version INTEGER NOT NULL, blocks TEXT NOT NULL,
     created_at REAL NOT NULL, created_by INTEGER, reason TEXT NOT NULL DEFAULT '',
@@ -198,6 +205,7 @@ MIGRATIONS = {                                           # neue Spalten in vorha
                        "resolution": "TEXT"},                     # Grund des Abschlusses (vom Antragsteller)
     "drafts": {"final_message_id": "INTEGER", "corrected_at": "REAL",     # Abschluss-Post, letzte Korrektur
                "begin_at": "REAL",                                   # geplanter Start (/draft start draft_start)
+               "ranking_id": "INTEGER",                              # Ranking-Datensatz der Season (2.3)
                "paused_remind": "REAL",                     # Pause: Restzeit bis zur Erinnerung des Zugs
                "qoda_remind_at": "REAL",                    # Erinnerung zur offenen Qoda-Frage
                "restart_vote_id": "INTEGER",                # laufende/letzte Senats-Abstimmung über Neustart
@@ -697,7 +705,7 @@ set_close_message = _async(set_close_message_sync)
 
 
 # ----------------- Gebietswahl (Territory Draft) -----------------
-DRAFT_FIELDS = {"status", "start_date", "begin_at", "paused_remind", "qoda_remind_at", "qoda_a", "qoda_b", "a_choice", "b_choice", "qoda_message_id", "paused_left",
+DRAFT_FIELDS = {"status", "start_date", "begin_at", "ranking_id", "paused_remind", "qoda_remind_at", "qoda_a", "qoda_b", "a_choice", "b_choice", "qoda_message_id", "paused_left",
                 "finished_at", "final_message_id", "corrected_at", "restart_vote_id", "restart_handled",
                 "restart_new_draft_id", "initial_ranking"}
 SLOT_FIELDS = {"tag", "count", "status", "picks", "qoda", "deadline", "picked_at", "picked_by", "misses",
@@ -1818,6 +1826,75 @@ def draft_started_for_sync(guild_id: int, start_date: str, statuses) -> bool:
                             (guild_id, start_date, *statuses)).fetchone() is not None
 
 
+# ----------------- Ranking-Datensatz je Season (2.3) -----------------
+RANKING_FIELDS = {"season", "season_start", "ranking_at", "draft_at", "status", "taken_at", "source", "entries",
+                  "rosters", "missing_rosters", "rule_values", "value_sources", "qoda_a_id", "qoda_b_id", "qoda_hand",
+                  "qoda_by", "excluded", "delayed_since", "delay_pinged_at", "card_message_id"}
+RANKING_OPEN = ("planned", "frozen")
+
+
+def create_ranking_sync(guild_id: int, season: str, season_start: float, ranking_at: Optional[float],
+                        draft_at: Optional[float], created_by: Optional[int]) -> int:
+    with _conn() as conn:
+        return conn.execute("INSERT INTO rankings (guild_id, season, season_start, ranking_at, draft_at, created_at, "
+                            "created_by) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                            (guild_id, season, season_start, ranking_at, draft_at, time.time(), created_by)).lastrowid
+
+
+def get_ranking_sync(ranking_id: int) -> Optional[dict]:
+    with _conn() as conn:
+        row = _row(conn).execute("SELECT * FROM rankings WHERE id = ?", (ranking_id,)).fetchone()
+        return dict(row) if row else None
+
+
+def season_ranking_sync(guild_id: int, season: str) -> Optional[dict]:
+    """Der gültige Datensatz einer Season (geplant oder eingefroren), der neueste zuerst."""
+    with _conn() as conn:
+        row = _row(conn).execute("SELECT * FROM rankings WHERE guild_id = ? AND season = ? AND status IN "
+                                 "('planned', 'frozen') ORDER BY id DESC LIMIT 1", (guild_id, season)).fetchone()
+        return dict(row) if row else None
+
+
+def open_rankings_sync(guild_id: Optional[int] = None) -> List[dict]:
+    with _conn() as conn:
+        sql, args = "SELECT * FROM rankings WHERE status IN ('planned', 'frozen')", []
+        if guild_id is not None:
+            sql += " AND guild_id = ?"
+            args.append(guild_id)
+        return [dict(r) for r in _row(conn).execute(sql + " ORDER BY id", args)]
+
+
+def update_ranking_sync(ranking_id: int, only_if: Optional[dict] = None, **fields) -> bool:
+    bad = set(fields) - RANKING_FIELDS
+    if bad:
+        raise ValueError(bad)
+    where, args = "id = ?", [ranking_id]
+    for key, value in (only_if or {}).items():
+        if key not in RANKING_FIELDS:
+            raise ValueError(key)
+        where += f" AND {key} IS ?"
+        args.append(value)
+    with _conn() as conn:
+        return conn.execute(f"UPDATE rankings SET {', '.join(f'{k} = ?' for k in fields)} WHERE {where}",
+                            (*fields.values(), *args)).rowcount > 0
+
+
+def freeze_ranking_sync(ranking_id: int, replace_of: Optional[int], **fields) -> bool:
+    """Einfrieren in einer Transaktion: der Datensatz wird frozen, ein älterer derselben Season (replace_of) replaced."""
+    bad = set(fields) - RANKING_FIELDS
+    if bad:
+        raise ValueError(bad)
+    fields["status"] = "frozen"
+    with _conn() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        ok = conn.execute(f"UPDATE rankings SET {', '.join(f'{k} = ?' for k in fields)} WHERE id = ? AND status IN "
+                          "('planned', 'frozen')", (*fields.values(), ranking_id)).rowcount > 0
+        if ok and replace_of and replace_of != ranking_id:
+            conn.execute("UPDATE rankings SET status = 'replaced' WHERE id = ? AND status IN ('planned', 'frozen')",
+                         (replace_of,))
+        return ok
+
+
 def rule_versions_sync(guild_id: int, ruleset: str) -> List[dict]:
     with _conn() as conn:
         return [dict(r) for r in _row(conn).execute(
@@ -1859,6 +1936,12 @@ rule_versions_full = _async(rule_versions_full_sync)
 proposal_vote_start = _async(proposal_vote_start_sync)
 season_dates = _async(season_dates_sync)
 draft_started_for = _async(draft_started_for_sync)
+create_ranking = _async(create_ranking_sync)
+get_ranking = _async(get_ranking_sync)
+season_ranking = _async(season_ranking_sync)
+open_rankings = _async(open_rankings_sync)
+update_ranking = _async(update_ranking_sync)
+freeze_ranking = _async(freeze_ranking_sync)
 rule_posts = _async(rule_posts_sync)
 set_rule_posts = _async(set_rule_posts_sync)
 delete_rule_posts = _async(delete_rule_posts_sync)

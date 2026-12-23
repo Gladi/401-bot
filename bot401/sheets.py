@@ -247,11 +247,11 @@ def parse_qoda_history(rows: List[List[str]]) -> List[Tuple[str, str, str, List[
 
 
 def qoda_rotation(history: List[Tuple[str, str, str, List[str]]],
-                  ranking: List[str]) -> Tuple[List[str], set, Optional[str]]:
+                  ranking: List[str], top: int = 6) -> Tuple[List[str], set, Optional[str]]:
     """Stand der Qoda-Rotation (Regel 3, "Lesart 1") für die Top 6 dieser Rangliste.
     -> (in der laufenden Rotation schon dran gewesen - gehalten oder gepasst, gesperrt weil in den letzten 30 Wochen
-    = den letzten zwei Saisons gehalten, Saison in der die laufende Rotation begann)."""
-    top6 = ranking[:6]
+    = den letzten zwei Saisons gehalten, Saison in der die laufende Rotation begann). top: Regel 3.1 („top 6“)."""
+    top6 = ranking[:top]
     done: List[str] = []
     start: Optional[str] = None
     for season, a, b, _passed in history:
@@ -266,12 +266,13 @@ def qoda_rotation(history: List[Tuple[str, str, str, List[str]]],
     return done, held, start
 
 
-def qoda_proposal(history: List[Tuple[str, str, str, List[str]]], ranking: List[str]) -> Tuple[Optional[str], Optional[str]]:
+def qoda_proposal(history: List[Tuple[str, str, str, List[str]]], ranking: List[str],
+                  top: int = 6) -> Tuple[Optional[str], Optional[str]]:
     """Regel 3 ("Lesart 1"): die zwei ranghöchsten Top-6-Allianzen, die in der laufenden Rotation Qoda weder gehalten
     noch gepasst haben; gesperrt ist, wer Qoda in den letzten 30 Wochen hielt (= die letzten zwei Saisons).
-    ranking: Kürzel nach Rang. -> (A, B)."""
-    top6 = ranking[:6]
-    done, held, _start = qoda_rotation(history, ranking)
+    ranking: Kürzel nach Rang. top: Regel 3.1. -> (A, B)."""
+    top6 = ranking[:top]
+    done, held, _start = qoda_rotation(history, ranking, top)
     candidates = [t for t in top6 if t not in done and t not in held]
     if len(candidates) < 2:
         candidates = [t for t in top6 if t not in held]

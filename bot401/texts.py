@@ -527,6 +527,15 @@ T = {
     "vote_reminder_stuck_t": "Vote Reminder Not Deleted",
     "vote_reminder_stuck": "{n} reminder message(s) of vote #{id} could not be deleted for a day (missing permission or "
                            "channel gone). The bot stops trying - please delete them by hand if they are still there.",
+    "rank_log_frozen": "📊 Ranking for season **{season}** frozen ({source}, by {user}): {n} alliances with an RoE forum "
+                       "(reserve up to rank 25). Season start {day}.",
+    "rank_log_values": "Frozen rule values: territories per rank {bands} · rule 4.2 minimum tier {tier} · {hours} hours per turn.",
+    "rank_log_qoda": "Qoda proposal: A [{a}] · B [{b}].",
+    "rank_log_hand_dropped": "The Qoda choice set by hand no longer fits (one of them is out of the top) - the proposal applies again.",
+    "rank_log_missing_rosters": "Member lists missing for {tags} - fetched again at the start.",
+    "rank_log_late": "Note: ranking taken later than 14 days before season start (rule 2.2.2).",
+    "rank_source_auto": "on schedule", "rank_source_late": "taken when planning", "rank_source_manual": "/draft ranking",
+    "rank_source_sheet": "from the sheet",
     "draft_log_fewer": "[{tag}] took fewer territories than allowed: {n} of {count} (confirmed twice by {user}).",
     "draft_log_short": "[{tag}] confirmed a pick after which not every following alliance can get its full number "
                        "({user}).",

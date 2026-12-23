@@ -32,6 +32,7 @@ from discord import app_commands
 from discord.ext import commands, tasks
 
 from bot401 import access, db, locks, logs, rule_values as rv, sheets, stfc, suggest, territory as tt
+from bot401.cogs.draft_ranking import RankingMixin
 from bot401.cogs.setup import _channel, _role, admin_channel, forum_map
 from bot401.cogs.verify import is_admin
 from bot401.texts import lang_of, t, tl, tu
@@ -761,7 +762,7 @@ def amend_isolates(m: tt.TerritoryMap, slots: List[dict], new: Dict[str, List[st
 
 @app_commands.guild_only()
 @app_commands.default_permissions(manage_roles=True)
-class DraftCog(commands.GroupCog, group_name="draft", group_description="Territory selection (admins)"):
+class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_description="Territory selection (admins)"):
     def __init__(self, bot: commands.Bot):
         self.bot = bot
         self.map: Optional[tt.TerritoryMap] = tt.load_cache()
