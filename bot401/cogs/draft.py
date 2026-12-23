@@ -481,6 +481,32 @@ class UncheckedButton(discord.ui.DynamicItem[discord.ui.Button],
         await interaction.client.get_cog("DraftCog").unchecked_click(interaction, self.card_id, self.act)
 
 
+class EarlyRankingView(SafeView):
+    """/draft ranking vor dem Ranking-Termin (Review R9 M7): erst nach Bestätigung, Admin-Log."""
+
+    def __init__(self, cog: "DraftCog", user_id: int, ranking_id: int):
+        super().__init__(timeout=900)
+        self.cog, self.user_id, self.ranking_id = cog, user_id, ranking_id
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        return await still_admin(interaction, self.user_id)
+
+    @discord.ui.button(label="Take the ranking now", style=discord.ButtonStyle.danger)
+    async def go(self, interaction: discord.Interaction, button: discord.ui.Button):
+        self.stop()
+        await interaction.response.edit_message(view=None)
+        row = await db.get_ranking(self.ranking_id)
+        if row is None or row["status"] not in ("planned", "frozen"):
+            await interaction.followup.send(t("card_closed"), ephemeral=True)
+            return
+        await self.cog.freeze_now(interaction, row, early=row["status"] == "planned")
+
+    @discord.ui.button(label="Keep the date", style=discord.ButtonStyle.secondary)
+    async def keep(self, interaction: discord.Interaction, button: discord.ui.Button):
+        self.stop()
+        await interaction.response.edit_message(content="👍", view=None)
+
+
 class ResumeConfirmView(SafeView):
     """/draft resume bei offenen Karten-Gründen (help, unknown_check ...): erst nach Rückfrage, dann alle Gründe weg."""
 
@@ -570,7 +596,7 @@ class SeasonNameModal(discord.ui.Modal, title="Season name"):
     def __init__(self, view: PlanView):
         super().__init__(timeout=900)
         self.view = view
-        self.season = discord.ui.TextInput(label="Season", max_length=20, default=view.plan["season"])
+        self.season = discord.ui.TextInput(label="Season", max_length=20, default=str(view.plan["season"])[:20])   # Review R9 N7
         self.add_item(self.season)
 
     async def on_submit(self, interaction: discord.Interaction):
@@ -929,7 +955,7 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
             except (TypeError, ValueError):
                 values = {}
         rc = self.bot.get_cog("RulesCog") if self.bot is not None else None
-        for name in ("bands", "min_tier"):
+        for name in ("bands", "min_tier", "hours"):
             if values.get(name) in (None, [], ""):
                 value = None
                 if rc is not None and draft:
@@ -953,15 +979,47 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
     async def on_rule_values_changed(self, guild: discord.Guild, ruleset: str):
         if ruleset == "territory":
             await self.refresh_rule_values(guild)
+            try:
+                await self.sync_frozen_values(guild)
+            except Exception:  # noqa: BLE001 - beim nächsten Wechsel erneut
+                log.exception("Eingefrorene Regelwerte nicht nachgezogen")
+
+    async def sync_frozen_values(self, guild: discord.Guild):
+        """[N, R7.2] / Review R9 M5: eine nach dem Ranking gültig gewordene Änderung (Abstimmung, „Apply now“) zieht
+        die eingefrorenen Werte offener Datensätze nach, solange kein Draft der Season begonnen hat. Rangliste und
+        Qoda bleiben; Admin-Log mit den Änderungen."""
+        for r in await db.open_rankings(guild.id):
+            if r["status"] != "frozen" or await db.draft_started_for(guild.id, r["season_start"], STARTED):
+                continue
+            changes = await self.value_changes(guild.id, r, r["season_start"])
+            if not changes:
+                continue
+            values, sources, _notes = await self.season_values(guild.id, r["season_start"])
+            if not await db.update_ranking(r["id"], only_if={"status": "frozen"}, rule_values=json.dumps(values),
+                                           value_sources=json.dumps(sources)):
+                continue
+            if any(n == "bands" for n, _o, _v in changes):
+                await self._show_ranking_in_sheet(json.loads(r["entries"] or "[]"), values["bands"])
+            await self._admin(guild, t("rank_log_values_synced", season=r["season"], lines="\n".join(
+                f"- {rv.KEY_OF[n]} {t(f'rules_value_{n}')}: {rv.fmt(n, old)} → {rv.fmt(n, new)}"
+                for n, old, new in changes)))
+
+    async def turn_hours(self, draft: Optional[dict]) -> int:
+        """Stunden je Zug für diesen Draft: eingefrorener Wert aus Regel 4.3 (ab dem Start fest, Review R9 H2)."""
+        try:
+            return int((await self.draft_values(draft))["hours"]) if draft else self.hours()
+        except (TypeError, ValueError, KeyError):
+            return self.hours()
 
     async def check_remind(self, guild: discord.Guild, draft_id: int) -> Optional[float]:
         """remind_at(); liegt die Erinnerung nicht vor dem Zugende, einmal je Draft eine Admin-Meldung (2.2)."""
-        at = self.remind_at()
+        hours = await self.turn_hours(await db.get_draft(draft_id))
+        at = self.remind_at(hours)
         if at is None:
             config = await db.get_config(guild.id)
             if config.get("draft_remind_warned") != str(draft_id):
                 await db.set_config(guild.id, {"draft_remind_warned": str(draft_id)})
-                await self._admin(guild, t("draft_log_remind_too_late", remind=self.remind_hours(), hours=self.hours()))
+                await self._admin(guild, t("draft_log_remind_too_late", remind=self.remind_hours(), hours=hours))
         return at
 
     # ---------- Daten ----------
@@ -1103,6 +1161,24 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
         if await db.draft_started_for(guild.id, row["season_start"], STARTED):
             await interaction.followup.send(t("rank_locked", season=row["season"]), ephemeral=True)
             return
+        if row["status"] == "planned" and row.get("ranking_at") and row["ranking_at"] > time.time():
+            # Review R9 M7: vor dem Termin nur mit Rückfrage - das geplante Ranking (Regel 2.2.2) entfällt dann
+            await interaction.followup.send(t("rank_early_confirm", season=row["season"],
+                                              days=max(1, int((row["ranking_at"] - time.time()) // 86400)),
+                                              when=f"<t:{int(row['ranking_at'])}:F>"),
+                                            view=EarlyRankingView(self, interaction.user.id, row["id"]),
+                                            ephemeral=True)
+            return
+        await self.freeze_now(interaction, row)
+
+    async def freeze_now(self, interaction: discord.Interaction, row: dict, early: bool = False):
+        guild = interaction.guild
+        if await db.draft_started_for(guild.id, row["season_start"], STARTED):
+            await interaction.followup.send(t("rank_locked", season=row["season"]), ephemeral=True)
+            return
+        if early:
+            await self._admin(guild, t("rank_log_early", season=row["season"], user=interaction.user.mention,
+                                       when=f"<t:{int(row['ranking_at'])}:F>"))
         frozen = await self.freeze_season(guild, row, "manual", by=interaction.user.id)
         if frozen is None:
             await interaction.followup.send(t("draft_stfc_down"), ephemeral=True)
@@ -1132,11 +1208,24 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
             dates = rk.plan_dates(parse_day(season_start), self.lead_days())
         except ValueError as exc:
             return None, t("rank_lead_days" if str(exc) == "lead_days" else "draft_bad_date")
-        name = season.strip() or rk.next_season_name(await self.known_seasons(guild.id)) or "?"
+        name = season.strip() or await self.season_name_for(guild.id, dates["season_at"])   # Review R9 M3
         row = await db.season_ranking(guild.id, name)
         if row is None:
             row = await db.get_ranking(await db.create_ranking(guild.id, name, dates["season_at"], None, None, by))
+        elif rk.when_of(row["season_start"])[:8] != rk.when_of(dates["season_at"])[:8]:
+            if row["status"] == "frozen":                 # verschobener Season-Start: über /draft start (W5)
+                return None, t("rank_other_start", season=name, start=f"<t:{int(row['season_start'])}:D>")
+            await db.update_ranking(row["id"], only_if={"status": "planned"}, season_start=dates["season_at"])
+            row = await db.get_ranking(row["id"])
         return row, ""
+
+    async def season_name_for(self, guild_id: int, season_at: float) -> str:
+        """Season-Name zu einem Season-Start: ein offener Datensatz am selben Tag behält seinen Namen, sonst die
+        nächste Season nach Drafts, Datensätzen und Sheet."""
+        same_day = [r for r in await db.open_rankings(guild_id)
+                    if rk.when_of(r["season_start"])[:8] == rk.when_of(season_at)[:8]]
+        return (same_day[-1]["season"] if same_day else "") or \
+            rk.next_season_name(await self.known_seasons(guild_id)) or "?"
 
     # ---------- /draft start ----------
     @app_commands.command(name="start", description="Plan the territory selection from the season start")
@@ -1161,12 +1250,16 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
         if dates["season_at"] <= now:
             await interaction.followup.send(t("rank_season_past"), ephemeral=True)
             return
-        same_day = [r for r in await db.open_rankings(gid)
-                    if rk.when_of(r["season_start"])[:8] == rk.when_of(dates["season_at"])[:8]]
-        name = season.strip() or (same_day[-1]["season"] if same_day else "") or \
-            rk.next_season_name(await self.known_seasons(gid)) or "?"
-        plan = dict(dates, season=name, when=rk.when_of(dates["season_at"]), ranking_id=None)
+        name = season.strip() or await self.season_name_for(gid, dates["season_at"])
+        plan = dict(dates, season=name, when=rk.when_of(dates["season_at"]), ranking_id=None,
+                    ran_before=await db.draft_started_for(gid, dates["season_at"], STARTED))     # Review R9 N5
         existing = await db.season_ranking(gid, name)
+        if existing is not None and existing["status"] == "planned" and \
+                rk.when_of(existing["season_start"])[:8] != rk.when_of(dates["season_at"])[:8]:
+            # Review R9 N5: noch nicht eingefroren - Datensatz bekommt den neuen Season-Start und die neuen Termine
+            await db.update_ranking(existing["id"], only_if={"status": "planned"}, season_start=dates["season_at"],
+                                    ranking_at=dates["ranking_at"], draft_at=dates["draft_at"])
+            existing = await db.get_ranking(existing["id"])
         if existing is not None:
             plan["ranking_id"] = existing["id"]
         if existing is not None and existing["status"] == "frozen" and existing["season_start"] != dates["season_at"]:
@@ -1182,8 +1275,11 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
         row = existing
         if row is None or row["status"] != "frozen":
             if row is None:
-                row = await db.get_ranking(await db.create_ranking(gid, name, dates["season_at"], dates["ranking_at"],
-                                                                   dates["draft_at"], interaction.user.id))
+                async with self.start_lock:                # Review R9 N2: zwei späte Starts - nur ein Datensatz
+                    row = await db.season_ranking(gid, name)
+                    if row is None:
+                        row = await db.get_ranking(await db.create_ranking(
+                            gid, name, dates["season_at"], dates["ranking_at"], dates["draft_at"], interaction.user.id))
             sheet_rows, _err = await self.sheet_ranking()
             if sheet_rows:                         # R8/F1: Ranking des alten Bots im Sheet zuerst anbieten
                 await self.offer_sheet_fallback(interaction, row, plan, allow_new=True)
@@ -1221,6 +1317,8 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
             t("rank_plan_ranking", when=f"<t:{int(plan['ranking_at'])}:F>")
         text = t("rank_plan", season=plan["season"], start=f"<t:{int(plan['season_at'])}:F>", ranking=ranking,
                  draft=f"<t:{int(plan['draft_at'])}:F>", days=self.lead_days())
+        if plan.get("ran_before"):
+            text = t("rank_plan_ran_before") + "\n" + text
         if plan.get("moved") and row is not None:
             text += "\n" + t("rank_plan_moved", old=f"<t:{int(row['season_start'])}:F>")
             if plan.get("value_changes"):
@@ -1295,9 +1393,8 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
                 if row["status"] == "planned":
                     fields.update(season_start=plan["season_at"], ranking_at=plan["ranking_at"])
                 await db.update_ranking(rid, **fields)
-            did = await db.create_draft(guild.id, plan["season"], plan["when"], [], None, None,
-                                        begin_at=plan["draft_at"])
-            await db.update_draft(did, ranking_id=rid)
+            await db.create_draft(guild.id, plan["season"], plan["when"], [], None, None,
+                                  begin_at=plan["draft_at"], ranking_id=rid)
         row = await db.get_ranking(rid)
         await self._admin(guild, t("rank_log_planned", season=plan["season"], user=user.mention,
                                    start=f"<t:{int(plan['season_at'])}:F>", draft=f"<t:{int(plan['draft_at'])}:F>",
@@ -1466,6 +1563,9 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
     async def retire_old_plans(self, guild: discord.Guild):
         """Übergang (W6): ein nach altem Format geplanter Draft (scheduled ohne Ranking-Datensatz) wird abgebrochen;
         ein alter Ranking-Termin (config ranking_at) entfällt. Je einmal Admin-Log mit Hinweis, neu zu planen."""
+        config = await db.get_config(guild.id)
+        if config.get("ranking_flow") == "2":             # Review R9 M6: Übergang nur einmal, nicht je Prozessstart
+            return
         draft = await db.current_draft(guild.id)
         if draft is not None and draft["status"] == "scheduled" and not draft.get("ranking_id"):
             if await db.update_draft(draft["id"], only_if={"status": "scheduled"}, status="cancelled",
@@ -1488,6 +1588,7 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
                                            start=f"<t:{int(season_at)}:F>", date=day.isoformat()), ping=True)
             else:
                 await self._admin(guild, t("rank_log_old_ranking_at", when=f"<t:{int(at)}:F>"))
+        await db.set_config(guild.id, {"ranking_flow": "2"})
 
     @staticmethod
     async def bot_tags() -> Optional[Dict[int, str]]:
@@ -2255,9 +2356,10 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
     def remind_hours(self) -> int:
         return (self.sheet.settings if self.sheet else {}).get("draft_remind_hours", 8)
 
-    def remind_at(self) -> Optional[float]:
+    def remind_at(self, hours: Optional[int] = None) -> Optional[float]:
         """Erinnerung nach remind_hours - nur, wenn sie vor dem Ende des Zugs liegt."""
-        return time.time() + self.remind_hours() * HOUR if self.remind_hours() < self.hours() else None
+        hours = hours or self.hours()
+        return time.time() + self.remind_hours() * HOUR if self.remind_hours() < hours else None
 
     def lead_days(self) -> int:
         return (self.sheet.settings if self.sheet else {}).get("draft_lead_days", 10)
@@ -2595,10 +2697,12 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
         """Zum Start: Rangliste mit Gebietszahlen, Qoda A/B und Ablauf - wie bisher von Hand gepostet."""
         slots = await db.draft_slots(draft["id"])
         pending_roe = set(await db.pending_roe_tags(guild.id))
+        values = await self.draft_values(draft)                  # eingefrorene Bänder und Stunden (Review R9 H2)
+        bands, hours = values["bands"] or tt.RANK_COUNTS, int(values["hours"])
 
         def build(lang):
             groups = []
-            for low, high, count in tt.RANK_COUNTS:
+            for low, high, count in bands:
                 tags = [f"{s['rank']}. **[{s['tag']}]**" + (" (RoE pending)" if s["tag"] in pending_roe else "")
                         for s in slots if low <= s["rank"] <= high]
                 if tags:
@@ -2610,7 +2714,7 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
                 embed.add_field(name="👑 Qoda", value=tl(lang, "draft_ranking_qoda", a=draft["qoda_a"] or "–",
                                                           b=draft["qoda_b"] or "–"), inline=False)
             embed.add_field(name=tl(lang, "draft_ranking_how_title"),
-                            value=tl(lang, "draft_ranking_how", hours=self.hours(), remind=self.remind_hours()),
+                            value=tl(lang, "draft_ranking_how", hours=hours, remind=self.remind_hours()),
                             inline=False)
             embed.set_footer(text=tl(lang, "draft_footer", season=draft["season"]))
             embed.set_image(url="attachment://map.png")
@@ -2704,7 +2808,7 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
                     elif not any(s["status"] == "waiting" and s["rank"] != slot["rank"] for s in slots):
                         action = ("maybe_auto", (draft, slots, slot, role, rank_count, possible, unavoidable))
                     else:
-                        deadline = time.time() + self.hours() * HOUR
+                        deadline = time.time() + int(values["hours"]) * HOUR
                         if not await db.update_slot(draft_id, slot["rank"], only_if={"status": "waiting"},
                                                     status="active", deadline=deadline, qoda=role,
                                                     count=possible, remind_at=await self.check_remind(guild, draft_id)):
@@ -2732,7 +2836,7 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
                     if not fresh_draft or fresh_draft["status"] != "running" or \
                             any(s["status"] == "active" for s in fresh_slots):
                         return
-                    deadline = time.time() + self.hours() * HOUR
+                    deadline = time.time() + await self.turn_hours(draft) * HOUR
                     if not await db.update_slot(draft_id, slot["rank"], only_if={"status": "waiting"},
                                                 status="active", deadline=deadline, qoda=role,
                                                 count=possible, remind_at=await self.check_remind(guild, draft_id)):
@@ -3053,6 +3157,7 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
                 except Exception:  # noqa: BLE001 - nächste Minute erneut
                     log.exception("Alter Draft-Plan nicht umgestellt")
             try:
+                await db.close_past_rankings(guild.id, time.time())
                 await self.due_rankings(guild)
             except Exception:  # noqa: BLE001 - nächste Minute erneut
                 log.exception("Fälliges Ranking nicht eingefroren")
@@ -3227,7 +3332,7 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
                 below = next((s for s in slots if s["rank"] > slot["rank"] and s["status"] == "waiting"
                               and s["tag"] not in holders(draft)), None)
                 if below is None:                                   # letzte Allianz: bleibt, neue Frist
-                    deadline = time.time() + self.hours() * HOUR
+                    deadline = time.time() + await self.turn_hours(draft) * HOUR
                     await db.update_slot(draft["id"], slot["rank"], deadline=deadline, misses=slot["misses"] + 1,
                                          remind_at=await self.check_remind(guild, draft["id"]))
                     slots = await db.draft_slots(draft["id"])
@@ -3422,11 +3527,11 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
     @app_commands.command(name="extend", description="Give the alliance whose turn it is more time")
     @app_commands.describe(hours="Extra hours (default: one turn after rule 4.3)")
     async def extend(self, interaction: discord.Interaction, hours: Optional[app_commands.Range[int, 1, 72]] = None):
-        hours = hours or self.hours()
         async with self.lock:
             draft = await self._current(interaction)
             if draft is None:
                 return
+            hours = hours or await self.turn_hours(draft)
             if draft["status"] != "running":            # pausiert: kein Endzeitpunkt, /draft resume setzt die Restzeit
                 await interaction.response.send_message(t("draft_not_running"), ephemeral=True)
                 return
@@ -3452,7 +3557,10 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
                 fields = {"status": "cancelled", "finished_at": time.time()}
                 if disarmed_vid:
                     fields["restart_handled"] = 1
-                await db.update_draft(draft["id"], **fields)
+                if not await db.update_draft(draft["id"], only_if={"status": draft["status"]}, **fields):
+                    # Review R9 N7: Start/Takt hat den Status gerade geändert (scheduled -> launching/running)
+                    await interaction.response.send_message(tu(interaction, "draft_cancel_raced"), ephemeral=True)
+                    return
                 if draft["status"] == "scheduled" and draft.get("ranking_id"):   # geplantes Ranking entfällt mit
                     await db.update_ranking(draft["ranking_id"], only_if={"status": "planned"}, status="cancelled")
                 closed_amends = await self._cancel_pending_amends(draft["id"])
@@ -3465,7 +3573,9 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
                 fields = {"status": "cancelled", "finished_at": time.time()}
                 if disarmed_vid:
                     fields["restart_handled"] = 1
-                await db.update_draft(draft["id"], **fields)
+                if not await db.update_draft(draft["id"], only_if={"status": draft["status"]}, **fields):
+                    await interaction.response.send_message(tu(interaction, "draft_cancel_raced"), ephemeral=True)
+                    return
                 closed_amends = await self._cancel_pending_amends(draft["id"])
                 closed_merges = await self._cancel_pending_merges(draft["id"])
                 early_key = None
@@ -4045,7 +4155,7 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
                 init_entries = [(s["tag"], None) for s in sorted(old_slots, key=lambda s: s["rank"])]
 
             ranking = await db.get_ranking(old["ranking_id"]) if old.get("ranking_id") else None
-            if ranking is not None and ranking["status"] == "frozen":
+            if ranking is not None and ranking["status"] in ("frozen", "used"):   # used: Season-Start vorbei (R9 N1)
                 # V5 (Review R9 M6): Neustart = alles neu bis auf das Ranking - Reihenfolge, eingefrorene Werte, Hand-Qoda
                 # (bleibt, solange die Halter dabei sind; sonst bis Paket 3 Vorschlag wie beim Start)
                 plan = await self.start_plan_from(guild, ranking, exclude_season=old["season"])

@@ -204,6 +204,7 @@ class RankingMixin:
         rosters = await self._fetch_rosters(rename_cog, [e["stfc_id"] for e in entries if e["stfc_id"] is not None])
         missing = [e["tag"] for e in entries if e["stfc_id"] not in rosters]
         values, sources, notes = await self.season_values(guild.id, ranking["season_start"])
+        slots_wanted = max((hi for _lo, hi, _n in values["bands"]), default=0)
         top = rk.top_tags(entries, values["qoda_top"])
         tag_of = {e["stfc_id"]: e["tag"] for e in entries if e["stfc_id"] is not None}
         id_of = {e["tag"]: e["stfc_id"] for e in entries}
@@ -238,7 +239,6 @@ class RankingMixin:
             lines.append(t("rank_log_hand_dropped"))
         if missing:
             lines.append(t("rank_log_missing_rosters", tags=", ".join(f"[{x}]" for x in missing)))
-        slots_wanted = max((hi for _lo, hi, _n in values["bands"]), default=0)
         if len(entries) < slots_wanted:                      # Review R9 M4/F7: kürzer als die Bänder - prüfen
             lines.append(t("rank_log_short", n=len(entries), want=slots_wanted))
         planned = ranking["season_start"] - rk.RANKING_DAYS * 86400
@@ -299,7 +299,10 @@ class RankingMixin:
             await interaction.response.send_message(t("admin_only"), ephemeral=True)
             return None
         row = await db.get_ranking(ranking_id)
-        if row is None or row["status"] != "frozen" or not row.get("card_message_id"):
+        clicked = getattr(getattr(interaction, "message", None), "id", None)
+        if row is None or row["status"] != "frozen" or not row.get("card_message_id") or \
+                (isinstance(clicked, int) and clicked != row["card_message_id"]):
+            # Review R9 N4: Formular von einer inzwischen ersetzten Karte - nicht auf die neue Karte schreiben
             await interaction.response.send_message(t("rank_card_closed"), ephemeral=True)
             return None
         return row

@@ -1187,8 +1187,8 @@ def rename_alliance_sync(guild_id: int, stfc_id: Optional[int], old_tag: str, ne
 def create_draft_sync(guild_id: int, season: str, start_date: str, slots: List[Tuple[int, str, int]],
                       qoda_a: Optional[str] = None, qoda_b: Optional[str] = None,
                       begin_at: Optional[float] = None, launching: bool = False,
-                      initial_ranking: Optional[List[dict]] = None) -> int:
-    """slots: (Rang, Kürzel, Anzahl). Status "scheduled" bis begin_at (geplanter Start), "launching" während des
+                      initial_ranking: Optional[List[dict]] = None, ranking_id: Optional[int] = None) -> int:
+    """slots: (Rang, Kürzel, Anzahl). ranking_id: Ranking-Datensatz (2.3), gleich beim Anlegen (Review R9 N3). Status "scheduled" bis begin_at (geplanter Start), "launching" während des
     Starts (Kanäle, Rangliste, Qoda-Frage), dann "qoda", solange A/B noch nicht geantwortet haben, sonst "running"."""
     status = "scheduled" if begin_at else "launching" if launching else "qoda" if qoda_a or qoda_b else "running"
     with _conn() as conn:
@@ -1197,9 +1197,10 @@ def create_draft_sync(guild_id: int, season: str, start_date: str, slots: List[T
             {"rank": r, "tag": tag, "stfc_id": id_map.get(tag)} for r, tag, _c in slots
         ]
         cur = conn.execute("INSERT INTO drafts (guild_id, season, status, start_date, qoda_a, qoda_b, a_choice, "
-                           "b_choice, created_at, begin_at, initial_ranking) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                           "b_choice, created_at, begin_at, initial_ranking, ranking_id) "
+                           "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                            (guild_id, season, status, start_date, qoda_a, qoda_b, "pending" if qoda_a else "none",
-                            "pending" if qoda_b else "none", time.time(), begin_at, json.dumps(init_list)))
+                            "pending" if qoda_b else "none", time.time(), begin_at, json.dumps(init_list), ranking_id))
         did = cur.lastrowid
         conn.executemany("INSERT INTO draft_slots (draft_id, rank, tag, count) VALUES (?, ?, ?, ?)",
                          [(did, r, t, c) for r, t, c in slots])
@@ -2322,6 +2323,17 @@ def update_ranking_sync(ranking_id: int, only_if: Optional[dict] = None, **field
                             (*fields.values(), *args)).rowcount > 0
 
 
+def close_past_rankings_sync(guild_id: int, now: float, grace: float = 86400) -> int:
+    """Review R9 N1: Datensätze einen Tag nach dem Season-Start schließen - eingefroren -> used, nie eingefroren ->
+    expired. Sonst wächst die Liste der offenen Datensätze je Season, und `/draft ranking` griffe eine alte."""
+    with _conn() as conn:
+        a = conn.execute("UPDATE rankings SET status = 'used' WHERE guild_id = ? AND status = 'frozen' "
+                         "AND season_start < ?", (guild_id, now - grace)).rowcount
+        b = conn.execute("UPDATE rankings SET status = 'expired' WHERE guild_id = ? AND status = 'planned' "
+                         "AND season_start < ?", (guild_id, now - grace)).rowcount
+        return a + b
+
+
 def freeze_ranking_sync(ranking_id: int, replace_of: Optional[int], planned_only: bool = False, **fields) -> bool:
     """Einfrieren in einer Transaktion: der Datensatz wird frozen, ein älterer derselben Season (replace_of) replaced."""
     bad = set(fields) - RANKING_FIELDS
@@ -2387,6 +2399,7 @@ save_stfc_snapshot = _async(save_stfc_snapshot_sync)
 stfc_snapshot = _async(stfc_snapshot_sync)
 create_ranking = _async(create_ranking_sync)
 get_ranking = _async(get_ranking_sync)
+close_past_rankings = _async(close_past_rankings_sync)
 season_ranking = _async(season_ranking_sync)
 open_rankings = _async(open_rankings_sync)
 update_ranking = _async(update_ranking_sync)

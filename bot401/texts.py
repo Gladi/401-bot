@@ -311,6 +311,7 @@ T = {
                            "again at {when} (at the latest until {cutoff}, then an admin card).",
     "draft_log_unchecked_wait": "⏳ {user} chose to wait - next try at {when}.",
     "draft_log_unchecked_start": "⚠️ {user} started season {season} unchecked (stfc.pro unreachable).",
+    "draft_cancel_raced": "ℹ️ The territory selection changed just now - please check it and run /draft cancel again.",
     "card_state_changed": "ℹ️ The state changed – card refreshed. Please check it again.",
     "draft_too_late": "⏰ The deadline for this turn has passed - the selection was not saved.",
     "draft_not_active": "ℹ️ This turn is over.",
@@ -609,6 +610,15 @@ T = {
     "rank_card_hand": "Set by hand ({user}).",
     "rank_card_replaced": "Closed - the ranking was taken again (a new card follows).",
     "rank_card_superseded": "Closed - a newer card with the current state follows.",
+    "rank_other_start": "ℹ️ Season {season} already has a frozen ranking for the season start {start}. To move the "
+                        "season start use `/draft start` with the new date.",
+    "rank_plan_ran_before": "⚠️ A territory selection for this season has already started once. Only plan again if "
+                            "that is really intended (a restart keeps the ranking).",
+    "rank_early_confirm": "⚠️ The ranking of season **{season}** is planned for {when}. Taking it now is {days} day(s) "
+                          "early (rule 2.2.2) and the planned ranking is dropped. Continue?",
+    "rank_log_early": "⚠️ {user} took the ranking of season {season} early - it was planned for {when} (rule 2.2.2).",
+    "rank_log_values_synced": "🔁 Season {season}: rule values changed after the ranking - the frozen values now "
+                              "follow them (ranking and Qoda stay):\n{lines}",
     "rank_monitor_back": "ℹ️ Season {season}: {tags} is back on stfc.pro - the start will not skip it after all.",
     "rank_card_started": "Closed - the territory selection has started.",
     "rank_card_closed": "This card is closed.",
