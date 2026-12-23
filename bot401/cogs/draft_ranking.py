@@ -305,6 +305,10 @@ class RankingMixin:
             # Review R9 N4: Formular von einer inzwischen ersetzten Karte - nicht auf die neue Karte schreiben
             await interaction.response.send_message(t("rank_card_closed"), ephemeral=True)
             return None
+        from bot401.cogs.draft import STARTED
+        if await db.draft_started_for(interaction.guild_id, row["season_start"], STARTED):
+            await interaction.response.send_message(t("rank_card_closed"), ephemeral=True)   # Review R10 N3
+            return None
         return row
 
     async def rank_qoda_open(self, interaction: discord.Interaction, ranking_id: int):
@@ -321,6 +325,8 @@ class RankingMixin:
         row = await self._card_ranking(interaction, ranking_id)
         if row is None:
             return
+        if b and not a:                                     # Review R10 M3: ein einzelner Halter steht immer in A
+            a, b = b, None
         entries, _r, values = self.frozen(row)
         top = rk.top_tags(entries, values["qoda_top"])
         bad = [x for x in (a, b) if x and x not in top]
@@ -356,7 +362,7 @@ class RankingMixin:
     @staticmethod
     def frozen(ranking: Optional[dict]) -> Tuple[List[dict], Dict[str, List[int]], dict]:
         """Datensatz -> (Rangliste, Mitgliederlisten je stfc.pro-ID als Text, eingefrorene Werte)."""
-        if not ranking or ranking.get("status") != "frozen":
+        if not ranking or ranking.get("status") not in ("frozen", "used"):   # used = Season begonnen (Z19)
             return [], {}, dict(rv.DEFAULTS)
         return (json.loads(ranking["entries"] or "[]"), json.loads(ranking["rosters"] or "{}"),
                 dict(rv.DEFAULTS, **json.loads(ranking["rule_values"] or "{}")))

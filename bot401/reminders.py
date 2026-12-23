@@ -63,16 +63,19 @@ async def run_due(bot, now: Optional[float] = None, kinds: Optional[List[str]] =
     now = time.time() if now is None else now
     sent = 0
     for rem in await db.due_reminders(now, kinds):
+        handler = HANDLERS.get(rem["kind"])
+        if handler is None:             # Review R10 M1: ohne Handler nicht beanspruchen (bleibt fällig)
+            log.warning("Erinnerung %s ohne Handler (%s)", rem["id"], rem["kind"])
+            continue
         step = await db.claim_reminder(rem["id"], now)
         if step is None:                # anderer Takt war schneller oder inzwischen pausiert/erledigt
-            continue
-        handler = HANDLERS.get(rem["kind"])
-        if handler is None:
-            log.warning("Erinnerung %s ohne Handler (%s)", rem["id"], rem["kind"])
             continue
         try:
             await handler(bot, rem, step)
             sent += 1
         except Exception:  # noqa: BLE001 - einzelne Erinnerung darf den Takt nicht stoppen
             log.exception("Erinnerung %s (%s) nicht gesendet", rem["id"], rem["kind"])
+            if not await db.retry_reminder(rem["id"], rem["sent"], now):
+                log.error("Erinnerung %s (%s) nach %s Versuchen aufgegeben", rem["id"], rem["kind"],
+                          db.REMINDER_RETRIES + 1)
     return sent

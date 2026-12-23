@@ -91,26 +91,62 @@ class StfcWaitTests(unittest.TestCase):
         c = cog(None)                                   # stfc.pro antwortet nicht
         start = self.at_utc(12)
         did = db.create_draft_sync(9301, "15", "202701212000", [], begin_at=start)
+        self.assertTrue(asyncio.run(c.wait_for_stfc(MagicMock(id=9301), db.get_draft_sync(did), now=start)))
         d = db.get_draft_sync(did)
-        self.assertTrue(asyncio.run(c.wait_for_stfc(MagicMock(id=9301), d, now=start)))
-        self.assertAlmostEqual(db.get_draft_sync(did)["begin_at"], start + draft.STFC_RETRY, delta=1)
+        self.assertAlmostEqual(d["begin_at"], start + draft.STFC_RETRY, delta=1)
+        self.assertEqual(d["wait_until"], self.at_utc(18))                   # Grenze fest gespeichert (Z25)
         self.assertTrue(c._admin.await_args.kwargs["ping"])
-        asyncio.run(c.wait_for_stfc(MagicMock(id=9301), db.get_draft_sync(did), now=start + draft.STFC_RETRY))
-        self.assertFalse(c._admin.await_args.kwargs["ping"])
+        c._admin.reset_mock()
+        asyncio.run(c.wait_for_stfc(MagicMock(id=9301), d, now=start + draft.STFC_RETRY))
+        c._admin.assert_not_awaited()                                          # weitere Versuche still
         self.assertEqual(db.get_draft_sync(did)["status"], "scheduled")
 
     def test_after_the_cutoff_the_admins_get_a_card(self):
         c = cog(None)
         c.post_registered_card = AsyncMock()
+        start = self.at_utc(12)
+        did = db.create_draft_sync(9302, "15", "202701212000", [], begin_at=start)
+        asyncio.run(c.wait_for_stfc(MagicMock(id=9302), db.get_draft_sync(did), now=start))
         late = self.at_utc(17, 45)
-        did = db.create_draft_sync(9302, "15", "202701212000", [], begin_at=late)
         self.assertTrue(asyncio.run(c.wait_for_stfc(MagicMock(id=9302), db.get_draft_sync(did), now=late)))
         self.assertIsNone(db.get_draft_sync(did)["begin_at"])
-        cards = db.open_cards_sync(9302, did, "start_unchecked")
-        self.assertEqual(len(cards), 1)
+        self.assertEqual(len(db.open_cards_sync(9302, did, "start_unchecked")), 1)
         c.post_registered_card.assert_awaited_once()
-        asyncio.run(c.wait_for_stfc(MagicMock(id=9302), db.get_draft_sync(did), now=late + 60))
-        self.assertEqual(len(db.open_cards_sync(9302, did, "start_unchecked")), 1)   # keine zweite Karte
+
+    def test_a_late_start_still_gets_six_hours_of_tries(self):
+        c = cog(None)
+        start = self.at_utc(19)                         # Start durch Ranking-Verzug nach 18:00 (Review R10 N1)
+        did = db.create_draft_sync(9304, "15", "202701212000", [], begin_at=start)
+        asyncio.run(c.wait_for_stfc(MagicMock(id=9304), db.get_draft_sync(did), now=start))
+        d = db.get_draft_sync(did)
+        self.assertEqual(d["wait_until"], start + draft.WAIT_MIN_WINDOW)
+        self.assertEqual(db.open_cards_sync(9304, did, "start_unchecked"), [])
+
+    def test_wait_keeps_checking_silently_until_the_next_cutoff(self):
+        c = cog(None)
+        c.post_registered_card = AsyncMock()
+        start = self.at_utc(12)
+        did = db.create_draft_sync(9305, "15", "202701212000", [], begin_at=start)
+        asyncio.run(c.wait_for_stfc(MagicMock(id=9305), db.get_draft_sync(did), now=start))
+        asyncio.run(c.wait_for_stfc(MagicMock(id=9305), db.get_draft_sync(did), now=self.at_utc(18)))
+        card = db.open_cards_sync(9305, did, "start_unchecked")[0]
+        i = MagicMock(guild_id=9305, guild=MagicMock(id=9305), user=MagicMock(id=9, mention="<@9>"))
+        i.response.send_message, i.response.edit_message = AsyncMock(), AsyncMock()
+        with patch.object(draft, "is_admin", return_value=True):
+            asyncio.run(c.unchecked_click(i, card["id"], "wait"))
+        d = db.get_draft_sync(did)
+        self.assertGreater(d["wait_until"], time.time() + draft.STFC_RETRY)   # nächste 18:00-Grenze
+        self.assertEqual(db.open_cards_sync(9305, did, "start_unchecked"), [])
+        c.post_registered_card.reset_mock()
+        asyncio.run(c.wait_for_stfc(MagicMock(id=9305), d, now=time.time() + draft.STFC_RETRY))
+        c.post_registered_card.assert_not_awaited()                            # keine neue Karte alle 30 Min
+
+    def test_status_and_start_work_while_the_card_is_open(self):
+        c = cog(None)
+        did = db.create_draft_sync(9306, "15", "202701212000", [], begin_at=time.time() + 60)
+        db.update_draft_sync(did, begin_at=None)
+        text = draft.DraftCog.busy_text(db.get_draft_sync(did))
+        self.assertEqual(text, T["draft_is_waiting"].format(season="15"))
 
     def test_reachable_stfc_starts_normally(self):
         c = cog(live())

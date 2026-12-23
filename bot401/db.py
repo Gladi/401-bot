@@ -237,7 +237,8 @@ MIGRATIONS = {                                           # neue Spalten in vorha
                "initial_ranking": "TEXT",                   # unveränderliche gezogene Rangliste (JSON)
                "pause_reasons": "TEXT NOT NULL DEFAULT '[]'",  # Stufe 2: Pausengründe als Menge (manual, help ...)
                "paused_from": "TEXT",                       # Stufe 2: Status vor der Pause (qoda / running)
-               "revision": "INTEGER NOT NULL DEFAULT 0"},   # Stufe 2: Brett-Revision des Drafts
+               "revision": "INTEGER NOT NULL DEFAULT 0",    # Stufe 2: Brett-Revision des Drafts
+               "wait_until": "REAL"},                       # 3.4: stfc.pro weg beim Start - Admin-Karte ab hier
     "draft_slots": {"remind_at": "REAL",                   # Erinnerung des Zugs (Territory, Admiral, Vize)
                     "revision": "INTEGER NOT NULL DEFAULT 0"},   # Stufe 2: Revision des Platzes
     "draft_slot_identities": {"prev_status": "TEXT", "prev_picks": "TEXT",  # Sicherung für /draft restore (b3)
@@ -732,7 +733,7 @@ set_close_message = _async(set_close_message_sync)
 
 
 # ----------------- Gebietswahl (Territory Draft) -----------------
-DRAFT_FIELDS = {"status", "start_date", "begin_at", "ranking_id", "paused_remind", "qoda_remind_at", "qoda_a", "qoda_b", "a_choice", "b_choice", "qoda_message_id", "paused_left",
+DRAFT_FIELDS = {"wait_until", "status", "start_date", "begin_at", "ranking_id", "paused_remind", "qoda_remind_at", "qoda_a", "qoda_b", "a_choice", "b_choice", "qoda_message_id", "paused_left",
                 "finished_at", "final_message_id", "corrected_at", "restart_vote_id", "restart_handled",
                 "restart_new_draft_id", "initial_ranking"}
 # Stufe 2 Revisionen: nur fachliche Änderungen zählen (nicht turn_message_id, remind_at, deadline u. Ä.)
@@ -1308,6 +1309,8 @@ def update_draft_sync(draft_id: int, only_if: Optional[dict] = None, **fields) -
             rev = _bump(conn, draft_id)
             if "status" in fields:
                 _event(conn, draft_id, f"draft:{fields['status']}", None, rev)
+            else:                                       # Review R10 M5: Qoda-Antwort/-Halter bricht die Undo-Kette
+                _event(conn, draft_id, "draft:qoda", None, rev)
         return cur.rowcount == 1
 
 
@@ -1343,6 +1346,13 @@ def draft_revision_sync(draft_id: int) -> Tuple[int, Dict[int, int]]:
         return (row[0] if row else 0), slots
 
 
+def _rev(conn, draft_id: int) -> int:
+    """Aktuelle Brett-Revision ohne Erhöhung: Pause/Resume ändern das Brett nicht (Review R10, Z24) - sie stehen nur
+    im Ereignisprotokoll; Karten mit gespeicherter Revision (Hilfe, W12) bleiben über eine Pause gültig."""
+    row = conn.execute("SELECT revision FROM drafts WHERE id = ?", (draft_id,)).fetchone()
+    return row[0] if row else 0
+
+
 def _reasons(row) -> List[str]:
     """Pausengründe eines Drafts; ein alter pausierter Draft ohne Gründe gilt als manuell pausiert."""
     try:
@@ -1367,7 +1377,7 @@ def pause_draft_sync(draft_id: int, reason: str, now: Optional[float] = None) ->
             if reason in reasons:
                 return "already"
             conn.execute("UPDATE drafts SET pause_reasons = ? WHERE id = ?", (json.dumps(reasons + [reason]), draft_id))
-            _event(conn, draft_id, f"pause:{reason}", None, _bump(conn, draft_id))
+            _event(conn, draft_id, f"pause:{reason}", None, _rev(conn, draft_id))
             return "added"
         if row["status"] not in ("qoda", "running"):
             return None
@@ -1385,7 +1395,7 @@ def pause_draft_sync(draft_id: int, reason: str, now: Optional[float] = None) ->
                      (row["status"], json.dumps([reason]), left, remind, draft_id))
         conn.execute("UPDATE reminders SET paused_at = ? WHERE draft_id = ? AND status = 'open' AND paused_at IS NULL",
                      (now, draft_id))                   # 5.4: Draft-Pausen frieren nur Draft-Erinnerungen ein
-        _event(conn, draft_id, f"pause:{reason}", None, _bump(conn, draft_id))
+        _event(conn, draft_id, f"pause:{reason}", None, _rev(conn, draft_id))
         return "paused"
 
 
@@ -1406,7 +1416,7 @@ def unpause_draft_sync(draft_id: int, reasons: Optional[List[str]] = None,
             return {"resumed": False, "to": "paused", "left": have, "changed": False}
         if left:
             conn.execute("UPDATE drafts SET pause_reasons = ? WHERE id = ?", (json.dumps(left), draft_id))
-            _event(conn, draft_id, "unpause", None, _bump(conn, draft_id))
+            _event(conn, draft_id, "unpause", None, _rev(conn, draft_id))
             return {"resumed": False, "to": "paused", "left": left, "changed": True}
         target = row["paused_from"] if row["paused_from"] in ("qoda", "running") else "running"
         if target == "running":
@@ -1426,7 +1436,7 @@ def unpause_draft_sync(draft_id: int, reasons: Optional[List[str]] = None,
         conn.execute("UPDATE reminders SET start_at = start_at + (? - paused_at), deadline = deadline + (? - paused_at), "
                      "next_at = next_at + (? - paused_at), paused_at = NULL WHERE draft_id = ? AND paused_at IS NOT NULL",
                      (now, now, now, draft_id))         # 5.4: alles um die Pausendauer verschieben
-        _event(conn, draft_id, f"draft:{target}", None, _bump(conn, draft_id))
+        _event(conn, draft_id, f"draft:{target}", None, _rev(conn, draft_id))
         return {"resumed": True, "to": target, "left": [], "changed": True}
 
 
@@ -1755,6 +1765,27 @@ def close_card_sync(card_id: int, reason: str, status: str = "closed") -> bool:
                             "WHERE id = ? AND status = 'open'", (status, time.time(), reason, card_id)).rowcount == 1
 
 
+def hold_for_card_sync(draft_id: int, guild_id: int, kind: str, data: Optional[dict] = None) -> Optional[int]:
+    """Review R10 (Rahmen Kartenregister): geplanten Draft anhalten (begin_at leer) und die Admin-Karte in derselben
+    Transaktion anlegen. Rückgabe: Karten-ID (neu oder schon offen) oder None (Draft nicht mehr geplant)."""
+    with _conn() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        if conn.execute("UPDATE drafts SET begin_at = NULL WHERE id = ? AND status = 'scheduled'",
+                        (draft_id,)).rowcount != 1:
+            return None
+        row = conn.execute("SELECT id FROM admin_cards WHERE draft_id = ? AND kind = ? AND status = 'open' "
+                           "ORDER BY id LIMIT 1", (draft_id, kind)).fetchone()
+        return row[0] if row else open_card_in(conn, guild_id, draft_id, kind, data=data)
+
+
+def unposted_cards_sync(guild_id: int, older_than: float) -> List[dict]:
+    """Offene Register-Karten ohne Nachricht (Posten gescheitert) - der Takt postet sie nach."""
+    with _conn() as conn:
+        return [dict(r) for r in _row(conn).execute(
+            "SELECT * FROM admin_cards WHERE guild_id = ? AND status = 'open' AND message_id IS NULL AND created_at < ? "
+            "ORDER BY id", (guild_id, older_than))]
+
+
 def open_cards_sync(guild_id: int, draft_id: Optional[int] = None, kind: Optional[str] = None) -> List[dict]:
     query = "SELECT * FROM admin_cards WHERE guild_id = ? AND status = 'open'"
     args: list = [guild_id]
@@ -1849,6 +1880,32 @@ def claim_reminder_sync(reminder_id: int, now: float) -> Optional[int]:
         return step
 
 
+REMINDER_RETRIES = 3          # Review R10 M1: so oft wird ein gescheiterter Schritt erneut versucht
+REMINDER_RETRY_AFTER = 300
+
+
+def retry_reminder_sync(reminder_id: int, sent_before: int, now: float) -> bool:
+    """Handler ist gescheitert: Beanspruchen zurücknehmen und in 5 Min erneut versuchen (höchstens REMINDER_RETRIES
+    Mal je Erinnerung). False = Versuche aufgebraucht, der Schritt bleibt verbraucht."""
+    with _conn() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        row = _row(conn).execute("SELECT * FROM reminders WHERE id = ?", (reminder_id,)).fetchone()
+        if row is None or row["status"] == "cancelled":
+            return False
+        try:
+            data = json.loads(row["data"] or "{}")
+        except (TypeError, ValueError):
+            data = {}
+        fails = int(data.get("fails", 0)) + 1
+        data["fails"] = fails
+        if fails > REMINDER_RETRIES:
+            conn.execute("UPDATE reminders SET data = ? WHERE id = ?", (json.dumps(data), reminder_id))
+            return False
+        conn.execute("UPDATE reminders SET sent = ?, next_at = ?, status = 'open', data = ? WHERE id = ?",
+                     (sent_before, now + REMINDER_RETRY_AFTER, json.dumps(data), reminder_id))
+        return True
+
+
 def move_reminder_deadline_sync(reminder_id: int, deadline: float, now: Optional[float] = None) -> bool:
     """Frist verschoben (z. B. /draft extend): Zeitpunkte neu setzen, nur künftige zählen."""
     from bot401 import reminders as rm
@@ -1902,6 +1959,9 @@ create_reminder = _async(create_reminder_sync)
 get_reminder = _async(get_reminder_sync)
 due_reminders = _async(due_reminders_sync)
 claim_reminder = _async(claim_reminder_sync)
+hold_for_card = _async(hold_for_card_sync)
+unposted_cards = _async(unposted_cards_sync)
+retry_reminder = _async(retry_reminder_sync)
 move_reminder_deadline = _async(move_reminder_deadline_sync)
 cancel_reminders = _async(cancel_reminders_sync)
 add_reminder_message = _async(add_reminder_message_sync)
@@ -2343,8 +2403,12 @@ def freeze_ranking_sync(ranking_id: int, replace_of: Optional[int], planned_only
     with _conn() as conn:
         conn.execute("BEGIN IMMEDIATE")
         states = "('planned')" if planned_only else "('planned', 'frozen')"   # Takt überschreibt nie ein Einfrieren
+        # Review R10 N3: nie, wenn ein Draft aus diesem Datensatz schon begonnen hat (Start im selben Moment)
         ok = conn.execute(f"UPDATE rankings SET {', '.join(f'{k} = ?' for k in fields)} WHERE id = ? AND status IN "
-                          f"{states}", (*fields.values(), ranking_id)).rowcount > 0
+                          f"{states} AND NOT EXISTS (SELECT 1 FROM drafts d WHERE d.ranking_id = rankings.id AND "
+                          "(d.status NOT IN ('scheduled', 'cancelled') OR (d.status = 'cancelled' AND EXISTS "
+                          "(SELECT 1 FROM draft_slots s WHERE s.draft_id = d.id))))",
+                          (*fields.values(), ranking_id)).rowcount > 0
         if ok and replace_of and replace_of != ranking_id:
             conn.execute("UPDATE rankings SET status = 'replaced' WHERE id = ? AND status IN ('planned', 'frozen')",
                          (replace_of,))

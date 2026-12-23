@@ -309,8 +309,22 @@ T = {
                            "again. Deadlines only begin with the real start.",
     "draft_log_stfc_wait": "⏳ Season {season}: stfc.pro is unreachable - the territory selection waits and tries "
                            "again at {when} (at the latest until {cutoff}, then an admin card).",
-    "draft_log_unchecked_wait": "⏳ {user} chose to wait - next try at {when}.",
+    "draft_log_unchecked_wait": "⏳ {user} chose to wait - the bot checks stfc.pro every 30 minutes (next at {when}) "
+                                "and starts by itself once it answers; a new card comes at {cutoff} at the latest.",
     "draft_log_unchecked_start": "⚠️ {user} started season {season} unchecked (stfc.pro unreachable).",
+    "draft_log_restart_after_season": "⚠️ {id}: the Senate voted to restart the territory selection of season {season}, "
+                                      "but the season has already started - no automatic restart (rule 3.3). "
+                                      "Please decide by hand.",
+    "draft_is_waiting": "ℹ️ The territory selection for season {season} is waiting for an admin decision "
+                        "(stfc.pro was not reachable at the start - see the card in the admin channel).",
+    "draft_waiting_card": "waiting for an admin decision (card in the admin channel)",
+    "draft_resume_qoda_confirm": "⚠️ The territory selection is not paused - it is waiting for the Qoda answers. "
+                                 "Treat all open answers as **keep** and continue now?",
+    "draft_log_qoda_forced_keep": "⚠️ {user} treated the open Qoda answers as keep (side {sides}) and continued.",
+    "draft_resume_new_reason": "ℹ️ Still paused - a new reason came in meanwhile: {reasons}. Check it and run "
+                               "/draft resume again.",
+    "rank_log_hand_replaced": "⚠️ Season {season}: the hand-picked Qoda holder is no longer in the top - the start "
+                              "uses the proposal A [{a}] · B [{b}].",
     "draft_cancel_raced": "ℹ️ The territory selection changed just now - please check it and run /draft cancel again.",
     "card_state_changed": "ℹ️ The state changed – card refreshed. Please check it again.",
     "draft_too_late": "⏰ The deadline for this turn has passed - the selection was not saved.",
