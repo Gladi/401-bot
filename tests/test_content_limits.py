@@ -55,7 +55,7 @@ class Content2000LimitTests(unittest.TestCase):
                 response=SimpleNamespace(defer=AsyncMock(), send_message=AsyncMock()),
                 followup=SimpleNamespace(send=AsyncMock(side_effect=lambda msg, **kw: sent.append(msg))),
             )
-            await dcog.offer_sheet_fallback(inter, {"id": 1, "season": "15"})   # Rückfall bei stfc.pro-Ausfall
+            await dcog.offer_sheet_fallback(inter, {"id": 1, "season": "15"}, {})   # Rückfall bei stfc.pro-Ausfall
             self.assertEqual(len(sent), 1)
             msg = sent[0]
             self.assertLessEqual(len(msg), 2000, f"draft_sheet_errors len={len(msg)} > 2000")

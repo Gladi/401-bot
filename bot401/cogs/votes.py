@@ -487,15 +487,25 @@ class AdminVoteModal(discord.ui.Modal):
 
 
 REMINDER_RETRY = 3600            # nicht löschbare Erinnerung: höchstens stündlich erneut (Review R7)
-REMINDER_GIVE_UP = 24 * 3600     # einen Tag nach dem Ende aufgeben, einmal Admin-Log
+REMINDER_GIVE_UP = 24 * 3600     # einen Tag nach dem Ende und dem ersten Fehlversuch aufgeben, einmal Admin-Log
+
+
+def reminder_refs(v: dict) -> List[Tuple[Optional[int], int]]:
+    """Alle gespeicherten Erinnerungsnachrichten einer Abstimmung als (Kanal-ID oder None, Nachrichten-ID). Neue
+    Einträge tragen den Kanal beim Posten (R8: nach einem Kanalwechsel nicht im falschen Kanal „gelöscht“); ältere
+    sind nur Nachrichten-IDs (Liste + ältere Einzelspalte)."""
+    refs = [(e[0], e[1]) if isinstance(e, list) else (None, e) for e in json.loads(v.get("reminder_ids") or "[]")]
+    if v.get("reminder_id") and v["reminder_id"] not in [mid for _c, mid in refs]:
+        refs.append((None, v["reminder_id"]))
+    return refs
 
 
 def reminder_ids(v: dict) -> List[int]:
-    """Alle gespeicherten Erinnerungsnachrichten einer Abstimmung (Liste + ältere Einzelspalte)."""
-    ids = json.loads(v.get("reminder_ids") or "[]")
-    if v.get("reminder_id") and v["reminder_id"] not in ids:
-        ids.append(v["reminder_id"])
-    return ids
+    return [mid for _cid, mid in reminder_refs(v)]
+
+
+def _dump_refs(refs: List[Tuple[Optional[int], int]]) -> Optional[str]:
+    return json.dumps([[cid, mid] if cid else mid for cid, mid in refs]) if refs else None
 
 
 # ----------------- Modul -----------------
@@ -506,6 +516,7 @@ class VotesCog(commands.GroupCog, group_name="votes", group_description="Senate 
         self.bot = bot
         self._seat_check: Dict[int, float] = {}
         self._reminder_retry: Dict[int, float] = {}      # Abstimmung -> nächster Löschversuch übriger Erinnerungen
+        self._reminder_failed: Dict[int, float] = {}     # Abstimmung -> erster fehlgeschlagener Löschversuch (R8)
         self._key_notice = 0.0
         self._error_notice: Dict[Tuple[str, int], float] = {}
         self.pro = stfc.StfcPro()
@@ -1178,7 +1189,8 @@ class VotesCog(commands.GroupCog, group_name="votes", group_description="Senate 
                     self._reminder_retry.get(v["id"], 0) <= now:     # 6.2: auch ältere Abschlüsse nachholen
                 if not await self.delete_reminders(guild, v, config):
                     self._reminder_retry[v["id"]] = now + REMINDER_RETRY      # nicht jede Minute (Review R7)
-                    if now - (v.get("closed_at") or v["end_at"]) >= REMINDER_GIVE_UP:
+                    first = self._reminder_failed.setdefault(v["id"], now)  # R8: ab dem ersten Fehlversuch
+                    if now - max(first, v.get("closed_at") or v["end_at"]) >= REMINDER_GIVE_UP:
                         left = reminder_ids(await db.get_vote(v["id"]) or v)
                         await db.update_vote(v["id"], reminder_ids=None, reminder_id=None)
                         await self._admin(guild, logs.embed(t("vote_reminder_stuck_t"), logs.ORANGE, [], description=t(
@@ -1648,19 +1660,20 @@ class VotesCog(commands.GroupCog, group_name="votes", group_description="Senate 
             return
         fresh = await db.get_vote(v["id"]) or v
         await db.update_vote(v["id"], reminder_id=message.id,
-                             reminder_ids=json.dumps(reminder_ids(fresh) + [message.id]))
+                             reminder_ids=_dump_refs(reminder_refs(fresh) + [(channel.id, message.id)]))
 
     async def delete_reminders(self, guild: discord.Guild, v: dict, config: Optional[Dict[str, str]] = None) -> bool:
         """Paket 6.2: alle Erinnerungsnachrichten einer Abstimmung löschen (beim Ende/Abbruch, jede Art). Was nicht
         löschbar ist (Kanal weg, Fehler), bleibt gespeichert und wird beim nächsten Takt erneut versucht."""
-        ids = reminder_ids(v)
-        if not ids:
+        refs = reminder_refs(v)
+        if not refs:
             return True
-        channel = self.vote_channel(guild, v, config or await db.get_config(guild.id))
+        current = self.vote_channel(guild, v, config or await db.get_config(guild.id))
         left = []
-        for mid in ids:
+        for cid, mid in refs:
+            channel = guild.get_channel_or_thread(cid) if cid else current
             if channel is None:
-                left.append(mid)
+                left.append((cid, mid))
                 continue
             try:
                 await channel.get_partial_message(mid).delete()
@@ -1668,9 +1681,8 @@ class VotesCog(commands.GroupCog, group_name="votes", group_description="Senate 
                 pass
             except discord.HTTPException as exc:
                 log.warning("Erinnerung %s der Abstimmung %s nicht löschbar: %s", mid, v["id"], exc)
-                left.append(mid)
-        await db.update_vote(v["id"], reminder_ids=json.dumps(left) if left else None,
-                             reminder_id=left[-1] if left else None)
+                left.append((cid, mid))
+        await db.update_vote(v["id"], reminder_ids=_dump_refs(left), reminder_id=left[-1][1] if left else None)
         return not left
 
     async def check_seats(self, guild: discord.Guild, v: dict) -> List[str]:

@@ -78,13 +78,16 @@ def _bands(text: str):
 
 
 def _first(regex: re.Pattern, group: str, text: str, digits_only: bool = False):
-    m = regex.search(text)
-    if not m:
+    """Der Wert des Musters im Abschnitt. Mehrere Treffer mit verschiedenen Werten -> unlesbar (Review R8:
+    „Within 2 hours … up to 16 hours“ darf nicht 2 ergeben)."""
+    found, spans = [], []
+    for m in regex.finditer(text):
+        value, span = (int(m[group]), m.span(group)) if digits_only else _value(m, group)
+        found.append(value)
+        spans.append(span)
+    if not found:
         return None, []
-    if digits_only:
-        return int(m[group]), [m.span(group)]
-    value, span = _value(m, group)
-    return value, [span]
+    return (found[0] if len(set(found)) == 1 else None), spans
 
 
 def read_one(name: str, text: str):
@@ -93,9 +96,12 @@ def read_one(name: str, text: str):
     if name == "bands":
         return _bands(text)
     if name == "min_tier":
-        m = TIER_RE.search(text)
-        group = next((g for g in ("t1", "t2", "t3") if m and m[g] is not None), None)
-        value, spans = (int(m[group]), [m.span(group)]) if group else (None, [])
+        found, spans = [], []
+        for m in TIER_RE.finditer(text):
+            group = next(g for g in ("t1", "t2", "t3") if m[g] is not None)
+            found.append(int(m[group]))
+            spans.append(m.span(group))
+        value = found[0] if found and len(set(found)) == 1 else None
     elif name == "hours":
         value, spans = _first(HOURS_RE, "h", text)
     elif name == "vote_days":
@@ -124,6 +130,8 @@ def read_all(blocks: List[dict], previous: Optional[dict] = None) -> Tuple[dict,
     values, unreadable = {}, []
     for key, name in WATCHED.items():
         value = read_one(name, texts[key])[0] if key in texts else None
+        if name == "bands" and value is not None and value[-1][1] < base["bands"][-1][1]:
+            value = None                            # R8: Bänder müssen mindestens bis zum bisher letzten Rang reichen
         if value is None:
             unreadable.append(name)
             value = base[name]
@@ -180,9 +188,11 @@ def is_valid(version: dict, season_start: float) -> bool:
     created = version.get("created_at") or 0
     if created >= season_start:
         return False
-    if version.get("apply_now_at"):
+    judged = version.get("season_start")             # R8: Urteil/„Apply now“ nur für die Season, gegen die es fiel
+    same = judged is None or abs(judged - season_start) < SEASON_WEEKS * 7 * 86400 / 2
+    if version.get("apply_now_at") and same:
         return True
-    if version.get("verdict") == "season":
+    if version.get("verdict") == "season" and same:
         return True
     start = version.get("vote_start")
     if start is None:

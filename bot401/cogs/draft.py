@@ -243,6 +243,13 @@ RANKING_DELAY_PING = 12 * 3600     # ... nach 12 h Admin-Ping, danach alle 12 h
 LAUNCH_WAIT = 3600                 # Draftstart fällig, Ranking noch nicht eingefroren: 1 h später erneut
 
 
+def short_list(items: List[str], limit: int = 30) -> str:
+    """Liste in einer Zeile, bei Überlänge innerhalb gekürzt („… and N more“) statt ganz zu verschwinden (R8)."""
+    if len(items) <= limit:
+        return ", ".join(items)
+    return ", ".join(items[:limit]) + " " + t("list_more", n=len(items) - limit)
+
+
 def parse_day(text: str) -> dt.date:
     """Datum ohne Uhrzeit: "2026-12-24" oder "24.12.2026"."""
     text = text.strip()
@@ -518,12 +525,19 @@ class SeasonNameModal(discord.ui.Modal, title="Season name"):
 
 
 class SheetFallbackView(SafeView):
-    """Rückfall (2.3): stfc.pro nicht erreichbar - Sheet-Ranking nur nach ausdrücklicher Bestätigung übernehmen."""
+    """Sheet-Ranking nur nach ausdrücklicher Bestätigung übernehmen (2.3): Rückfall bei stfc.pro-Ausfall, oder - wenn
+    allow_new - neben „New ranking now“ (R8/F1: Ranking des alten Bots vom Ranking-Tag)."""
 
-    def __init__(self, cog: "DraftCog", user_id: int, ranking_id: int, ranking: List[tuple]):
+    def __init__(self, cog: "DraftCog", user_id: int, ranking_id: int, ranking: List[tuple],
+                 plan: Optional[dict] = None, allow_new: bool = False):
         super().__init__(timeout=900)
-        self.cog, self.user_id, self.ranking_id, self.ranking = cog, user_id, ranking_id, ranking
+        self.cog, self.user_id, self.ranking_id, self.ranking, self.plan = cog, user_id, ranking_id, ranking, plan
         self.go.label = t("rank_btn_sheet")
+        self.new.label = t("rank_btn_new_now")
+        if allow_new:
+            self.go.style = discord.ButtonStyle.success
+        else:
+            self.remove_item(self.new)
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         return await still_admin(interaction, self.user_id)
@@ -532,7 +546,13 @@ class SheetFallbackView(SafeView):
     async def go(self, interaction: discord.Interaction, button: discord.ui.Button):
         await interaction.response.edit_message(view=None)
         self.stop()
-        await self.cog.freeze_from_sheet(interaction, self.ranking_id, self.ranking)
+        await self.cog.freeze_from_sheet(interaction, self.ranking_id, self.ranking, self.plan)
+
+    @discord.ui.button(label="New ranking now", emoji="📊", style=discord.ButtonStyle.secondary)
+    async def new(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await interaction.response.edit_message(view=None)
+        self.stop()
+        await self.cog.new_ranking_now(interaction, self.ranking_id, self.plan)
 
 
 class CorrectView(SafeView):
@@ -1063,6 +1083,7 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
             plan["ranking_id"] = existing["id"]
         if existing is not None and existing["status"] == "frozen" and existing["season_start"] != dates["season_at"]:
             plan["moved"] = True                       # W5: Season-Start nach dem Ranking verschoben
+            plan["value_changes"] = await self.value_changes(gid, existing, dates["season_at"])
             await interaction.followup.send(self.plan_text(plan, existing), view=PlanView(self, interaction.user.id, plan),
                                             ephemeral=True)
             return
@@ -1075,13 +1096,21 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
             if row is None:
                 row = await db.get_ranking(await db.create_ranking(gid, name, dates["season_at"], dates["ranking_at"],
                                                                    dates["draft_at"], interaction.user.id))
+            sheet_rows, _err = await self.sheet_ranking()
+            if sheet_rows:                         # R8/F1: Ranking des alten Bots im Sheet zuerst anbieten
+                await self.offer_sheet_fallback(interaction, row, plan, allow_new=True)
+                return
             frozen = await self.freeze_season(guild, row, "late", by=interaction.user.id)
             if frozen is None:
-                await self.offer_sheet_fallback(interaction, row)
+                await self.offer_sheet_fallback(interaction, row, plan)
                 return
             row = frozen
-        plan["ranking_id"] = row["id"]
-        if dates["draft_at"] > now:
+        await self.after_freeze(interaction, plan, row)
+
+    async def after_freeze(self, interaction: discord.Interaction, plan: dict, row: dict):
+        """Nach dem (nachgezogenen) Einfrieren: Plan-Vorschau, oder Start-Vorschau, wenn der Draftstart zurückliegt."""
+        plan = dict(plan, ranking_id=row["id"])
+        if plan["draft_at"] > time.time():
             await interaction.followup.send(self.plan_text(plan, row), view=PlanView(self, interaction.user.id, plan),
                                             ephemeral=True)
             return
@@ -1105,7 +1134,17 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
                  draft=f"<t:{int(plan['draft_at'])}:F>", days=self.lead_days())
         if plan.get("moved") and row is not None:
             text += "\n" + t("rank_plan_moved", old=f"<t:{int(row['season_start'])}:F>")
+            if plan.get("value_changes"):
+                text += "\n" + t("rank_plan_values", lines="\n".join(
+                    f"- {rv.KEY_OF[n]} {t(f'rules_value_{n}')}: {rv.fmt(n, old)} → {rv.fmt(n, new)}"
+                    for n, old, new in plan["value_changes"]))
         return text
+
+    async def value_changes(self, guild_id: int, row: dict, season_start: float) -> List[Tuple[str, object, object]]:
+        """Eingefrorene Werte gegen die für den neuen Season-Start gültigen (2.4, R8/F3)."""
+        _e, _r, frozen = self.frozen(row)
+        values, _src, _notes = await self.season_values(guild_id, season_start)
+        return [(n, frozen[n], values[n]) for n in rv.KEY_OF if frozen.get(n) != values[n]]
 
     async def plan_moved(self, interaction: discord.Interaction, plan: dict, new: bool):
         """W5: Season-Start nach dem Ranking verschoben - „Keep ranking“ (Datensatz bleibt, neuer Season-Start) oder
@@ -1119,6 +1158,12 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
             await interaction.followup.send(t("rank_locked", season=row["season"]), ephemeral=True)
             return
         fields = {"season_start": plan["season_at"], "draft_at": plan["draft_at"]}
+        changes = []
+        if not new and row["status"] == "frozen":        # R8/F3: Werte für den neuen Season-Start neu bestimmen
+            values, sources, _notes = await self.season_values(guild.id, plan["season_at"])
+            changes = await self.value_changes(guild.id, row, plan["season_at"])
+            if changes:
+                fields.update(rule_values=json.dumps(values), value_sources=json.dumps(sources))
         if new:
             fields.update(ranking_at=plan["ranking_at"], delayed_since=None, delay_pinged_at=None)
             if plan["ranking_at"] > time.time():
@@ -1126,7 +1171,9 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
         await db.update_ranking(row["id"], **fields)
         await self._admin(guild, t("rank_log_moved", season=row["season"], user=interaction.user.mention,
                                    old=f"<t:{int(row['season_start'])}:F>", start=f"<t:{int(plan['season_at'])}:F>",
-                                   what=t("rank_moved_new" if new else "rank_moved_keep")))
+                                   what=t("rank_moved_new" if new else "rank_moved_keep")) +
+                          "".join(f"\n- {rv.KEY_OF[n]} {t(f'rules_value_{n}')}: {rv.fmt(n, o)} → {rv.fmt(n, v)}"
+                                  for n, o, v in changes))
         row = await db.get_ranking(row["id"])
         if new and row["status"] == "planned":
             await self.close_qoda_card(guild, row, "rank_card_replaced")
@@ -1174,6 +1221,7 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
         auflösen, Fehlende überspringen, Reserve rückt nach; Qoda nach Hand-Wahl bzw. Vorschlag. Fehlt ein Halter, wird
         die nächste berechtigte die zweite Qoda-Allianz, A/B nach Rang (4.2, vor dem Start)."""
         entries, _rosters, values = self.frozen(ranking)
+        entries, merged = await self.merge_before_start(ranking, entries)
         slots, dropped, renamed, initial = await self.check_ranking_live(
             [(e["tag"], e.get("stfc_id")) for e in entries], bands=values["bands"])
         kept = [tag for _r, tag, _c in slots]
@@ -1186,33 +1234,79 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
             pool = remaining + [x for x in (pa, pb) if x and x not in remaining]
             pair = sorted(pool[:2], key=kept.index)
             a, b = (pair + [None, None])[0], (pair + [None, None])[1]
-        return {"slots": slots, "dropped": dropped, "renamed": renamed, "initial_ranking": initial, "a": a, "b": b}
+        return {"slots": slots, "dropped": dropped, "renamed": renamed, "initial_ranking": initial, "a": a, "b": b,
+                "merged": merged}
 
-    async def offer_sheet_fallback(self, interaction: discord.Interaction, row: dict):
-        """Rückfall (2.3): stfc.pro nicht erreichbar und kein Datensatz - das Sheet-Ranking nur mit Vorschau und
-        ausdrücklicher Bestätigung übernehmen; ein Sheet mit Draft-Stand (Wahlen/Status) wird abgelehnt."""
+    async def merge_before_start(self, ranking: dict, entries: List[dict]) -> Tuple[List[dict], List[Tuple[str, str]]]:
+        """Fusion zwischen Ranking und Start (4.3, R8/F2 [A-auto]): mit denselben Kriterien wie im Draft (Y fehlt oder
+        ≤ 5 Mitglieder, ≥ 60 % seiner Mitglieder laut Datensatz bei X). Y's Platz entfällt, X bekommt den höheren der
+        beiden Plätze. Fusion in eine neue Allianz (A + B -> C) bleibt beim Hinweis aus der Überwachung."""
+        result = await self.check_frozen(ranking)
+        if result is None:
+            return entries, []
+        out, merged = list(entries), []
+        for ev in result["merges"]:
+            if ev["kind"] != "into_draft":
+                continue
+            src = next((e for e in out if e["tag"] == ev["src_tag"]), None)
+            dst = next((e for e in out if e["rank"] == ev["dst_rank"]), None)
+            if src is None or dst is None:
+                continue
+            i, j = out.index(src), out.index(dst)
+            if i < j:                                   # X übernimmt den höheren Platz von Y
+                out[i] = dst
+                del out[j]
+            else:
+                del out[i]
+            merged.append((src["tag"], dst["tag"]))
+        return out, merged
+
+    async def sheet_ranking(self) -> Tuple[Optional[List[tuple]], str]:
+        """Ranking im Blatt Territory Draft, sofern es eins ist (kein Draft-Stand: Wahlen/Status) -> (Liste, Fehler)."""
         client = getattr(self.sheet, "client", None) if self.sheet else None
         if client is None:
-            await interaction.followup.send(t("draft_stfc_down"), ephemeral=True)
-            return
+            return None, t("draft_stfc_down")
         try:
             rows = await client.values(sheets.TERRITORY)
             ranking, errors = sheets.parse_ranking(rows)
         except ValueError:
-            await interaction.followup.send(t("draft_sheet_header"), ephemeral=True)
-            return
+            return None, t("draft_sheet_header")
+        except Exception:                                   # noqa: BLE001 - Sheet nicht erreichbar
+            log.warning("Sheet-Ranking nicht lesbar", exc_info=True)
+            return None, t("draft_stfc_down")
         if any(any(c.strip() for c in (r + ["", "", "", "", ""])[3:5]) for r in rows[1:]):
-            await interaction.followup.send(t("rank_sheet_is_draft"), ephemeral=True)
-            return
+            return None, t("rank_sheet_is_draft")
         if errors or not ranking:
-            await interaction.followup.send(_fit_errors("draft_sheet_errors", errors), ephemeral=True)
-            return
-        await interaction.followup.send(fit_lines([t("rank_sheet_offer", season=row["season"])] +
-                                                  [f"{r}. [{tag}]" for r, tag in ranking]),
-                                        view=SheetFallbackView(self, interaction.user.id, row["id"], ranking),
-                                        ephemeral=True)
+            return None, _fit_errors("draft_sheet_errors", errors)
+        return ranking, ""
 
-    async def freeze_from_sheet(self, interaction: discord.Interaction, ranking_id: int, ranking: List[tuple]):
+    async def offer_sheet_fallback(self, interaction: discord.Interaction, row: dict, plan: dict,
+                                   allow_new: bool = False):
+        """Sheet-Ranking als Datensatz (2.3) - nur mit Vorschau und ausdrücklicher Bestätigung. allow_new: stfc.pro ist
+        erreichbar, „New ranking now“ steht zur Wahl (R8/F1: das Ranking des alten Bots vom Ranking-Tag zuerst);
+        sonst Rückfall, weil stfc.pro nicht erreichbar ist. Ein Sheet mit Draft-Stand wird abgelehnt."""
+        ranking, error = await self.sheet_ranking()
+        if ranking is None:
+            await interaction.followup.send(error, ephemeral=True)
+            return
+        head = t("rank_sheet_choice" if allow_new else "rank_sheet_offer", season=row["season"])
+        await interaction.followup.send(fit_lines([head] + [f"{r}. [{tag}]" for r, tag in ranking]),
+                                        view=SheetFallbackView(self, interaction.user.id, row["id"], ranking, plan,
+                                                               allow_new), ephemeral=True)
+
+    async def new_ranking_now(self, interaction: discord.Interaction, ranking_id: int, plan: dict):
+        row = await db.get_ranking(ranking_id)
+        if row is None or row["status"] not in db.RANKING_OPEN:
+            await interaction.followup.send(t("rank_gone"), ephemeral=True)
+            return
+        frozen = await self.freeze_season(interaction.guild, row, "late", by=interaction.user.id)
+        if frozen is None:
+            await interaction.followup.send(t("draft_stfc_down"), ephemeral=True)
+            return
+        await self.after_freeze(interaction, plan, frozen)
+
+    async def freeze_from_sheet(self, interaction: discord.Interaction, ranking_id: int, ranking: List[tuple],
+                                plan: Optional[dict] = None):
         row = await db.get_ranking(ranking_id)
         if row is None or row["status"] not in db.RANKING_OPEN:
             await interaction.followup.send(t("rank_gone"), ephemeral=True)
@@ -1230,8 +1324,12 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
                                 qoda_a_id=ids.get(a), qoda_b_id=ids.get(b), qoda_hand=0)
         await self._admin(interaction.guild, t("rank_log_sheet", season=row["season"], n=len(entries),
                                                user=interaction.user.mention), ping=True)
-        await self.post_qoda_card(interaction.guild, await db.get_ranking(ranking_id))
-        await interaction.followup.send(t("rank_sheet_taken"), ephemeral=True)
+        fresh = await db.get_ranking(ranking_id)
+        await self.post_qoda_card(interaction.guild, fresh)
+        if plan is None:
+            await interaction.followup.send(t("rank_sheet_taken"), ephemeral=True)
+            return
+        await self.after_freeze(interaction, plan, fresh)
 
     async def due_rankings(self, guild: discord.Guild, now: Optional[float] = None):
         """Minutentakt: fällige Rankings einfrieren. stfc.pro nicht erreichbar (W4): stündlich erneut, Ranking und
@@ -2018,9 +2116,11 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
             if plan["early"] else ""
         notes = ""                                   # R8: Hinweise vor die Rangliste - fit_lines kürzt am Ende
         if plan.get("dropped"):
-            notes += t("draft_ranking_dropped", tags=", ".join(f"[{x}]" for x in plan["dropped"]))
+            notes += t("draft_ranking_dropped", tags=short_list([f"[{x}]" for x in plan["dropped"]]))
         if plan.get("renamed"):
-            notes += t("draft_ranking_renamed", pairs=", ".join(f"[{o}]→[{n}]" for o, n in plan["renamed"]))
+            notes += t("draft_ranking_renamed", pairs=short_list([f"[{o}]→[{n}]" for o, n in plan["renamed"]]))
+        if plan.get("merged"):
+            notes += t("draft_ranking_merged", pairs=short_list([f"[{o}]→[{n}]" for o, n in plan["merged"]]))
         lines = notes.strip("\n") + "\n\n" + lines if notes else lines
         return t("draft_preview", season=plan["season"], start=f"<t:{int(plan['season_at'])}:F>",
                  map=self.map.season if self.map else "?", lines=lines, a=plan["a"] or "–", b=plan["b"] or "–",
@@ -2104,10 +2204,12 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
                     if not plan["slots"] or not await db.fill_draft_slots(
                             draft["id"], plan["slots"], plan["a"], plan["b"], plan["initial_ranking"]):
                         raise RuntimeError("ranking could not be applied")
-                    if plan["dropped"] or plan["renamed"]:
+                    if plan["dropped"] or plan["renamed"] or plan["merged"]:
                         await self._admin(guild, t("rank_log_start_changes", season=draft["season"],
                                                    dropped=", ".join(f"[{x}]" for x in plan["dropped"]) or "–",
                                                    renamed=", ".join(f"[{o}]→[{n}]" for o, n in plan["renamed"])
+                                                   or "–",
+                                                   merged=", ".join(f"[{o}]→[{n}]" for o, n in plan["merged"])
                                                    or "–"))
                 cleared = await self.reset_channels(guild, await db.get_config(guild.id))
             except Exception as exc:  # noqa: BLE001 - nicht still hängen bleiben und nicht wiederholen

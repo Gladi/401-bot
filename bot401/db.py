@@ -751,17 +751,28 @@ def alliance_id_map_sync(applied: bool = False) -> Dict[str, int]:
     applied: das im Bot umgesetzte Kürzel statt des auf stfc.pro gesehenen (solange Umbenennungen nur gemeldet
     werden, Review R7)."""
     column = "COALESCE(applied_tag, tag)" if applied else "tag"
-    with _conn() as conn:
-        return {tag: sid for tag, sid in conn.execute(f"SELECT {column}, stfc_id FROM alliance_identities")
-                if not str(tag).startswith("#")}
+    out: Dict[str, int] = {}
+    with _conn() as conn:                       # R8: gleiches umgesetztes Kürzel zweimal -> die zuerst gesehene ID
+        for tag, sid in conn.execute(f"SELECT {column}, stfc_id FROM alliance_identities ORDER BY first_seen_at, "
+                                     "stfc_id"):
+            if not str(tag).startswith("#"):
+                out.setdefault(tag, sid)
+    return out
 
 
 def applied_tags_sync() -> Dict[int, str]:
     """stfc.pro-ID -> im Bot umgesetztes Kürzel (nur Einträge mit applied_tag)."""
+    out: Dict[int, str] = {}
+    owner: Dict[str, int] = {}
     with _conn() as conn:
-        return {sid: tag for sid, tag in conn.execute(
-            "SELECT stfc_id, applied_tag FROM alliance_identities WHERE applied_tag IS NOT NULL "
-            "AND applied_tag NOT LIKE '#%'")}
+        for sid, tag in conn.execute("SELECT stfc_id, applied_tag FROM alliance_identities WHERE applied_tag IS NOT "
+                                     "NULL AND applied_tag NOT LIKE '#%' ORDER BY first_seen_at, stfc_id"):
+            if tag in owner:                    # R8: neue Allianz mit dem alten Kürzel einer umbenannten - nicht
+                out[sid] = f"#{sid}:{tag}"      # unter diesem Kürzel führen (sonst doppelt im Ranking)
+            else:
+                owner[tag] = sid
+                out[sid] = tag
+    return out
 
 
 def all_alliance_identities_sync() -> List[dict]:
@@ -1816,8 +1827,9 @@ def season_dates_sync(guild_id: int) -> Tuple[Optional[str], Optional[str]]:
         current = conn.execute("SELECT start_date FROM drafts WHERE guild_id = ? AND status IN ('scheduled', "
                                "'launching', 'qoda', 'running', 'paused', 'failed') ORDER BY id DESC LIMIT 1",
                                (guild_id,)).fetchone()
-        last = conn.execute("SELECT start_date FROM drafts WHERE guild_id = ? AND start_date != '' "
-                            "ORDER BY start_date DESC LIMIT 1", (guild_id,)).fetchone()
+        last = conn.execute("SELECT start_date FROM drafts WHERE guild_id = ? AND start_date != '' AND status IN "
+                            "('qoda', 'running', 'paused', 'done') ORDER BY start_date DESC LIMIT 1",   # R8: nur echte
+                            (guild_id,)).fetchone()
         return (current[0] if current and current[0] else None), (last[0] if last else None)
 
 

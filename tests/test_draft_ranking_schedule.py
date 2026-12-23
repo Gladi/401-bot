@@ -456,5 +456,67 @@ class MonitorTests(unittest.TestCase):
         self.assertAlmostEqual(db.get_ranking_sync(rid)["monitor_at"], now - DAY + 3600, delta=1)
 
 
+class Review8FlowTests(unittest.TestCase):
+    def setUp(self):
+        db.init()
+
+    def test_late_path_offers_a_clean_sheet_ranking_first_and_new_ranking_now(self):
+        c, i = cog(live()), inter(8901)
+        rows = [["Rank", "Territories", "Alliance", "Picks", "Status"], ["1", "5", "A1", "", ""],
+                ["2", "5", "A0", "", ""]]
+        c.sheet.client.values = AsyncMock(side_effect=lambda tab: rows if tab == "Territory Draft" else QODA_HEADER)
+        asyncio.run(draft.DraftCog.start.callback(c, i, day_in(12), "40"))
+        view = i.followup.send.await_args.kwargs["view"]
+        self.assertIsInstance(view, draft.SheetFallbackView)
+        self.assertEqual([b.label for b in view.children], ["Use sheet ranking", "New ranking now"])
+        self.assertEqual(db.season_ranking_sync(8901, "40")["status"], "planned")   # noch nichts eingefroren
+        i2 = inter(8901)
+        asyncio.run(c.freeze_from_sheet(i2, view.ranking_id, view.ranking, view.plan))
+        r = db.get_ranking_sync(view.ranking_id)
+        self.assertEqual(([e["tag"] for e in c.frozen(r)[0]], r["source"]), (["A1", "A0"], "sheet"))
+        self.assertIsInstance(i2.followup.send.await_args.kwargs["view"], draft.PlanView)   # geht direkt weiter
+        # „New ranking now“ friert von stfc.pro ein
+        c3, i3 = cog(live()), inter(8902)
+        c3.sheet.client.values = AsyncMock(side_effect=lambda tab: rows if tab == "Territory Draft" else QODA_HEADER)
+        asyncio.run(draft.DraftCog.start.callback(c3, i3, day_in(12), "41"))
+        v3 = i3.followup.send.await_args.kwargs["view"]
+        with forums():
+            asyncio.run(c3.new_ranking_now(inter(8902), v3.ranking_id, v3.plan))
+        self.assertEqual(db.get_ranking_sync(v3.ranking_id)["source"], "late")
+
+    def test_merge_between_ranking_and_start_keeps_the_higher_place(self):
+        c = cog(live())
+        season = time.time() + 10 * DAY
+        rid = db.create_ranking_sync(8903, "15", season, time.time() - DAY, None, 9)
+        with forums():
+            asyncio.run(c.freeze_season(MagicMock(id=8903), db.get_ranking_sync(rid), "auto"))
+        db.update_ranking_sync(rid, rosters=json.dumps({str(600 + i): [(600 + i) * 10 + k for k in range(10)]
+                                                        for i in range(8)}))
+        merged = live()
+        merged["A1"] = SimpleNamespace(alliance_id=601, tag="A1", name="shell", power=899, players=2)   # Hülle bleibt
+        c.bot.get_cog("RenameCog").pro.alliances = AsyncMock(return_value=merged)
+        c._fetch_rosters = AsyncMock(side_effect=lambda _rc, ids: {
+            i: ({(i * 10) + k for k in range(10)} | ({6010 + k for k in range(10)} if i == 604 else set()))
+            for i in ids})
+        plan = asyncio.run(c.start_plan_from(MagicMock(id=8903), db.get_ranking_sync(rid)))
+        self.assertEqual(plan["merged"], [("A1", "A4")])
+        self.assertEqual([tag for _r, tag, _n in plan["slots"]][:4], ["A0", "A4", "A2", "A3"])  # A4 auf Platz 2
+
+    def test_keep_ranking_takes_the_values_for_the_new_season_start(self):
+        c = cog(live())
+        season = rk.plan_dates(dt.date.fromisoformat(day_in(12)), 10)["season_at"]
+        rid = db.create_ranking_sync(8904, "15", season, season - 14 * DAY, season - 10 * DAY, 9)
+        with forums():
+            asyncio.run(c.freeze_season(MagicMock(id=8904), db.get_ranking_sync(rid), "late"))
+        new_values = dict(draft.rv.DEFAULTS, hours=12)
+        c.season_values = AsyncMock(return_value=(new_values, {}, []))
+        i = inter(8904)
+        asyncio.run(draft.DraftCog.start.callback(c, i, day_in(30), "15"))
+        self.assertIn("16 → 12", i.followup.send.await_args.args[0])
+        plan = i.followup.send.await_args.kwargs["view"].plan
+        asyncio.run(c.plan_moved(inter(8904), plan, new=False))
+        self.assertEqual(c.frozen(db.get_ranking_sync(rid))[2]["hours"], 12)
+
+
 if __name__ == "__main__":
     unittest.main()

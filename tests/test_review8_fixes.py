@@ -117,5 +117,69 @@ class StaleEstimateTests(unittest.TestCase):
         self.assertGreater(est, time.time())
 
 
+class OpusR8Tests(unittest.TestCase):
+    def setUp(self):
+        db.init()
+
+    def test_season_verdict_only_for_the_judged_season(self):
+        v = {"version": 2, "source": "vote", "created_at": 100.0, "vote_start": 90.0, "vote_days": 21,
+             "verdict": "season", "season_start": 400 * DAY}
+        self.assertTrue(rv.is_valid(v, 400 * DAY + 3600))
+        self.assertFalse(rv.is_valid(v, 10 * DAY))                       # ganz andere Season: neu prüfen
+
+    def test_cancelled_draft_is_no_season_source(self):
+        gid = 8810
+        db.update_draft_sync(db.create_draft_sync(gid, "14", "203001012000", [(1, "AAA", 5)]), status="cancelled")
+        self.assertEqual(db.season_dates_sync(gid), (None, None))
+
+    def test_new_alliance_with_the_old_tag_of_a_renamed_one_is_not_listed_twice(self):
+        db.upsert_alliance_identities_sync([(98001, "R8AB", "Old")])
+        db.upsert_alliance_identities_sync([(98001, "R8XY", "Old renamed")])
+        time.sleep(0.01)
+        db.upsert_alliance_identities_sync([(98002, "R8AB", "Newcomer")])
+        applied = db.applied_tags_sync()
+        self.assertEqual((applied[98001], applied[98002]), ("R8AB", "#98002:R8AB"))
+        self.assertEqual(db.alliance_id_map_sync(applied=True)["R8AB"], 98001)
+
+    def test_reader_conflicting_hits_and_short_bands(self):
+        self.assertIsNone(rv.read_one("hours", "Within 2 hours of being pinged and up to 16 hours in total")[0])
+        self.assertEqual(rv.read_one("hours", "16 hours ... the 16 hours limit")[0], 16)
+        text = ("**Ranks 1–3:** Five (5) territories\n**Ranks 4–6:** 4 territories\n**Ranks 7–10:** 3 territories\n"
+                "**Ranks 11 and below:** Two (2) territories each")
+        values, unreadable = rv.read_all([{"key": "2.3", "text": text}])
+        self.assertIn("bands", unreadable)
+        self.assertEqual(values["bands"], rv.DEFAULTS["bands"])
+
+
+class ReminderChannelTests(unittest.TestCase):
+    def setUp(self):
+        db.init()
+
+    def test_reminder_is_deleted_in_the_channel_it_was_posted_in(self):
+        from bot401.cogs import votes
+        from test_stage1_package6 import _admin_vote
+        from test_votes_hardening import FakeVoteChannel, make_votes_cog
+        gid = 8811
+        old, new = FakeVoteChannel(88111), FakeVoteChannel(88112)
+        guild = MagicMock(id=gid)
+        guild.get_channel_or_thread = MagicMock(side_effect=lambda cid: {old.id: old, new.id: new}.get(cid))
+        c = make_votes_cog(guild)
+        c.vote_channel = MagicMock(return_value=new)                    # Abstimmungskanal inzwischen gewechselt
+        vid = _admin_vote(gid, old, time.time() - 60)
+        old.messages[31] = {"alive": True}
+        db.update_vote_sync(vid, reminder_ids=f"[[{old.id}, 31]]")
+        self.assertEqual(votes.reminder_ids(db.get_vote_sync(vid)), [31])
+        self.assertTrue(asyncio.run(c.delete_reminders(guild, db.get_vote_sync(vid), {})))
+        self.assertFalse(old.messages[31]["alive"])
+
+
+class ShortListTests(unittest.TestCase):
+    def test_long_lists_are_cut_inside_the_line(self):
+        from bot401.cogs import draft
+        text = draft.short_list([f"[T{i}]" for i in range(100)])
+        self.assertTrue(text.endswith("… and 70 more"))
+        self.assertIn("[T29]", text)
+
+
 if __name__ == "__main__":
     unittest.main()

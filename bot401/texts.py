@@ -519,6 +519,7 @@ T = {
     "rank_source_auto": "on schedule", "rank_source_late": "taken when planning", "rank_source_manual": "/draft ranking",
     "rank_source_sheet": "from the sheet",
     "rules_first_run_next": "Version {version} of the territory rules was found on the first check.",
+    "list_more": "… and {n} more",
     "rank_locked": "The selection for season **{season}** has already started - its ranking can no longer be replaced.",
     "rank_done": "✅ Ranking for season **{season}** frozen again ({n} alliances):",
     "rank_need_start": "No season is planned yet - please give the season start (`season_start`).",
@@ -538,6 +539,9 @@ T = {
                            "it cannot be used as the ranking. Please try again later.",
     "rank_sheet_offer": "⚠️ stfc.pro cannot be reached. Use the ranking from the sheet for season **{season}** "
                         "instead? Please check it:",
+    "rank_sheet_choice": "📄 The sheet already holds a ranking (for example the one the bot took on the ranking day). "
+                         "Use it for season **{season}**, or take a new ranking from stfc.pro now? Please check it:",
+    "rank_btn_new_now": "New ranking now",
     "rank_gone": "This ranking no longer exists or was replaced.",
     "rank_sheet_taken": "✅ Ranking taken from the sheet. Run /draft start again to continue.",
     "rank_log_sheet": "📄 Ranking for season **{season}** taken from the sheet by {user} ({n} alliances) because "
@@ -555,6 +559,7 @@ T = {
                             "yet. Next try {when}.",
     "rank_plan_moved": "⚠️ The ranking of this season was frozen for the season start {old}. Keep it, or take a new "
                        "ranking for the new date?",
+    "rank_plan_values": "With the new season start these rule values apply (taken over with \"Keep ranking\"):\n{lines}",
     "rank_btn_keep": "Keep ranking", "rank_btn_new": "New ranking", "rank_btn_qoda": "Change Qoda",
     "rank_moved_keep": "ranking kept", "rank_moved_new": "new ranking",
     "rank_log_moved": "🗓️ Season start of **{season}** moved by {user}: {old} → {start} ({what}).",
@@ -577,7 +582,9 @@ T = {
                            "reserve moves up (rule 3.4).",
     "rank_card_hint": "⚠️ {tags} seems to be gone. Unless you change it here, the start uses A [{a}] · B [{b}].",
     "rank_log_start_changes": "Start of season **{season}** from the frozen ranking - left out: {dropped} · "
-                              "renamed: {renamed}.",
+                              "renamed: {renamed} · merged (rule 4.3, the remaining alliance keeps the higher place): "
+                              "{merged}.",
+    "draft_ranking_merged": "\n🔗 Merged since the ranking (rule 4.3): {pairs}",
     "draft_log_fewer": "[{tag}] took fewer territories than allowed: {n} of {count} (confirmed twice by {user}).",
     "draft_log_short": "[{tag}] confirmed a pick after which not every following alliance can get its full number "
                        "({user}).",
