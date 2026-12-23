@@ -440,6 +440,12 @@ class VotePolishTests(unittest.TestCase):
         inter_rep = MagicMock(guild_id=gid, guild=g, user=MagicMock(id=900, mention="<@900>"))
         inter_rep.response = MagicMock(send_message=AsyncMock(), defer=AsyncMock())
         inter_rep.followup = MagicMock(send=AsyncMock())
+        # Paket 6.1: Admin-Karten werden CARD_KEEP nach dem Ende bewusst entfernt -> danach kein Repost mehr
+        asyncio.run(c.repost.callback(c, inter_rep, vt.vote_ref(vid1)))
+        inter_rep.response.defer.assert_not_awaited()
+        self.assertEqual(db.get_vote_sync(vid1)["message_id"], 700)
+        db.update_vote_sync(vid1, closed_at=now - 3600)                 # innerhalb von CARD_KEEP: Repost geht
+        inter_rep.response.send_message.reset_mock()
         asyncio.run(c.repost.callback(c, inter_rep, vt.vote_ref(vid1)))
         inter_rep.response.defer.assert_awaited_once()
         self.assertNotEqual(db.get_vote_sync(vid1)["message_id"], 700)

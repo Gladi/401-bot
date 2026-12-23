@@ -489,6 +489,14 @@ class AdminVoteModal(discord.ui.Modal):
 # ----------------- Modul -----------------
 @app_commands.guild_only()
 @app_commands.default_permissions(administrator=True)
+def reminder_ids(v: dict) -> List[int]:
+    """Alle gespeicherten Erinnerungsnachrichten einer Abstimmung (Liste + ältere Einzelspalte)."""
+    ids = json.loads(v.get("reminder_ids") or "[]")
+    if v.get("reminder_id") and v["reminder_id"] not in ids:
+        ids.append(v["reminder_id"])
+    return ids
+
+
 class VotesCog(commands.GroupCog, group_name="votes", group_description="Senate and Admiral votes (admins)"):
     def __init__(self, bot: commands.Bot):
         self.bot = bot
@@ -1157,9 +1165,16 @@ class VotesCog(commands.GroupCog, group_name="votes", group_description="Senate 
         """Vorschlags- und Abstimmungskanäle zeigen nur Aktuelles (Nutzer 2026-12-12): Karten abgeschlossener
         Vorschläge und Abstimmungen (samt Erinnerung, alle Runden einer Stichwahl gemeinsam) CARD_KEEP nach dem
         Abschluss des Vorschlags löschen - im Archiv steht alles.
-        Ältere Abschlüsse ohne Zeitpunkt bekommen ihn jetzt (Frist ab heute). Admin-Abstimmungen bleiben stehen."""
+        Ältere Abschlüsse ohne Zeitpunkt bekommen ihn jetzt (Frist ab heute). Erinnerungen jeder Abstimmung gehen
+        schon beim Ende (6.2); Admin-Abstimmungen über einen eigenen Pfad (6.1, _remove_admin_card)."""
         now = now or time.time()
         for v in await db.votes(guild.id):
+            if v["status"] in ("done", "cancelled") and reminder_ids(v):
+                await self.delete_reminders(guild, v, config)        # 6.2: auch ältere Abschlüsse nachholen
+                v = await db.get_vote(v["id"]) or v
+            if v["kind"] == "admin":
+                await self._remove_admin_card(guild, v, config, now)
+                continue
             if v["kind"] not in CHANNELS or v["status"] not in ("done", "cancelled") or \
                     not (v["message_id"] or v["reminder_id"]):
                 continue
@@ -1205,6 +1220,30 @@ class VotesCog(commands.GroupCog, group_name="votes", group_description="Senate 
                 log.warning("Karte %s nicht löschbar: %s", p["id"], exc)
                 continue
             await db.update_proposal(p["id"], message_id=None)
+
+    async def _remove_admin_card(self, guild: discord.Guild, v: dict, config: Dict[str, str], now: float):
+        """Paket 6.1 (eigener Pfad): Karte einer Admin-Abstimmung CARD_KEEP nach dem Ende entfernen - nur wenn sie
+        archiviert ist und eine Neustart-Abstimmung von der Gebietswahl erledigt wurde (restart_handled)."""
+        if v["status"] not in ("done", "cancelled") or not v["message_id"] or not v["archive_id"]:
+            return
+        ended = v.get("closed_at") or v["end_at"]
+        if not ended or now - ended < vt.CARD_KEEP:
+            return
+        if v.get("draft_restart_id"):
+            d = await db.get_draft(v["draft_restart_id"])
+            if d is not None and d.get("restart_vote_id") == v["id"] and d.get("restart_handled") != 1:
+                return
+        channel = self.vote_channel(guild, v, config)
+        if channel is None:
+            return
+        try:
+            await channel.get_partial_message(v["message_id"]).delete()
+        except discord.NotFound:
+            pass
+        except discord.HTTPException as exc:
+            log.warning("Admin-Abstimmung %s nicht löschbar: %s", v["id"], exc)
+            return
+        await db.update_vote(v["id"], message_id=None)
 
     @tick.before_loop
     async def _before_tick(self):
@@ -1595,7 +1634,32 @@ class VotesCog(commands.GroupCog, group_name="votes", group_description="Senate 
         except discord.HTTPException as exc:
             log.warning("Erinnerung nicht postbar: %s", exc)
             return
-        await db.update_vote(v["id"], reminder_id=message.id)
+        fresh = await db.get_vote(v["id"]) or v
+        await db.update_vote(v["id"], reminder_id=message.id,
+                             reminder_ids=json.dumps(reminder_ids(fresh) + [message.id]))
+
+    async def delete_reminders(self, guild: discord.Guild, v: dict, config: Optional[Dict[str, str]] = None) -> bool:
+        """Paket 6.2: alle Erinnerungsnachrichten einer Abstimmung löschen (beim Ende/Abbruch, jede Art). Was nicht
+        löschbar ist (Kanal weg, Fehler), bleibt gespeichert und wird beim nächsten Takt erneut versucht."""
+        ids = reminder_ids(v)
+        if not ids:
+            return True
+        channel = self.vote_channel(guild, v, config or await db.get_config(guild.id))
+        left = []
+        for mid in ids:
+            if channel is None:
+                left.append(mid)
+                continue
+            try:
+                await channel.get_partial_message(mid).delete()
+            except discord.NotFound:
+                pass
+            except discord.HTTPException as exc:
+                log.warning("Erinnerung %s der Abstimmung %s nicht löschbar: %s", mid, v["id"], exc)
+                left.append(mid)
+        await db.update_vote(v["id"], reminder_ids=json.dumps(left) if left else None,
+                             reminder_id=left[-1] if left else None)
+        return not left
 
     async def check_seats(self, guild: discord.Guild, v: dict) -> List[str]:
         """Sitzwechsel seit dem letzten Stand: Senat - wer den Sitz verliert, dessen Stimme fällt weg; Admirale - die
@@ -1655,6 +1719,8 @@ class VotesCog(commands.GroupCog, group_name="votes", group_description="Senate 
             if not await db.finish_vote(v["id"], "done", json.dumps(result)):
                 return
             v = await db.get_vote(v["id"])
+        await self.delete_reminders(guild, v)
+        v = await db.get_vote(v["id"])
         await self.refresh_vote(guild, v)
         p = await db.get_proposal(v["proposal_id"])
         applied = None
@@ -1995,8 +2061,14 @@ class VotesCog(commands.GroupCog, group_name="votes", group_description="Senate 
             await interaction.response.send_message(t("vote_repost_admin", id=ref), ephemeral=True)
             return
         # nur, solange die Karte im Kanal stehen soll (offen, Admin dauerhaft, oder bis CARD_KEEP nach dem Abschluss)
-        recent = p is not None and (p["status"] in OPEN_PROPOSAL or p["kind"] == "admin" or not p.get("closed_at") or
-                                    time.time() - p["closed_at"] < vt.CARD_KEEP)
+        # Admin-Abstimmungen: bis CARD_KEEP nach ihrem Ende (Paket 6.1, danach ist die Karte bewusst entfernt)
+        if p is not None and p["kind"] == "admin":
+            ended = (v.get("closed_at") or v["end_at"]) if v is not None and v["status"] in ("done", "cancelled") \
+                else None
+            recent = ended is None or time.time() - ended < vt.CARD_KEEP
+        else:
+            recent = p is not None and (p["status"] in OPEN_PROPOSAL or not p.get("closed_at") or
+                                        time.time() - p["closed_at"] < vt.CARD_KEEP)
         if not recent or (v is not None and v["status"] not in ("running", "done", "blocked")):
             await interaction.response.send_message(t("vote_repost_none", id=ref), ephemeral=True)
             return
@@ -2048,6 +2120,7 @@ class VotesCog(commands.GroupCog, group_name="votes", group_description="Senate 
             if not await db.finish_vote(v["id"], "cancelled", "null"):
                 await interaction.followup.send(t("vote_cancel_none"), ephemeral=True)
                 return
+            await self.delete_reminders(guild, await db.get_vote(v["id"]))
             v = await db.get_vote(v["id"])
             cancelled_v = v
             channel = self.vote_channel(guild, v, await db.get_config(guild.id))

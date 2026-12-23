@@ -357,9 +357,9 @@ class CleanupTests(unittest.IsolatedAsyncioTestCase):
         vid = self.vote(pid, 201, 202)
         self.assertAlmostEqual(db.get_vote_sync(vid)["closed_at"], now, delta=5)
         await self.cog.remove_closed_cards(self.guild, {}, now + vt.CARD_KEEP - 1)
-        self.assertEqual(self.deleted, [])
+        self.assertEqual(self.deleted, [202])               # Paket 6.2: Erinnerung schon beim Ende weg
         await self.cog.remove_closed_cards(self.guild, {}, now + vt.CARD_KEEP)
-        self.assertEqual(self.deleted, [201, 202])
+        self.assertEqual(self.deleted, [202, 201])
         row = db.get_vote_sync(vid)
         self.assertEqual((row["message_id"], row["reminder_id"]), (None, None))
 
@@ -369,11 +369,11 @@ class CleanupTests(unittest.IsolatedAsyncioTestCase):
         first = self.vote(pid, 301, 302)
         second = self.vote(pid, 303, None, runoff_of=first, done=False)      # Stichwahl läuft noch
         await self.cog.remove_closed_cards(self.guild, {}, now + 10 * vt.CARD_KEEP)
-        self.assertEqual(self.deleted, [])                                     # erste Runde bleibt stehen
+        self.assertEqual(self.deleted, [302])          # erste Runde bleibt stehen, nur ihre Erinnerung geht (6.2)
         self.assertTrue(db.finish_vote_sync(second, "done", "{}"))
         db.update_proposal_sync(pid, status="done", closed_at=now + 5 * DAY)  # letzte Runde vorbei
         await self.cog.remove_closed_cards(self.guild, {}, now + 5 * DAY + vt.CARD_KEEP - 1)
-        self.assertEqual(self.deleted, [])
+        self.assertEqual(self.deleted, [302])
         await self.cog.remove_closed_cards(self.guild, {}, now + 5 * DAY + vt.CARD_KEEP)
         self.assertEqual(sorted(self.deleted), [301, 302, 303])               # alle Runden gemeinsam
 

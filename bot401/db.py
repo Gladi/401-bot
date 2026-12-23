@@ -223,7 +223,8 @@ MIGRATIONS = {                                           # neue Spalten in vorha
                        "closed_at": "REAL"},          # abgeschlossen (Karte wird CARD_KEEP danach gelöscht)
     "votes": {"settings": "TEXT",              # Admin-Abstimmung: Variante, Wähler, Kanal, Dauer, 51-%-Regel (JSON)
               "closed_at": "REAL",                # ausgewertet/abgebrochen (Nachrichten CARD_KEEP danach gelöscht)
-              "reminder_id": "INTEGER",           # Erinnerung im Abstimmungskanal
+              "reminder_id": "INTEGER",           # Erinnerung im Abstimmungskanal (letzte)
+              "reminder_ids": "TEXT",             # alle Erinnerungsnachrichten (JSON-Liste), beim Ende gelöscht (6.2)
               "draft_restart_id": "INTEGER"},     # Verknüpfung zur Gebietswahl (Neustart-Abstimmung)
 }
 
@@ -1543,7 +1544,7 @@ PROPOSAL_FIELDS = {"title", "text", "options", "roe", "status", "edits", "histor
                    "queued_until", "vote_id", "note", "archive_id", "rule_change", "review",
                    "closed_at"}
 VOTE_FIELDS = {"status", "reminded", "message_id", "seats", "seat_changes", "result", "archive_id", "settings",
-               "closed_at", "reminder_id", "draft_restart_id"}
+               "closed_at", "reminder_id", "reminder_ids", "draft_restart_id"}
 
 
 def _update(table: str, allowed: set, row_id: int, fields: dict):
