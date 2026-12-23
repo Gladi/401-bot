@@ -415,7 +415,7 @@ class RankingMixin:
 
     async def check_frozen(self, ranking: dict) -> Optional[dict]:
         """Vergleich Ranking-Datensatz ↔ stfc.pro jetzt. None = stfc.pro nicht erreichbar oder unplausibel."""
-        from bot401.cogs.draft import detect_merges           # draft importiert dieses Modul
+        from bot401.cogs.draft import MERGE_SHRINK_MAX, detect_merges   # draft importiert dieses Modul
         rename_cog = self.bot.get_cog("RenameCog")
         pro = getattr(rename_cog, "pro", None)
         if pro is None:
@@ -448,6 +448,18 @@ class RankingMixin:
                 if str(e["stfc_id"]) in fill:
                     snapshots[e["rank"]]["members"] = set(fill[str(e["stfc_id"])])
         merges = detect_merges(snapshots, live_by_id, live_rosters)
+        # Review R9 M2: Stufe 2 wie check_draft_health - bei >= 2 geschrumpften/verschwundenen ohne Treffer auch die
+        # übrigen Allianzen der Serverseite abfragen (Fall A + B -> neue Allianz)
+        matched = {ev["src_rank"] for ev in merges if ev["kind"] == "into_draft"}
+        shrunk = [e["rank"] for e in known if e["rank"] not in matched and (
+            e["stfc_id"] not in live_by_id or int(getattr(live_by_id[e["stfc_id"]], "players", 0) or 0) <= MERGE_SHRINK_MAX)]
+        if len(shrunk) >= 2:
+            ids = {e["stfc_id"] for e in known}
+            extra = [aid for aid, info in sorted(live_by_id.items())
+                     if aid not in ids and int(getattr(info, "players", 0) or 0) > MERGE_SHRINK_MAX]
+            live_rosters = dict(live_rosters)
+            live_rosters.update(await self._fetch_rosters(rename_cog, extra))
+            merges = detect_merges(snapshots, live_by_id, live_rosters)
         merged = {ev["src_tag"] for ev in merges if ev["kind"] == "into_draft"}
         merged |= {src[1] for ev in merges if ev["kind"] == "into_new" for src in ev["sources"]}
         gone = [e["tag"] for e in known if e["stfc_id"] not in live_by_id and e["tag"] not in merged]

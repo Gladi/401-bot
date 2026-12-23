@@ -446,6 +446,39 @@ class MonitorTests(unittest.TestCase):
         asyncio.run(c.monitor_rankings(MagicMock(id=8702), now=time.time() + 700))
         c._admin.assert_not_awaited()
 
+    def test_two_shrunk_alliances_merging_into_a_new_one_are_reported(self):
+        # Review R9 M2 (Probe P4): A4 + A5 -> neue Allianz A9, die nicht im Ranking steht
+        c = cog(live())
+        rid, _did = self.planned(8704, c, begin_in=1800)
+        now_live = live()
+        now_live["A4"] = SimpleNamespace(alliance_id=604, tag="A4", name="x", power=1, players=2)
+        now_live["A5"] = SimpleNamespace(alliance_id=605, tag="A5", name="x", power=1, players=2)
+        now_live["A9"] = SimpleNamespace(alliance_id=699, tag="A9", name="new", power=1, players=6)
+        c.bot.get_cog("RenameCog").pro.alliances = AsyncMock(return_value=now_live)
+        old = {str(600 + i): [(600 + i) * 10] for i in range(8)}
+        old.update({"604": [6040, 6041], "605": [6050, 6051]})
+        db.update_ranking_sync(rid, rosters=json.dumps(old))
+        new_members = {699: {6040, 6041, 6050, 6051, 1, 2}, 604: {9}, 605: {8}}
+        c._fetch_rosters = AsyncMock(side_effect=lambda _rc, ids: {i: new_members.get(i, {i * 10}) for i in ids})
+        result = asyncio.run(c.check_frozen(db.get_ranking_sync(rid)))
+        self.assertEqual([ev["kind"] for ev in result["merges"]], ["into_new"])
+        self.assertEqual(result["lost"], {"A4", "A5"})
+        asked = [i for call in c._fetch_rosters.await_args_list for i in call.args[1]]
+        self.assertIn(699, asked)                                         # Stufe 2 fragt die übrigen Allianzen ab
+        asyncio.run(c.monitor_rankings(MagicMock(id=8704)))
+        self.assertIn("new alliance [A9]", c._admin.await_args.args[1])
+
+    def test_one_shrunk_alliance_does_not_query_the_rest(self):
+        c = cog(live())
+        rid, _did = self.planned(8705, c, begin_in=1800)
+        now_live = live()
+        now_live["A4"] = SimpleNamespace(alliance_id=604, tag="A4", name="x", power=1, players=2)
+        now_live["A9"] = SimpleNamespace(alliance_id=699, tag="A9", name="new", power=1, players=6)
+        c.bot.get_cog("RenameCog").pro.alliances = AsyncMock(return_value=now_live)
+        asyncio.run(c.check_frozen(db.get_ranking_sync(rid)))
+        asked = [i for call in c._fetch_rosters.await_args_list for i in call.args[1]]
+        self.assertNotIn(699, asked)
+
     def test_stfc_down_retries_later_without_message(self):
         c = cog(live())
         rid, _did = self.planned(8703, c)
