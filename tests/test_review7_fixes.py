@@ -87,15 +87,16 @@ class RenameReportOnlyTests(unittest.TestCase):
                                                                                           ("BBBX", None)]))
         self.assertEqual(([s[1] for s in slots], dropped, renamed), (["OLDX", "BBBX"], [], []))
         self.assertEqual(initial[0]["stfc_id"], 9100)
-        rows = []
+        import time
+        from bot401.cogs import draft_ranking
+        season = time.time() + 20 * 86400
+        rid = self.db.create_ranking_sync(8711, "15", season, season - 14 * 86400, None, 5)
         c = self.cog(live)
-        c.bot.get_cog = MagicMock(side_effect=lambda n: {"RenameCog": SimpleNamespace(pro=SimpleNamespace(
-            alliances=AsyncMock(return_value=live))), "SheetCog": SimpleNamespace(client=SimpleNamespace(
-                replace=AsyncMock(side_effect=lambda tab, r: rows.extend(r))))}.get(n))
-        with unittest.mock.patch.object(__import__("bot401.cogs.draft", fromlist=["x"]), "forum_map",
-                                        return_value={"OLDX": 1, "BBBX": 2}):
-            asyncio.run(c.write_ranking(MagicMock(id=1)))
-        self.assertEqual([r[2] for r in rows], ["OLDX", "BBBX"])              # Forum heißt noch [OLDX]
+        c._admin = AsyncMock()
+        c._fetch_rosters = AsyncMock(return_value={})
+        with unittest.mock.patch.object(draft_ranking, "forum_map", return_value={"OLDX": 1, "BBBX": 2}):
+            r = asyncio.run(c.freeze_season(MagicMock(id=8711), self.db.get_ranking_sync(rid), "auto"))
+        self.assertEqual([e["tag"] for e in c.frozen(r)[0]], ["OLDX", "BBBX"])      # Forum heißt noch [OLDX]
 
 
 class StuckReminderTests(unittest.TestCase):

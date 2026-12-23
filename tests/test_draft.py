@@ -56,33 +56,13 @@ class OrderTests(unittest.TestCase):
         self.assertEqual(draft.taken_by(s, except_rank=1), {"3"})
 
 
-class StartPlanTests(unittest.TestCase):
-    NOW = draft.dt.datetime(2026, 12, 12, 21, 0, tzinfo=draft.dt.timezone.utc)
-
-    def plan(self, season_start, draft_start=""):
-        return draft.start_plan(season_start, draft_start, 10, self.NOW)
-
-    def test_fixed_hours_and_rule_day(self):
-        p = self.plan("2026-12-24", "14.12.2026")
-        self.assertEqual(p["when"], "202612242000")                     # Saisonbeginn 20:00 UTC
-        self.assertEqual(p["begin_at"], draft.at_hour(draft.dt.date(2026, 12, 14), 12).timestamp())
-        self.assertEqual(p["rule_day"], p["begin_at"])                   # 10 Tage vorher, 12:00 UTC
-        self.assertFalse(p["early"])
-
-    def test_early_needs_confirmation(self):
-        self.assertTrue(self.plan("2026-12-24")["early"])                # sofort am 12.12. = 2 Tage zu früh
-        self.assertTrue(self.plan("2026-12-24", "2026-12-13")["early"])
-        self.assertFalse(self.plan("2026-12-24", "2026-12-20")["early"])
-        self.assertFalse(self.plan("2026-12-20")["early"])               # Regeltag ist heute -> nicht zu früh
-        self.assertIsNone(self.plan("2026-12-20")["begin_at"])
-
-    def test_wrong_input(self):
-        for args, reason in ((("2026-12-24 20:00",), "date"), (("24/12/2026",), "date"),
-                             (("2026-12-24", "2026-12-12"), "past"),     # heute 12:00 ist schon vorbei
-                             (("2026-12-24", "2026-12-24"), "late"), (("2026-12-24", "2026-12-30"), "late")):
-            with self.assertRaises(ValueError) as ctx:
-                self.plan(*args)
-            self.assertEqual(str(ctx.exception), reason, args)
+class ParseDayTests(unittest.TestCase):
+    def test_formats(self):                         # Termine selbst: test_stage2_ranking (rk.plan_dates)
+        self.assertEqual(draft.parse_day("2026-12-24"), draft.dt.date(2026, 12, 24))
+        self.assertEqual(draft.parse_day(" 24.12.2026 "), draft.dt.date(2026, 12, 24))
+        for bad in ("2026-12-24 20:00", "24/12/2026", ""):
+            with self.assertRaises(ValueError):
+                draft.parse_day(bad)
 
 
 class QodaHistoryTests(unittest.TestCase):

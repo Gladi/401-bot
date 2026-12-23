@@ -1,39 +1,37 @@
-"""/draft ranking schedule (Nutzer 2026-12-20): Rangliste zu einem festen Zeitpunkt (UTC) automatisch ins Sheet."""
+"""Stufe 2 (2.3): /draft start nimmt nur den Season-Start - Ranking-Datensatz und geplanter Draft ohne Plätze,
+fälliges Ranking im Minutentakt (W4: stündlich erneut, Verschiebung, Ping nach 12 h), Start aus dem eingefrorenen
+Ranking, Übergang vom alten Ablauf (W6), Rückfall aufs Sheet, Sperre für /draft ranking nach dem Start."""
 import asyncio
 import datetime as dt
 import time
 import unittest
-from unittest.mock import AsyncMock, MagicMock
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import _testenv  # noqa: F401
 
 from _draftcog import make_cog  # noqa: E402
-from bot401 import db  # noqa: E402
-from bot401.cogs import draft  # noqa: E402
+from bot401 import db, ranking as rk  # noqa: E402
+from bot401.cogs import draft, draft_ranking  # noqa: E402
 
-NOW = dt.datetime(2026, 12, 20, 21, 0, tzinfo=dt.timezone.utc)
+DAY = 86400
+QODA_HEADER = [["Season", "Alliance A", "Alliance B", "Passed", "Note"]]
 
 
-class ParseTests(unittest.TestCase):
-    def test_formats(self):
-        self.assertEqual(draft.parse_when("2027-01-07 13:00", NOW), dt.datetime(2027, 1, 7, 13, 0, tzinfo=dt.timezone.utc))
-        self.assertEqual(draft.parse_when("07.01.2027 9:30", NOW), dt.datetime(2027, 1, 7, 9, 30, tzinfo=dt.timezone.utc))
-        self.assertEqual(draft.parse_when("2027-01-07", NOW).hour, draft.RANKING_HOUR)
-        for bad in ("tomorrow", "2027-01-07 25:00", "2027-01-07 13:00 extra", "7.1."):
-            with self.assertRaises(ValueError, msg=bad) as ctx:
-                draft.parse_when(bad, NOW)
-            self.assertEqual(str(ctx.exception), "date")
-        with self.assertRaises(ValueError) as ctx:
-            draft.parse_when("2026-12-20 20:00", NOW)
-        self.assertEqual(str(ctx.exception), "past")
+def live(n=8, skip=()):
+    return {f"A{i}": SimpleNamespace(alliance_id=600 + i, tag=f"A{i}", name=f"Alliance {i}", power=900 - i,
+                                     players=30) for i in range(n) if i not in skip}
 
 
 def cog(alliances=None):
     c = make_cog(bot=MagicMock(), _admin=AsyncMock())
     rename, sheet = MagicMock(), MagicMock()
     rename.pro.alliances = AsyncMock(return_value=alliances)
+    sheet.settings = {"draft_lead_days": 10}
     sheet.client.replace = AsyncMock()
-    c.bot.get_cog.side_effect = lambda name: {"RenameCog": rename, "SheetCog": sheet}[name]
+    sheet.client.values = AsyncMock(return_value=QODA_HEADER)
+    c.bot.get_cog.side_effect = lambda name: {"RenameCog": rename, "SheetCog": sheet}.get(name)
+    c._fetch_rosters = AsyncMock(side_effect=lambda _rc, ids: {i: {i * 10} for i in ids})
     return c
 
 
@@ -43,47 +41,215 @@ def inter(gid):
     return i
 
 
-class FlowTests(unittest.TestCase):
+def day_in(days: int) -> str:
+    return (dt.datetime.now(dt.timezone.utc) + dt.timedelta(days=days)).strftime("%Y-%m-%d")
+
+
+def forums():
+    return patch.object(draft_ranking, "forum_map", return_value={f"A{i}": 1 for i in range(10)})
+
+
+class PlanTests(unittest.TestCase):
     def setUp(self):
         db.init()
 
-    def test_schedule_and_cancel(self):
-        c, i = cog(), inter(81)
-        asyncio.run(draft.DraftCog.ranking.callback(c, i, "2099-01-07"))
-        self.assertIn("scheduled", i.followup.send.await_args.args[0])
-        config = db.get_config_sync(81)
-        self.assertEqual((config["ranking_by"], int(config["ranking_at"])),
-                         ("9", int(dt.datetime(2099, 1, 7, 13, tzinfo=dt.timezone.utc).timestamp())))
-        c.sheet.client.replace.assert_not_awaited()                       # noch nichts geschrieben
-        asyncio.run(draft.DraftCog.ranking.callback(c, inter(81), "cancel"))
-        self.assertNotIn("ranking_at", db.get_config_sync(81))
-        self.assertIn("cancelled", c._admin.await_args.args[1])
+    def test_start_far_ahead_shows_plan_and_plan_creates_ranking_and_empty_draft(self):
+        c, i = cog(live()), inter(8101)
+        asyncio.run(draft.DraftCog.start.callback(c, i, day_in(30), "31"))
+        view = i.followup.send.await_args.kwargs["view"]
+        self.assertIsInstance(view, draft.PlanView)
+        self.assertIsNone(db.current_draft_sync(8101))                    # nichts angelegt vor dem Klick
+        self.assertIn("Season name", [b.label for b in view.children])
+        asyncio.run(c.schedule_season(inter(8101), view.plan))
+        d = db.current_draft_sync(8101)
+        r = db.get_ranking_sync(d["ranking_id"])
+        self.assertEqual((d["status"], db.draft_slots_sync(d["id"]), r["status"], r["season"]),
+                         ("scheduled", [], "planned", "31"))
+        self.assertEqual((d["begin_at"], r["ranking_at"]), (view.plan["draft_at"], view.plan["ranking_at"]))
+        self.assertEqual(d["start_date"], rk.when_of(r["season_start"]))
+        self.assertIn("planned", c._admin.await_args.args[1])
 
-    def test_runs_when_due(self):
-        info = lambda tag, power: MagicMock(tag=tag, power=power)          # noqa: E731
-        c = cog({"ALP": info("ALP", 5), "BRV": info("BRV", 9), "NOF": info("NOF", 7)})
-        guild = MagicMock(id=82)
-        db.set_config_sync(82, {"ranking_at": str(int(time.time()) + 600), "ranking_by": "9"})
-        with unittest.mock.patch.object(draft, "forum_map", return_value={"ALP": 1, "BRV": 2}):
-            asyncio.run(c.scheduled_ranking(guild))                      # noch nicht fällig
-            c.sheet.client.replace.assert_not_awaited()
-            asyncio.run(c.scheduled_ranking(guild, now=time.time() + 700))
-        rows = c.sheet.client.replace.await_args.args[1]
-        self.assertEqual([r[2] for r in rows], ["BRV", "ALP"])          # nach Stärke, nur mit RoE-Forum
-        self.assertNotIn("ranking_at", db.get_config_sync(82))
-        self.assertIn("<@9>", c._admin.await_args.args[1])
+    def test_late_start_freezes_now_then_plans_with_the_frozen_ranking(self):
+        c, i = cog(live()), inter(8102)
+        with forums():
+            asyncio.run(draft.DraftCog.start.callback(c, i, day_in(12), "32"))
+        view = i.followup.send.await_args.kwargs["view"]
+        r = db.season_ranking_sync(8102, "32")
+        self.assertEqual((r["status"], r["source"], view.plan["ranking_id"]), ("frozen", "late", r["id"]))
+        self.assertNotIn("Season name", [b.label for b in view.children])   # Name hängt am Datensatz
 
-    def test_retry_and_busy(self):
-        c = cog(None)                                                     # stfc.pro nicht erreichbar
-        guild = MagicMock(id=83)
-        db.set_config_sync(83, {"ranking_at": "1000"})
-        asyncio.run(c.scheduled_ranking(guild, now=5000))
-        self.assertEqual(db.get_config_sync(83)["ranking_at"], str(5000 + draft.RANKING_RETRY))
-        db.create_draft_sync(83, "15", "202701212000", [(1, "ALP", 5)])
-        asyncio.run(c.scheduled_ranking(guild, now=9999))
-        self.assertNotIn("ranking_at", db.get_config_sync(83))
-        self.assertIn("running", c._admin.await_args.args[1])
-        c.sheet.client.replace.assert_not_awaited()
+    def test_late_start_with_stfc_down_offers_the_sheet_only_without_draft_state(self):
+        c, i = cog(None), inter(8103)
+        rows = [["Rank", "Territories", "Alliance", "Picks", "Status"], ["1", "5", "A0", "", ""],
+                ["2", "5", "A1", "", ""]]
+        c.sheet.client.values = AsyncMock(return_value=rows)
+        asyncio.run(draft.DraftCog.start.callback(c, i, day_in(12), "33"))
+        view = i.followup.send.await_args.kwargs["view"]
+        self.assertIsInstance(view, draft.SheetFallbackView)
+        c.sheet.client.values = AsyncMock(return_value=QODA_HEADER)
+        asyncio.run(c.freeze_from_sheet(inter(8103), view.ranking_id, view.ranking))
+        r = db.get_ranking_sync(view.ranking_id)
+        self.assertEqual((r["status"], r["source"]), ("frozen", "sheet"))
+        self.assertEqual([e["tag"] for e in c.frozen(r)[0]], ["A0", "A1"])
+        # Sheet mit Wahlen/Status eines Drafts wird abgelehnt
+        c2, i2 = cog(None), inter(8104)
+        c2.sheet.client.values = AsyncMock(return_value=rows[:1] + [["1", "5", "A0", "101", "done"]])
+        asyncio.run(draft.DraftCog.start.callback(c2, i2, day_in(12), "34"))
+        self.assertIn("still shows picks", i2.followup.send.await_args.args[0])
+        self.assertNotIn("view", i2.followup.send.await_args.kwargs)
+
+    def test_lead_days_must_stay_below_the_ranking_day(self):
+        c, i = cog(live()), inter(8105)
+        c.sheet.settings = {"draft_lead_days": 14}
+        asyncio.run(draft.DraftCog.start.callback(c, i, day_in(30), "35"))
+        self.assertIn("draft_lead_days", i.followup.send.await_args.args[0])
+
+
+class DueTests(unittest.TestCase):
+    def setUp(self):
+        db.init()
+
+    def plan(self, gid, season_in=20, ranking_in=-60):
+        now = time.time()
+        season = now + season_in * DAY
+        rid = db.create_ranking_sync(gid, "15", season, now + ranking_in, season - 10 * DAY, 9)
+        did = db.create_draft_sync(gid, "15", rk.when_of(season), [], begin_at=season - 10 * DAY)
+        db.update_draft_sync(did, ranking_id=rid)
+        return rid, did
+
+    def test_due_ranking_is_frozen_once(self):
+        c = cog(live())
+        rid, _did = self.plan(8201)
+        with forums():
+            asyncio.run(c.due_rankings(MagicMock(id=8201)))
+            self.assertEqual(db.get_ranking_sync(rid)["status"], "frozen")
+            c._admin.reset_mock()
+            asyncio.run(c.due_rankings(MagicMock(id=8201)))
+        c._admin.assert_not_awaited()
+
+    def test_not_due_yet_is_left_alone(self):
+        c = cog(live())
+        rid, _did = self.plan(8202, ranking_in=600)
+        asyncio.run(c.due_rankings(MagicMock(id=8202)))
+        self.assertEqual(db.get_ranking_sync(rid)["status"], "planned")
+
+    def test_stfc_down_retries_hourly_shifts_the_draft_and_pings_after_12_hours(self):
+        c = cog(None)
+        rid, did = self.plan(8203)
+        r0, d0 = db.get_ranking_sync(rid), db.get_draft_sync(did)
+        now = time.time()
+        asyncio.run(c.due_rankings(MagicMock(id=8203), now=now))
+        r1, d1 = db.get_ranking_sync(rid), db.get_draft_sync(did)
+        shift = r1["ranking_at"] - r0["ranking_at"]
+        self.assertAlmostEqual(r1["ranking_at"], now + draft.RANKING_DELAY_RETRY, delta=1)
+        self.assertAlmostEqual(d1["begin_at"] - d0["begin_at"], shift, delta=1)
+        self.assertAlmostEqual(r1["draft_at"] - r0["draft_at"], shift, delta=1)
+        c._admin.assert_not_awaited()
+        asyncio.run(c.due_rankings(MagicMock(id=8203), now=now + 1800))    # noch nicht wieder fällig
+        self.assertEqual(db.get_ranking_sync(rid)["ranking_at"], r1["ranking_at"])
+        late = r0["ranking_at"] + draft.RANKING_DELAY_PING + 1
+        asyncio.run(c.due_rankings(MagicMock(id=8203), now=late))
+        self.assertIn("12 h", c._admin.await_args.args[1])
+        self.assertTrue(c._admin.await_args.kwargs.get("ping"))
+        c._admin.reset_mock()
+        asyncio.run(c.due_rankings(MagicMock(id=8203), now=late + 3700))   # nächste Stunde: kein neuer Ping
+        c._admin.assert_not_awaited()
+        asyncio.run(c.due_rankings(MagicMock(id=8203), now=late + draft.RANKING_DELAY_PING + 1))
+        c._admin.assert_awaited_once()
+
+
+class LaunchTests(unittest.TestCase):
+    def setUp(self):
+        db.init()
+
+    def scheduled(self, gid, frozen=True):
+        c = cog(live())
+        season = time.time() + 10 * DAY
+        rid = db.create_ranking_sync(gid, "15", season, time.time() - DAY, time.time() - 60, 9)
+        if frozen:
+            with forums():
+                asyncio.run(c.freeze_season(MagicMock(id=gid), db.get_ranking_sync(rid), "auto"))
+        did = db.create_draft_sync(gid, "15", rk.when_of(season), [], begin_at=time.time() - 60)
+        db.update_draft_sync(did, ranking_id=rid)
+        c.load_map = AsyncMock(return_value=MagicMock())
+        c.reset_channels = AsyncMock(return_value=[])
+        c.kickoff = AsyncMock()
+        c._admin.reset_mock()
+        return c, rid, did
+
+    def test_launch_fills_slots_from_the_frozen_ranking(self):
+        c, rid, did = self.scheduled(8301)
+        asyncio.run(c.launch(MagicMock(id=8301), db.get_draft_sync(did)))
+        d = db.get_draft_sync(did)
+        slots = db.draft_slots_sync(did)
+        self.assertEqual([(s["rank"], s["tag"], s["count"]) for s in slots][:3],
+                         [(1, "A0", 5), (2, "A1", 5), (3, "A2", 5)])
+        self.assertEqual(len(slots), 8)
+        self.assertEqual((d["status"], d["qoda_a"], d["qoda_b"]), ("launching", "A0", "A1"))
+        c.kickoff.assert_awaited_once()
+
+    def test_launch_waits_an_hour_while_the_ranking_is_not_frozen(self):
+        c, _rid, did = self.scheduled(8302, frozen=False)
+        asyncio.run(c.launch(MagicMock(id=8302), db.get_draft_sync(did)))
+        d = db.get_draft_sync(did)
+        self.assertEqual(d["status"], "scheduled")
+        self.assertAlmostEqual(d["begin_at"], time.time() + draft.LAUNCH_WAIT, delta=5)
+        self.assertIn("not frozen", c._admin.await_args.args[1])
+        c.kickoff.assert_not_awaited()
+
+    def test_missing_qoda_holder_is_replaced_and_pair_ordered_by_rank(self):
+        c, rid, did = self.scheduled(8303)
+        db.update_ranking_sync(rid, qoda_a_id=602, qoda_b_id=600, qoda_hand=1)
+        c.bot.get_cog("RenameCog").pro.alliances = AsyncMock(return_value=live(skip={0}))   # A0 aufgelöst
+        plan = asyncio.run(c.start_plan_from(MagicMock(id=8303), db.get_ranking_sync(rid)))
+        self.assertEqual(plan["dropped"], ["A0"])
+        self.assertEqual((plan["a"], plan["b"]), ("A1", "A2"))           # A2 bleibt, A1 rückt nach, nach Rang
+
+    def test_fill_slots_only_once_and_only_while_launching(self):
+        did = db.create_draft_sync(8304, "15", "202701212000", [], begin_at=time.time() + 600)
+        self.assertFalse(db.fill_draft_slots_sync(did, [(1, "A0", 5)], None, None, []))
+        db.update_draft_sync(did, status="launching")
+        self.assertTrue(db.fill_draft_slots_sync(did, [(1, "A0", 5)], "A0", None, []))
+        self.assertFalse(db.fill_draft_slots_sync(did, [(1, "A1", 5)], None, None, []))
+        self.assertEqual([s["tag"] for s in db.draft_slots_sync(did)], ["A0"])
+        self.assertEqual(db.get_draft_sync(did)["a_choice"], "pending")
+
+
+class TransitionAndLockTests(unittest.TestCase):
+    def setUp(self):
+        db.init()
+
+    def test_old_scheduled_draft_and_old_ranking_time_are_retired_with_a_note(self):
+        c = cog(live())
+        did = db.create_draft_sync(8401, "15", "202701212000", [(1, "A0", 5)], begin_at=time.time() + DAY)
+        db.set_config_sync(8401, {"ranking_at": str(time.time() + DAY), "ranking_by": "9"})
+        asyncio.run(c.retire_old_plans(MagicMock(id=8401)))
+        self.assertEqual(db.get_draft_sync(did)["status"], "cancelled")
+        self.assertFalse(db.get_config_sync(8401).get("ranking_at"))
+        texts = " ".join(call.args[1] for call in c._admin.await_args_list)
+        self.assertIn("old way", texts)
+        self.assertIn("no longer applies", texts)
+
+    def test_new_style_plan_is_kept(self):
+        c = cog(live())
+        rid = db.create_ranking_sync(8402, "15", time.time() + 20 * DAY, time.time() + 6 * DAY, None, 9)
+        did = db.create_draft_sync(8402, "15", "202701212000", [], begin_at=time.time() + 10 * DAY)
+        db.update_draft_sync(did, ranking_id=rid)
+        asyncio.run(c.retire_old_plans(MagicMock(id=8402)))
+        self.assertEqual(db.get_draft_sync(did)["status"], "scheduled")
+
+    def test_refreeze_is_locked_once_the_selection_has_started(self):
+        c, i = cog(live()), inter(8403)
+        season = time.time() + 5 * DAY
+        rid = db.create_ranking_sync(8403, "15", season, season - 14 * DAY, None, 9)
+        with forums():
+            asyncio.run(draft.DraftCog.ranking.callback(c, i, "", ""))
+            self.assertIn("frozen again", i.followup.send.await_args.args[0])
+            db.create_draft_sync(8403, "15", rk.when_of(season), [(1, "A0", 5)])      # läuft
+            i2 = inter(8403)
+            asyncio.run(draft.DraftCog.ranking.callback(c, i2, "", ""))
+        self.assertIn("already started", i2.followup.send.await_args.args[0])
+        self.assertEqual(db.get_ranking_sync(rid)["status"], "frozen")
 
 
 if __name__ == "__main__":

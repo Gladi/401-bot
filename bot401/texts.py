@@ -293,24 +293,6 @@ T = {
     "draft_not_active": "ℹ️ This turn is over.",
     "draft_not_yours": "🔒 Only the Territory representative, Admiral or Vice Admiral of [{tag}] can do this.",
     "draft_stfc_down": "⚠️ stfc.pro is not reachable - please try again later.",
-    "draft_ranking_scheduled": "🗓️ Ranking scheduled for {when} ({rel}). The bot then writes it into the sheet "
-                               "(tab Territory Draft) and posts it in the admin channel. Cancel with "
-                               "`/draft ranking schedule:cancel`.",
-    "draft_ranking_replaced": "The earlier plan for {when} is replaced.",
-    "draft_ranking_unscheduled": "🗑️ The scheduled ranking was cancelled.",
-    "draft_ranking_none": "ℹ️ No ranking is scheduled.",
-    "draft_ranking_bad_date": "⚠️ Please write the time like 2027-01-07 13:00 (or 07.01.2027 13:00), in UTC - or only "
-                              "the date for 13:00 UTC. `cancel` removes the plan.",
-    "draft_ranking_past": "⚠️ This time has already passed.",
-    "draft_log_ranking_scheduled": "🗓️ Ranking from stfc.pro scheduled for {when} ({user}).",
-    "draft_log_ranking_unscheduled": "🗑️ Scheduled ranking for {when} cancelled ({user}).",
-    "draft_log_ranking_busy": "⚠️ Scheduled ranking skipped - a territory selection is running, the sheet was not "
-                              "changed.",
-    "draft_log_ranking_retry": "⚠️ Scheduled ranking: stfc.pro is not reachable - next try at {when}.",
-    "draft_log_ranking_done": "📊 Scheduled ranking written to the sheet ({n} eligible alliances, by power on "
-                              "stfc.pro; planned by {user}). Please check it before /draft start:\n{top}",
-    "draft_ranking_done": "✅ Ranking proposal written to the sheet ({n} eligible alliances, by power on stfc.pro). "
-                          "Please check it before /draft start:\n{top}",
     "draft_bad_date": "⚠️ Please write dates like 2026-12-24 (or 24.12.2026) - without a time. The season starts at "
                       "20:00 UTC, a scheduled selection at 12:00 UTC.",
     "draft_start_past": "⚠️ draft_start (12:00 UTC) has already passed - leave it empty to start right away.",
@@ -536,6 +518,39 @@ T = {
     "rank_log_late": "Note: ranking taken later than 14 days before season start (rule 2.2.2).",
     "rank_source_auto": "on schedule", "rank_source_late": "taken when planning", "rank_source_manual": "/draft ranking",
     "rank_source_sheet": "from the sheet",
+    "rank_locked": "The selection for season **{season}** has already started - its ranking can no longer be replaced.",
+    "rank_done": "✅ Ranking for season **{season}** frozen again ({n} alliances):",
+    "rank_need_start": "No season is planned yet - please give the season start (`season_start`).",
+    "rank_lead_days": "The setting \"draft_lead_days\" must be between 1 and 13 days (the ranking is taken 14 days "
+                      "before the season start).",
+    "rank_season_past": "This season start is already over.",
+    "rank_name_taken": "Season **{season}** already has a ranking - please choose another name.",
+    "rank_plan": "**Season {season}** starts {start}.\n📊 {ranking}\n🗺️ Territory selection starts {draft} "
+                 "({days} days before, rule 1.3.4).\nNothing is created until you click \"Plan\".",
+    "rank_plan_ranking": "Ranking from stfc.pro: {when} (14 days before, rule 2.2.2).",
+    "rank_plan_frozen": "Ranking already frozen: {when}.",
+    "rank_btn_plan": "Plan", "rank_btn_name": "Season name", "rank_btn_sheet": "Use sheet ranking",
+    "rank_planned": "✅ Planned. The territory selection starts {draft}.",
+    "rank_log_planned": "🗓️ Season **{season}** planned by {user}: season start {start} · ranking {ranking} · "
+                        "territory selection {draft}.",
+    "rank_sheet_is_draft": "stfc.pro cannot be reached and the sheet still shows picks or a status from a selection - "
+                           "it cannot be used as the ranking. Please try again later.",
+    "rank_sheet_offer": "⚠️ stfc.pro cannot be reached. Use the ranking from the sheet for season **{season}** "
+                        "instead? Please check it:",
+    "rank_gone": "This ranking no longer exists or was replaced.",
+    "rank_sheet_taken": "✅ Ranking taken from the sheet. Run /draft start again to continue.",
+    "rank_log_sheet": "📄 Ranking for season **{season}** taken from the sheet by {user} ({n} alliances) because "
+                      "stfc.pro could not be reached. No member lists were saved.",
+    "rank_log_delayed": "⚠️ Ranking for season **{season}** still not taken: stfc.pro has not answered for {hours} h. "
+                        "Next try {when}; the territory selection start moves by the same time.",
+    "rank_log_old_plan": "The planned selection for season **{season}** was made in the old way and was cancelled. "
+                         "Please plan it again with /draft start (only the season start is needed now).",
+    "rank_log_old_ranking_at": "The old ranking time {when} no longer applies - the ranking is now taken automatically "
+                               "14 days before the season start.",
+    "rank_log_start_waits": "⚠️ The territory selection for season **{season}** is due, but its ranking is not frozen "
+                            "yet. Next try {when}.",
+    "rank_log_start_changes": "Start of season **{season}** from the frozen ranking - left out: {dropped} · "
+                              "renamed: {renamed}.",
     "draft_log_fewer": "[{tag}] took fewer territories than allowed: {n} of {count} (confirmed twice by {user}).",
     "draft_log_short": "[{tag}] confirmed a pick after which not every following alliance can get its full number "
                        "({user}).",

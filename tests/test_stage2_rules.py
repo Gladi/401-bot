@@ -178,7 +178,7 @@ class WatchTests(unittest.TestCase):
         db.add_rule_version_sync(gid, "territory", rl.dumps(blocks()), 1, "import from #territory")
         run_cog(cog, channel, role, cog.watch(guild, "territory"))
         season = time.time() + 30 * DAY
-        db.set_config_sync(gid, {"ranking_at": str(season - 14 * DAY)})
+        db.create_ranking_sync(gid, "15", season, season - 14 * DAY, season - 10 * DAY, None)   # geplante Season
         pid = self._vote(gid, time.time() - 3 * DAY)
         run_cog(cog, channel, role, cog.new_version(guild, "territory",
                                                     blocks(TEXT.replace("2* or higher", "1* or higher")), None,
@@ -196,7 +196,7 @@ class WatchTests(unittest.TestCase):
         db.add_rule_version_sync(gid, "territory", rl.dumps(blocks()), 1, "import from #territory")
         run_cog(cog, channel, role, cog.watch(guild, "territory"))
         season = time.time() + 10 * DAY
-        db.set_config_sync(gid, {"ranking_at": str(season - 14 * DAY)})
+        db.create_ranking_sync(gid, "15", season, season - 14 * DAY, season - 10 * DAY, None)   # geplante Season
         pid = self._vote(gid, time.time() - 3 * DAY)
         version, _ok, _t = run_cog(cog, channel, role, cog.new_version(
             guild, "territory", blocks(TEXT.replace("up to 16 hours", "up to 12 hours")), None, f"vote #{pid}: P"))

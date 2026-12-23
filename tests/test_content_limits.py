@@ -44,7 +44,7 @@ class Content2000LimitTests(unittest.TestCase):
                 [f"bad_rank_{i}", f"Alliance {i}", f"AL{i:02d}"] for i in range(1, 41)
             ]
             scog.client = MagicMock()
-            scog.client.values = AsyncMock(side_effect=[bad_rows, [sheets.HEADERS[sheets.QODA]]])
+            scog.client.values = AsyncMock(side_effect=[bad_rows])
             dcog.bot.get_cog = MagicMock(return_value=scog)
 
             sent = []
@@ -55,7 +55,7 @@ class Content2000LimitTests(unittest.TestCase):
                 response=SimpleNamespace(defer=AsyncMock(), send_message=AsyncMock()),
                 followup=SimpleNamespace(send=AsyncMock(side_effect=lambda msg, **kw: sent.append(msg))),
             )
-            await draft_mod.DraftCog.start.callback(dcog, inter, "15", "2027-02-01", "")
+            await dcog.offer_sheet_fallback(inter, {"id": 1, "season": "15"})   # Rückfall bei stfc.pro-Ausfall
             self.assertEqual(len(sent), 1)
             msg = sent[0]
             self.assertLessEqual(len(msg), 2000, f"draft_sheet_errors len={len(msg)} > 2000")

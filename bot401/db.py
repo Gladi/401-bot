@@ -1826,6 +1826,37 @@ def draft_started_for_sync(guild_id: int, start_date: str, statuses) -> bool:
                             (guild_id, start_date, *statuses)).fetchone() is not None
 
 
+def draft_seasons_sync(guild_id: int) -> List[str]:
+    with _conn() as conn:
+        return [r[0] for r in conn.execute("SELECT DISTINCT season FROM drafts WHERE guild_id = ?", (guild_id,))]
+
+
+def scheduled_draft_for_sync(ranking_id: int) -> Optional[dict]:
+    """Der geplante (noch nicht gestartete) Draft zu einem Ranking-Datensatz."""
+    with _conn() as conn:
+        row = _row(conn).execute("SELECT * FROM drafts WHERE ranking_id = ? AND status = 'scheduled' "
+                                 "ORDER BY id DESC LIMIT 1", (ranking_id,)).fetchone()
+        return dict(row) if row else None
+
+
+def fill_draft_slots_sync(draft_id: int, slots: List[Tuple[int, str, int]], qoda_a: Optional[str],
+                          qoda_b: Optional[str], initial_ranking: List[dict]) -> bool:
+    """Geplanter Draft ohne Plätze startet (2.3): Plätze, Qoda A/B und Startrangliste aus dem eingefrorenen Ranking -
+    in einer Transaktion und nur, solange der Draft "launching" ist und noch keine Plätze hat."""
+    with _conn() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute("SELECT status FROM drafts WHERE id = ?", (draft_id,)).fetchone()
+        if row is None or row[0] != "launching" or conn.execute(
+                "SELECT 1 FROM draft_slots WHERE draft_id = ? LIMIT 1", (draft_id,)).fetchone():
+            return False
+        conn.execute("UPDATE drafts SET qoda_a = ?, qoda_b = ?, a_choice = ?, b_choice = ?, initial_ranking = ? "
+                     "WHERE id = ?", (qoda_a, qoda_b, "pending" if qoda_a else "none",
+                                      "pending" if qoda_b else "none", json.dumps(initial_ranking), draft_id))
+        conn.executemany("INSERT INTO draft_slots (draft_id, rank, tag, count) VALUES (?, ?, ?, ?)",
+                         [(draft_id, r, tag, c) for r, tag, c in slots])
+        return True
+
+
 # ----------------- Ranking-Datensatz je Season (2.3) -----------------
 RANKING_FIELDS = {"season", "season_start", "ranking_at", "draft_at", "status", "taken_at", "source", "entries",
                   "rosters", "missing_rosters", "rule_values", "value_sources", "qoda_a_id", "qoda_b_id", "qoda_hand",
@@ -1936,6 +1967,9 @@ rule_versions_full = _async(rule_versions_full_sync)
 proposal_vote_start = _async(proposal_vote_start_sync)
 season_dates = _async(season_dates_sync)
 draft_started_for = _async(draft_started_for_sync)
+draft_seasons = _async(draft_seasons_sync)
+scheduled_draft_for = _async(scheduled_draft_for_sync)
+fill_draft_slots = _async(fill_draft_slots_sync)
 create_ranking = _async(create_ranking_sync)
 get_ranking = _async(get_ranking_sync)
 season_ranking = _async(season_ranking_sync)

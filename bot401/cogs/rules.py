@@ -36,7 +36,6 @@ LANG_CHOICES = [app_commands.Choice(name=n, value=v) for v, n in
 RETRY = 3600                    # fehlgeschlagene Übersetzung frühestens nach einer Stunde erneut
 ARCHIVE_TAG = "Rules"
 DAY = 86400
-RANKING_BEFORE = 14 * DAY       # Regel 2.2.2 (fest im Code, 2.1)
 STARTED = ("launching", "qoda", "running", "paused", "done", "failed")
 
 
@@ -309,17 +308,15 @@ class RulesCog(commands.GroupCog, group_name="rules", group_description="Rule se
 
     # ---------- Regelwerte (2.1) und Gültigkeit (2.4) ----------
     async def season_estimate(self, guild_id: int) -> Optional[float]:
-        """Season-Start (2.4): aus der geplanten/laufenden Gebietswahl; sonst Ranking-Termin + 14 Tage; sonst letzter
-        Season-Start + 12 Wochen. None = nichts bekannt."""
+        """Season-Start (2.4): aus der geplanten/laufenden Gebietswahl; sonst aus einem offenen Ranking-Datensatz
+        (2.3); sonst letzter Season-Start + 12 Wochen. None = nichts bekannt."""
         current, last = await db.season_dates(guild_id)
         if current and (ts := when_ts(current)):
             return ts
-        config = await db.get_config(guild_id)
-        try:
-            if config.get("ranking_at"):
-                return float(config["ranking_at"]) + RANKING_BEFORE
-        except ValueError:
-            pass
+        starts = [r["season_start"] for r in await db.open_rankings(guild_id)
+                  if r.get("season_start") and r["season_start"] > time.time()]
+        if starts:
+            return min(starts)
         if last and (ts := when_ts(last)):
             return rv.next_season(ts, time.time())
         return None

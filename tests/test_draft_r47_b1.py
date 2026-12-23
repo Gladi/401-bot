@@ -3,13 +3,14 @@ wird NICHT gestrichen!), unveränderliche initial_ranking gegen missed()-Tausch 
 player_id in Bot-DB, nicht im Sheet) – rein offline, nur erfundene Kürzel (ALP, BRV, CRN, DLT, BRV2)."""
 import asyncio
 import json
+import time
 import unittest
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import _testenv  # noqa: F401
 
 from bot401 import db, stfc  # noqa: E402
-from bot401.cogs import draft  # noqa: E402
+from bot401.cogs import draft, draft_ranking  # noqa: E402
 from test_draft_amend_hardening import make_cog, make_interaction, setup_running_draft  # noqa: E402
 
 
@@ -40,35 +41,28 @@ class IdentitySnapshotAndRankingR47Tests(unittest.TestCase):
         cog.bot.get_cog = MagicMock(side_effect=lambda name: (
             fake_sheet if name == "SheetCog" else fake_rename if name == "RenameCog" else None
         ))
-        with patch.object(draft, "forum_map", return_value={"ALP": 1, "BRV": 2, "CRN": 3, "DLT": 4}):
-            rows = asyncio.run(cog.write_ranking(MagicMock(id=791)))
-        self.assertEqual([r[2] for r in rows], ["ALP", "BRV", "CRN", "DLT"])
+        fake_sheet.client.values = AsyncMock(return_value=[["Season", "Alliance A", "Alliance B", "Passed", "Note"]])
+        cog._admin = AsyncMock()
+        cog._fetch_rosters = AsyncMock(return_value={})
+        season = time.time() + 20 * 86400
+        rid = db.create_ranking_sync(791, "15", season, season - 14 * 86400, None, 900)
+        with patch.object(draft_ranking, "forum_map", return_value={"ALP": 1, "BRV": 2, "CRN": 3, "DLT": 4}):
+            frozen = asyncio.run(cog.freeze_season(MagicMock(id=791), db.get_ranking_sync(rid), "auto"))
+        self.assertEqual([e["tag"] for e in cog.frozen(frozen)[0]], ["ALP", "BRV", "CRN", "DLT"])
         self.assertEqual(db.alliance_id_map_sync()["BRV"], 1002)
 
-        # 2) Bis zum /draft start benennt sich BRV (ID 1002) in BRV2 um, und CRN (ID 1003) löst sich auf!
-        fake_sheet.client.values = AsyncMock(side_effect=lambda tab: (
-            [["Rank", "Territories", "Alliance", "Picks", "Status"],
-             ["1", "5", "ALP", "", ""],
-             ["2", "5", "BRV", "", ""],
-             ["3", "5", "CRN", "", ""],
-             ["4", "4", "DLT", "", ""]]
-            if tab == "Territory Draft"
-            else [["Season", "Alliance A", "Alliance B", "Passed", "Note"]]
-        ))
+        # 2) Bis zum Draftstart benennt sich BRV (ID 1002) in BRV2 um, und CRN (ID 1003) löst sich auf!
         fake_rename.pro.alliances = AsyncMock(return_value={
             "ALP": _alliance(1001, "ALP", "Alpha", 4000),
             "BRV2": _alliance(1002, "BRV2", "Bravo Renamed", 3100),  # gleiche stfc_id 1002!
             "DLT": _alliance(1004, "DLT", "Delta", 1000),
         })
-
-        inter = make_interaction(791, 900, admin=True)
-        asyncio.run(draft.DraftCog.start.callback(cog, inter, "15", "2027-02-01"))
-        view = inter.followup.send.call_args.kwargs["view"]
+        plan = asyncio.run(cog.start_plan_from(MagicMock(id=791), frozen))
         # BRV2 bleibt auf Rang 2 erhalten (NICHT gestrichen!), CRN fliegt raus, DLT rückt auf Rang 3 (5 Gebiete)
-        self.assertEqual(view.plan["slots"], [(1, "ALP", 5), (2, "BRV2", 5), (3, "DLT", 5)])
-        self.assertEqual(view.plan["dropped"], ["CRN"])
-        self.assertEqual(view.plan["renamed"], [("BRV", "BRV2")])
-        self.assertEqual([(e["rank"], e["tag"], e["stfc_id"]) for e in view.plan["initial_ranking"]],
+        self.assertEqual(plan["slots"], [(1, "ALP", 5), (2, "BRV2", 5), (3, "DLT", 5)])
+        self.assertEqual(plan["dropped"], ["CRN"])
+        self.assertEqual(plan["renamed"], [("BRV", "BRV2")])
+        self.assertEqual([(e["rank"], e["tag"], e["stfc_id"]) for e in plan["initial_ranking"]],
                          [(1, "ALP", 1001), (2, "BRV2", 1002), (3, "DLT", 1004)])
 
     def test_capture_snapshot_and_initial_ranking_survive_slot_swaps_and_outage(self):
