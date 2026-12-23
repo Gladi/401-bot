@@ -29,6 +29,17 @@ PANELS = {
 }
 
 
+# Guide-Sprachzeile auf den Mitglieder-Panels (Paket 1.3; wie auf den Info-Karten): Panel -> Abschnitt der Anleitung
+GUIDE = "https://401.gladi.de/guide"
+GUIDE_LANGS = ("en", "de", "fr", "es", "it", "ru")
+GUIDE_ANCHOR = {"verify": "verification", "name": "verification", "report": "roe-reports",
+                "roe": "roe-confirmation", "senate": "senate", "admiral": "senate"}
+
+
+def guide_line(anchor: str) -> str:
+    return "🌐 Guide: " + " · ".join(f"[{code.upper()}]({GUIDE}?lang={code}#{anchor})" for code in GUIDE_LANGS)
+
+
 # Panels, die jeder sieht und die Mitglieder aller Sprachen ansprechen: Text in allen Server-Sprachen untereinander
 # (der Button bleibt englisch; alles nach dem Klick erscheint in der Discord-Sprache der Person)
 MULTILINGUAL = {"verify", "name"}
@@ -72,6 +83,8 @@ def panel_message(kind: str):
     for extra, _label, _emoji in EXTRA.get(kind, []):
         view.add_item(PanelButton(kind, extra))
     description = multi(text) if kind in MULTILINGUAL else t(text)
+    if kind in GUIDE_ANCHOR:
+        description = f"{description}\n\n{guide_line(GUIDE_ANCHOR[kind])}"
     return discord.Embed(title=t(title), description=description, color=color), view
 
 

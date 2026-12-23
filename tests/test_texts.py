@@ -113,7 +113,7 @@ class LanguageTest(unittest.TestCase):
             for lang in LANGS[1:]:
                 self.assertIn(tl(lang, PANELS[kind][2]), embed.description)
         embed, _view = panel_message("report")                          # andere Panels bleiben englisch
-        self.assertEqual(embed.description, T[PANELS["report"][2]])
+        self.assertTrue(embed.description.startswith(T[PANELS["report"][2]]))   # + Guide-Zeile (Paket 1.3)
         self.assertTrue(multi("panel_name_text").startswith(T["panel_name_text"]))
 
     def test_ticket_text_in_both_languages(self):

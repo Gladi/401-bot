@@ -35,7 +35,7 @@ from bot401 import access, db, locks, logs, sheets, stfc, suggest, territory as 
 from bot401.cogs.setup import _channel, _role, admin_channel, forum_map
 from bot401.cogs.verify import is_admin
 from bot401.texts import lang_of, t, tl, tu
-from bot401.util import SafeView, guarded, loop_safe
+from bot401.util import MAX_MESSAGE, SafeView, fit as _fit, fit_lines, guarded, loop_safe
 
 log = logging.getLogger("bot401.draft")
 
@@ -55,13 +55,6 @@ MERGE_SHRINK_MAX = 5             # fehlend oder <= 5 Spieler -> Fusionskandidat
 # Schalter 1 (b3/b4): aus = Auflösungen und Fusionen nur erkennen und melden, nie automatisch ausführen (auch nicht
 # über Flush oder /draft resume). Geht mit Paket 4 an; aufgestaute Ereignisse werden dann vor der Ausführung frisch geprüft.
 AUTO_HEALTH_ACTIONS = False
-MAX_MESSAGE = 2000      # Discord: längste Nachricht
-
-
-def _fit(text: str, limit: int = MAX_MESSAGE) -> str:
-    """Auf Discords Grenze kürzen (sonst lehnt Discord die ganze Antwort ab)."""
-    return text if len(text) <= limit else text[:limit - 1] + "…"
-
 
 def _fit_errors(template_key: str, lines: List[str], limit: int = MAX_MESSAGE) -> str:
     """Kopfzeile behalten, Fehlerliste zeilenweise auf <= limit kürzen (keine halbe Zeile, mit '… and N more')."""
@@ -1042,7 +1035,8 @@ class DraftCog(commands.GroupCog, group_name="draft", group_description="Territo
         picks = set(kept_tags)
         plan = dict(timing, season=season, slots=slots, dropped=dropped, renamed=renamed,
                     initial_ranking=initial, a=a if a in picks else None, b=b if b in picks else None)
-        await interaction.followup.send(self.preview_text(plan), view=StartView(self, interaction.user.id, plan),
+        await interaction.followup.send(fit_lines(self.preview_text(plan).split("\n")),
+                                        view=StartView(self, interaction.user.id, plan),
                                         ephemeral=True)
 
     async def check_ranking_live(self, entries: List[Tuple[str, Optional[int]]]
@@ -2289,8 +2283,10 @@ class DraftCog(commands.GroupCog, group_name="draft", group_description="Territo
         errors, hints = self.map.validate(picks, slot["count"], taken, slot["qoda"], qoda_taken, strict=strict,
                                           reach=reach)
         if errors:
+            lang = lang_of(interaction.locale)
             await interaction.followup.send(_fit(tu(interaction, "draft_invalid", names=self.map.names(picks) or "–",
-                                                   errors="\n".join(f"❌ {e}" for e in errors))), ephemeral=True)
+                                                   errors="\n".join(f"❌ {tt.tr_msg(e, lang)}" for e in errors))),
+                                            ephemeral=True)
             return
         lonely = self.map.lonely_t1(taken, set(picks))
         stranded = [] if strict else self.map.stranded(taken, set(picks), reach)
@@ -2309,7 +2305,8 @@ class DraftCog(commands.GroupCog, group_name="draft", group_description="Territo
             embed.add_field(name=tu(interaction, "draft_isolates_title"), value=tu(interaction, "draft_stranded_warning",
                                                                     names=self.map.names(stranded)), inline=False)
         if hints:
-            embed.add_field(name=tu(interaction, "draft_hints"), value="\n".join(f"💡 {h}" for h in hints)[:1024], inline=False)
+            embed.add_field(name=tu(interaction, "draft_hints"), value=fit_lines([f"💡 {tt.tr_msg(h, lang_of(interaction.locale))}" for h in hints], 1024),
+                            inline=False)
         embed.set_image(url="attachment://map.png")
         file = await self.image(slots, picks, extra=(slot["tag"], slot["rank"] - 1, picks))
         await interaction.followup.send(embed=embed, file=file, ephemeral=True,
@@ -2339,7 +2336,8 @@ class DraftCog(commands.GroupCog, group_name="draft", group_description="Territo
                                                                                                  reach))
             if errors or not set(warn) <= set(isolates) or \
                     (not short_ok and await self.shortfall(draft, slots, rank, picks)):   # Stand hat sich geändert
-                await interaction.followup.send("\n".join(f"❌ {e}" for e in errors) or tu(interaction, "draft_recheck"),
+                await interaction.followup.send(fit_lines([f"❌ {tt.tr_msg(e, lang_of(interaction.locale))}"
+                                                           for e in errors]) or tu(interaction, "draft_recheck"),
                                                 ephemeral=True)
                 return
             await db.update_slot(draft_id, rank, status="done", picks=json.dumps(picks), picked_at=time.time(),

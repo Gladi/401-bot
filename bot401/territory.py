@@ -23,7 +23,28 @@ from dataclasses import dataclass
 from typing import Dict, FrozenSet, Iterable, List, Optional, Sequence, Set, Tuple
 from urllib.parse import parse_qs, quote, unquote, urlparse
 
+from bot401.texts import T as _T, tl as _tl
+
 SITE = "https://territory.lol"
+
+
+class Msg(str):
+    """Prüfmeldung: verhält sich wie der englische Text (Admins, Logs, Vergleiche), trägt aber Schlüssel und Werte,
+    damit Mitglieder sie in ihrer Sprache sehen (Paket 1.2): msg.tr(lang)."""
+
+    def __new__(cls, key: str, **kw):
+        obj = super().__new__(cls, _T[key].format(**kw))
+        obj.key, obj.kw = key, kw
+        return obj
+
+    def tr(self, lang: str) -> str:
+        return _tl(lang, self.key, **self.kw)
+
+
+def tr_msg(msg, lang: str) -> str:
+    """Meldung in der Sprache lang (fremde Texte bleiben, wie sie sind)."""
+    return msg.tr(lang) if isinstance(msg, Msg) else str(msg)
+
 DATA_FILES = {"static": "data/static_eu.json", "coords": "data/map_coords.json", "meta": "data/meta.json",
               "systems": "data/system_data.json", "materials": "data/materials.json"}
 ISOGENITE = {"498024899": 1, "1136209286": 2, "288537760": 3}   # 1⇴/2⇴/3⇴ Raw Isogenite - zählt für die Wahl
@@ -228,31 +249,32 @@ class TerritoryMap:
         picks = list(dict.fromkeys(picks))
         chosen = set(picks)
         if len(picks) != count:
-            errors.append(f"You need exactly {count} territories (you named {len(picks)}).")
+            errors.append(Msg("terr_count", count=count, n=len(picks)))
         busy = sorted(chosen & taken)
         if busy:
-            errors.append(f"Already taken: {self.names(busy)}.")
+            errors.append(Msg("terr_taken", names=self.names(busy)))
         blocked = sorted(chosen - self.selectable)
         if blocked:
-            errors.append(f"{self.names(blocked)} cannot be chosen (tutorial zone).")
+            errors.append(Msg("terr_tutorial", names=self.names(blocked)))
         if chosen and not any(self.territories[t].tier == 1 for t in chosen):
-            errors.append("Your selection needs at least one Tier 1 territory.")
+            errors.append(Msg("terr_need_t1"))
         if not self.connected(chosen):
-            errors.append("Your territories must be connected to each other.")
+            errors.append(Msg("terr_connected"))
         q, n = self.tid("Qoda"), self.tid(QODA_B_FIXED)
         pair = {self.tid(x) for x in QODA_A_SECOND}
         if qoda == "A":
             if q not in chosen or len(chosen & pair) != 1:
-                errors.append("Alliance A (rule 3.5.2): take Qoda and exactly one of Framtid or Duportas.")
+                errors.append(Msg("terr_qoda_a"))
             if n in chosen:
-                errors.append(f"{QODA_B_FIXED} is reserved for Alliance B (rule 3.5.3).")
+                errors.append(Msg("terr_nujord_reserved", nujord=QODA_B_FIXED))
         elif qoda == "B":
             rest = pair - set(qoda_taken)
             if n not in chosen or not rest <= chosen or len(chosen & pair) != len(rest):
-                errors.append(f"Alliance B (rule 3.5.3): take {QODA_B_FIXED} and {self.names(rest) or 'the remaining one of Framtid/Duportas'}.")
+                errors.append(Msg("terr_qoda_b", nujord=QODA_B_FIXED, rest=self.names(rest)) if self.names(rest)
+                              else Msg("terr_qoda_b_any", nujord=QODA_B_FIXED))
         new_isolated = self.isolated(taken | chosen, reach) - self.isolated(taken, reach)
         if strict and new_isolated and not errors:
-            errors.append(f"Rule 4.2: {self.names(new_isolated)} would be left isolated - nobody could claim it.")
+            errors.append(Msg("terr_isolated", names=self.names(new_isolated)))
         if not errors:
             hints += self.hints(taken, chosen)
             # Keine Einnahme-Reihenfolge nach Tiers mehr (To-do 33, Nutzer 2026-12-18): im Spiel reicht T1 + zusammenhängend.
@@ -283,7 +305,7 @@ class TerritoryMap:
             before = terr.neighbors & free_before
             if len(ways) == 1 and len(before) > 1:
                 only = next(iter(ways))
-                out.append(f"{terr.name} can then only be claimed together with {self.territories[only].name}.")
+                out.append(Msg("terr_hint_only_with", name=terr.name, other=self.territories[only].name))
         return out
 
     def max_possible(self, count: int, taken: Set[str], strict: bool = True, reach: Optional[int] = None) -> int:

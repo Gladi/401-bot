@@ -25,7 +25,7 @@ from discord.ext import commands, tasks
 from bot401 import db, sheets, stfc
 from bot401.cogs.setup import admin_channel
 from bot401.texts import t
-from bot401.util import loop_safe
+from bot401.util import fit_lines, loop_safe
 
 log = logging.getLogger("bot401.sheet")
 RANKING_AT = dt.time(13, 0, tzinfo=dt.timezone.utc)   # stfc.pro hatte am 2026-12-14 den Stand 12:20 UTC
@@ -339,7 +339,7 @@ class SheetCog(commands.Cog):
             await interaction.response.send_message(t("admin_only"), ephemeral=True)
             return
         await interaction.response.defer(ephemeral=True, thinking=True)
-        await interaction.followup.send(await self.sync(), ephemeral=True)
+        await interaction.followup.send(fit_lines((await self.sync()).split("\n")), ephemeral=True)
 
 
 async def setup(bot: commands.Bot):

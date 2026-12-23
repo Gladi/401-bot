@@ -25,7 +25,7 @@ from bot401 import access, db, logs, names, sheets, stfc
 from bot401.cogs.setup import _channel, _role, admin_channel
 from bot401.panels import HANDLERS, PanelButton
 from bot401.texts import lang_of, t, tl, tu
-from bot401.util import MAX_UPLOAD_BYTES, SafeView, guarded, loop_safe, plain
+from bot401.util import MAX_UPLOAD_BYTES, SafeView, fit_lines, guarded, loop_safe, plain
 
 log = logging.getLogger("bot401.verify")
 
@@ -399,7 +399,7 @@ class VerifyCog(commands.Cog):
             rename = self.bot.get_cog("RenameCog")
             if rename is not None:
                 await rename.leader_left(guild, member, None)
-        await interaction.followup.send("\n".join([reply] + problems), ephemeral=True,
+        await interaction.followup.send(fit_lines([reply] + problems), ephemeral=True,
                                         allowed_mentions=NONE_MENTIONS)
 
     @property

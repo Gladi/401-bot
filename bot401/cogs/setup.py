@@ -12,6 +12,7 @@ from discord import app_commands
 from discord.ext import commands
 
 from bot401 import db, settings as st
+from bot401.util import fit_lines
 from bot401.texts import t
 
 log = logging.getLogger("bot401.setup")
@@ -320,7 +321,7 @@ class SetupCog(commands.GroupCog, group_name="setup", group_description="Set up 
             lines.append(t("panels_posted", items=", ".join(posted)))
         if missing:
             lines.append(t("panels_missing", items=", ".join(missing)))
-        await interaction.followup.send("\n".join(lines), ephemeral=True)
+        await interaction.followup.send(fit_lines(lines), ephemeral=True)
 
 
 async def setup(bot: commands.Bot):

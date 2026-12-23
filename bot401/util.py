@@ -56,6 +56,33 @@ class SafeView(discord.ui.View):
         await send_error(interaction)
 
 
+MAX_MESSAGE = 2000                   # Discord: längste normale Nachricht
+
+
+def fit(text: str, limit: int = MAX_MESSAGE) -> str:
+    """Auf Discords Grenze kürzen (sonst lehnt Discord die ganze Nachricht ab)."""
+    return text if len(text) <= limit else text[:limit - 1] + "…"
+
+
+def fit_lines(lines, limit: int = MAX_MESSAGE, more: str = "… and {n} more") -> str:
+    """Zeilen verbinden und nur ganze Zeilen behalten; der Rest wird als '… and N more' gezählt."""
+    lines = [ln for ln in lines if ln is not None]
+    full = "\n".join(lines)
+    if len(full) <= limit:
+        return full
+    kept = []
+    for idx, line in enumerate(lines):
+        rest = len(lines) - idx - 1
+        cand = "\n".join(kept + [line] + ([more.format(n=rest)] if rest else []))
+        if len(cand) > limit:
+            break
+        kept.append(line)
+    if not kept:
+        return fit(full, limit)
+    dropped = len(lines) - len(kept)
+    return "\n".join(kept + ([more.format(n=dropped)] if dropped else []))
+
+
 EMBED_LIMIT = 5900                   # Sicherheitsabstand unter Discords 6000-Zeichen-Grenze je Embed
 
 

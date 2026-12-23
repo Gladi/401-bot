@@ -37,7 +37,7 @@ from bot401 import access, db, logs, names, settings as st, sheets, stfc
 from bot401.cogs.setup import _channel, forum_map
 from bot401.panels import HANDLERS
 from bot401.texts import lang_of, t, tl, tu
-from bot401.util import MAX_UPLOAD_BYTES, SafeView, guarded, loop_safe, plain
+from bot401.util import MAX_UPLOAD_BYTES, SafeView, fit_lines, guarded, loop_safe, plain
 
 log = logging.getLogger("bot401.reports")
 
@@ -115,7 +115,7 @@ class ReportModal(discord.ui.Modal):
                       [(f.filename, await f.read()) for f in uploads])
         warnings = await self.cog.check(draft, lang_of(interaction.locale))
         if warnings:
-            await interaction.followup.send("\n".join(warnings), view=ConfirmView(self.cog, interaction.user.id, draft),
+            await interaction.followup.send(fit_lines(warnings), view=ConfirmView(self.cog, interaction.user.id, draft),
                                             ephemeral=True)
             return
         await self.cog.create(interaction, draft)
