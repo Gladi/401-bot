@@ -31,7 +31,8 @@ import discord
 from discord import app_commands
 from discord.ext import commands, tasks
 
-from bot401 import access, db, locks, logs, ranking as rk, rule_values as rv, sheets, stfc, suggest, territory as tt
+from bot401 import access, db, locks, logs, ranking as rk, reminders, rule_values as rv, sheets, stfc, suggest, \
+    territory as tt
 from bot401.cogs.draft_ranking import RankCacheButton, RankingMixin, RankQodaButton
 from bot401.cogs.setup import _channel, _role, admin_channel
 from bot401.cogs.verify import is_admin
@@ -1664,7 +1665,9 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
     CARD_POSTERS: Dict[str, str] = {}   # kind -> Name der Methode, die eine Karte (neu) postet: (guild, card) -> msg
 
     async def close_all_cards(self, guild: discord.Guild, draft_id: int, reason: str):
-        """cancel/restart/finish: alle offenen Register-Karten des Drafts schließen und ihre Knöpfe entfernen."""
+        """cancel/restart/finish: alle offenen Register-Karten des Drafts schließen und ihre Knöpfe entfernen; die
+        Erinnerungen des Drafts (Erinnerungshelfer 5.4) enden mit."""
+        await db.cancel_reminders(draft_id=draft_id)
         for card in await db.close_draft_cards(draft_id, reason):
             await self._strip_card(guild, card)
 
@@ -2906,6 +2909,10 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
                     await self.check_draft_health(guild, now=now_ts)
                 except Exception:  # noqa: BLE001 - in 6 h erneut
                     log.exception("Draft-Überwachung (Auflösung/Fusion) fehlgeschlagen")
+        try:
+            await reminders.run_due(self.bot)                     # Erinnerungshelfer 5.4 (alle Arten mit Handler)
+        except Exception:  # noqa: BLE001 - nächste Minute erneut
+            log.exception("Erinnerungen nicht verschickt")
         for draft in await db.due_drafts(time.time()):            # geplante Wahl (draft_start) ist fällig
             guild = self.bot.get_guild(draft["guild_id"])
             if guild:

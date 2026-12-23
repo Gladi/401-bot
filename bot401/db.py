@@ -179,6 +179,13 @@ CREATE TABLE IF NOT EXISTS admin_cards (
     revision INTEGER NOT NULL DEFAULT 0, data TEXT NOT NULL DEFAULT '{}', created_at REAL NOT NULL,
     closed_at REAL, closed_reason TEXT);
 CREATE INDEX IF NOT EXISTS admin_cards_open ON admin_cards (draft_id) WHERE status = 'open';
+CREATE TABLE IF NOT EXISTS reminders (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, guild_id INTEGER NOT NULL, kind TEXT NOT NULL, ref TEXT NOT NULL DEFAULT '',
+    draft_id INTEGER, base TEXT NOT NULL, start_at REAL NOT NULL, deadline REAL, steps TEXT NOT NULL DEFAULT '[]',
+    every INTEGER, sent INTEGER NOT NULL DEFAULT 0, next_at REAL, paused_at REAL,
+    status TEXT NOT NULL DEFAULT 'open', data TEXT NOT NULL DEFAULT '{}', messages TEXT NOT NULL DEFAULT '[]',
+    created_at REAL NOT NULL);
+CREATE INDEX IF NOT EXISTS reminders_due ON reminders (next_at) WHERE status = 'open';
 CREATE TABLE IF NOT EXISTS draft_events (
     draft_id INTEGER NOT NULL, seq INTEGER NOT NULL, kind TEXT NOT NULL, slot INTEGER, revision INTEGER NOT NULL,
     feasible INTEGER, created_at REAL NOT NULL,
@@ -1374,6 +1381,8 @@ def pause_draft_sync(draft_id: int, reason: str, now: Optional[float] = None) ->
         conn.execute("UPDATE drafts SET status = 'paused', paused_from = ?, pause_reasons = ?, paused_left = ?, "
                      "paused_remind = ?, qoda_remind_at = NULL WHERE id = ?",
                      (row["status"], json.dumps([reason]), left, remind, draft_id))
+        conn.execute("UPDATE reminders SET paused_at = ? WHERE draft_id = ? AND status = 'open' AND paused_at IS NULL",
+                     (now, draft_id))                   # 5.4: Draft-Pausen frieren nur Draft-Erinnerungen ein
         _event(conn, draft_id, f"pause:{reason}", None, _bump(conn, draft_id))
         return "paused"
 
@@ -1412,6 +1421,9 @@ def unpause_draft_sync(draft_id: int, reasons: Optional[List[str]] = None,
             qoda_remind = None if row["paused_remind"] is None else now + row["paused_remind"]
         conn.execute("UPDATE drafts SET status = ?, paused_from = NULL, pause_reasons = '[]', paused_left = NULL, "
                      "paused_remind = NULL, qoda_remind_at = ? WHERE id = ?", (target, qoda_remind, draft_id))
+        conn.execute("UPDATE reminders SET start_at = start_at + (? - paused_at), deadline = deadline + (? - paused_at), "
+                     "next_at = next_at + (? - paused_at), paused_at = NULL WHERE draft_id = ? AND paused_at IS NOT NULL",
+                     (now, now, now, draft_id))         # 5.4: alles um die Pausendauer verschieben
         _event(conn, draft_id, f"draft:{target}", None, _bump(conn, draft_id))
         return {"resumed": True, "to": target, "left": [], "changed": True}
 
@@ -1764,6 +1776,133 @@ def close_draft_cards_sync(draft_id: int, reason: str) -> List[dict]:
         conn.execute("UPDATE admin_cards SET status = 'closed', closed_at = ?, closed_reason = ? "
                      "WHERE draft_id = ? AND status = 'open'", (time.time(), reason, draft_id))
         return rows
+
+
+# ----------------- Erinnerungshelfer 5.4 (Stufe 2) -----------------
+def _reminder(row) -> dict:
+    out = dict(row)
+    for key, empty in (("steps", "[]"), ("data", "{}"), ("messages", "[]")):
+        out[key] = json.loads(out.get(key) or empty)
+    return out
+
+
+def create_reminder_sync(guild_id: int, kind: str, base: str, start_at: float, steps: List[int],
+                         deadline: Optional[float] = None, every: Optional[int] = None, ref: str = "",
+                         draft_id: Optional[int] = None, data: Optional[dict] = None,
+                         now: Optional[float] = None) -> int:
+    """Neue Erinnerung. Zeitpunkte, die beim Anlegen schon vorbei sind, entfallen (kein Nachholen). Ist der Draft
+    gerade pausiert, beginnt die Erinnerung eingefroren."""
+    from bot401 import reminders as rm
+    now = time.time() if now is None else now
+    all_times = rm.times(base, start_at, deadline, steps, every)
+    sent = sum(1 for x in all_times if x < now)
+    next_at = all_times[sent] if sent < len(all_times) else None
+    with _conn() as conn:
+        paused = None
+        if draft_id is not None:
+            row = conn.execute("SELECT status FROM drafts WHERE id = ?", (draft_id,)).fetchone()
+            paused = now if row and row[0] == "paused" else None
+        return conn.execute(
+            "INSERT INTO reminders (guild_id, kind, ref, draft_id, base, start_at, deadline, steps, every, sent, "
+            "next_at, paused_at, status, data, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (guild_id, kind, ref, draft_id, base, start_at, deadline, json.dumps([int(m) for m in steps]), every,
+             sent, next_at, paused, "open" if next_at is not None else "done", json.dumps(data or {}), now)).lastrowid
+
+
+def get_reminder_sync(reminder_id: int) -> Optional[dict]:
+    with _conn() as conn:
+        row = _row(conn).execute("SELECT * FROM reminders WHERE id = ?", (reminder_id,)).fetchone()
+        return _reminder(row) if row else None
+
+
+def due_reminders_sync(now: float, kinds: Optional[List[str]] = None) -> List[dict]:
+    query = "SELECT * FROM reminders WHERE status = 'open' AND paused_at IS NULL AND next_at <= ?"
+    args: list = [now]
+    if kinds:
+        query += f" AND kind IN ({', '.join('?' for _ in kinds)})"
+        args += list(kinds)
+    with _conn() as conn:
+        return [_reminder(r) for r in _row(conn).execute(query + " ORDER BY next_at", args)]
+
+
+def claim_reminder_sync(reminder_id: int, now: float) -> Optional[int]:
+    """Fällige Erinnerung atomar beanspruchen. Waren mehrere Schritte fällig (Bot war weg), zählt nur der letzte.
+    Rückgabe: Nummer des gesendeten Schritts (0, 1, ...) oder None (nicht fällig, pausiert, erledigt)."""
+    from bot401 import reminders as rm
+    with _conn() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        row = _row(conn).execute("SELECT * FROM reminders WHERE id = ?", (reminder_id,)).fetchone()
+        if row is None or row["status"] != "open" or row["paused_at"] is not None or row["next_at"] is None \
+                or row["next_at"] > now:
+            return None
+        rem = _reminder(row)
+        all_times = rm.times(rem["base"], rem["start_at"], rem["deadline"], rem["steps"], rem["every"],
+                             limit=rem["sent"] + len(rem["steps"]) + 1 + int((now - rem["start_at"]) // 60) + 1)
+        step = max(i for i, x in enumerate(all_times) if x <= now) if any(x <= now for x in all_times) else None
+        if step is None or step < rem["sent"]:
+            return None
+        next_at = all_times[step + 1] if step + 1 < len(all_times) else None
+        conn.execute("UPDATE reminders SET sent = ?, next_at = ?, status = ? WHERE id = ?",
+                     (step + 1, next_at, "open" if next_at is not None else "done", reminder_id))
+        return step
+
+
+def move_reminder_deadline_sync(reminder_id: int, deadline: float, now: Optional[float] = None) -> bool:
+    """Frist verschoben (z. B. /draft extend): Zeitpunkte neu setzen, nur künftige zählen."""
+    from bot401 import reminders as rm
+    now = time.time() if now is None else now
+    with _conn() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        row = _row(conn).execute("SELECT * FROM reminders WHERE id = ?", (reminder_id,)).fetchone()
+        if row is None or row["status"] not in ("open", "done"):
+            return False
+        rem = _reminder(row)
+        ref = row["paused_at"] if row["paused_at"] is not None else now   # pausiert: Stand bei Pausenbeginn
+        all_times = rm.times(rem["base"], rem["start_at"], deadline, rem["steps"], rem["every"])
+        sent = sum(1 for x in all_times if x < ref)
+        next_at = all_times[sent] if sent < len(all_times) else None
+        conn.execute("UPDATE reminders SET deadline = ?, sent = ?, next_at = ?, status = ? WHERE id = ?",
+                     (deadline, sent, next_at, "open" if next_at is not None else "done", reminder_id))
+        return True
+
+
+def cancel_reminders_sync(guild_id: Optional[int] = None, kind: Optional[str] = None, ref: Optional[str] = None,
+                          draft_id: Optional[int] = None) -> List[dict]:
+    """Erinnerungen beenden (Antwort da, Abstimmung vorbei, Draft beendet). Rückgabe: beendete Erinnerungen (mit
+    ihren Nachrichten zum Löschen)."""
+    conds, args = ["status IN ('open', 'done')"], []
+    for col, val in (("guild_id", guild_id), ("kind", kind), ("ref", ref), ("draft_id", draft_id)):
+        if val is not None:
+            conds.append(f"{col} = ?")
+            args.append(val)
+    if len(conds) == 1:
+        raise ValueError("cancel_reminders needs a filter")
+    where = " AND ".join(conds)
+    with _conn() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        rows = [_reminder(r) for r in _row(conn).execute(f"SELECT * FROM reminders WHERE {where}", args)]
+        conn.execute(f"UPDATE reminders SET status = 'cancelled', next_at = NULL WHERE {where}", args)
+        return rows
+
+
+def add_reminder_message_sync(reminder_id: int, channel_id: int, message_id: int):
+    """Mehrere Erinnerungsnachrichten je Erinnerung speichern (zum späteren Löschen)."""
+    with _conn() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute("SELECT messages FROM reminders WHERE id = ?", (reminder_id,)).fetchone()
+        if row is None:
+            return
+        msgs = json.loads(row[0] or "[]") + [[int(channel_id), int(message_id)]]
+        conn.execute("UPDATE reminders SET messages = ? WHERE id = ?", (json.dumps(msgs), reminder_id))
+
+
+create_reminder = _async(create_reminder_sync)
+get_reminder = _async(get_reminder_sync)
+due_reminders = _async(due_reminders_sync)
+claim_reminder = _async(claim_reminder_sync)
+move_reminder_deadline = _async(move_reminder_deadline_sync)
+cancel_reminders = _async(cancel_reminders_sync)
+add_reminder_message = _async(add_reminder_message_sync)
 
 
 open_card = _async(open_card_sync)
