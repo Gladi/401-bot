@@ -196,6 +196,8 @@ def _async(fn):
 
 
 MIGRATIONS = {                                           # neue Spalten in vorhandenen Tabellen
+    "rankings": {"monitor_at": "REAL", "monitor_pre": "INTEGER NOT NULL DEFAULT 0",   # W2: Überwachung bis zum Start
+                 "monitor_seen": "TEXT NOT NULL DEFAULT '[]'"},
     "members": {"missing_since": "REAL", "verified_by": "INTEGER",
                 "pronouns": "TEXT"},                                # she/her, he/him, they/them, any (To-do 4)
     "verifications": {"kind": "TEXT NOT NULL DEFAULT 'verify'",       # verify / name (manuelle Prüfung)
@@ -1860,7 +1862,8 @@ def fill_draft_slots_sync(draft_id: int, slots: List[Tuple[int, str, int]], qoda
 # ----------------- Ranking-Datensatz je Season (2.3) -----------------
 RANKING_FIELDS = {"season", "season_start", "ranking_at", "draft_at", "status", "taken_at", "source", "entries",
                   "rosters", "missing_rosters", "rule_values", "value_sources", "qoda_a_id", "qoda_b_id", "qoda_hand",
-                  "qoda_by", "excluded", "delayed_since", "delay_pinged_at", "card_message_id"}
+                  "qoda_by", "excluded", "delayed_since", "delay_pinged_at", "card_message_id", "monitor_at",
+                  "monitor_pre", "monitor_seen"}
 RANKING_OPEN = ("planned", "frozen")
 
 

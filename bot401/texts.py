@@ -565,6 +565,13 @@ T = {
     "rank_qoda_not_top": "⚠️ [{tag}] is not in the top {top} of the frozen ranking.",
     "rank_qoda_no_id": "⚠️ This alliance has no stfc.pro ID in the ranking - it cannot be set as Qoda here.",
     "rank_log_qoda_hand": "👑 Qoda for season **{season}** set by {user}: A [{a}] · B [{b}].",
+    "rank_log_monitor": "🔎 Check before the territory selection of season **{season}** (starts {start}):",
+    "rank_monitor_gone": "• [{tag}] is no longer listed on stfc.pro.",
+    "rank_monitor_merge": "• [{src}] seems to have merged into [{dst}] ({pct} % of its members).",
+    "rank_monitor_merge_new": "• {src} seem to have merged into the new alliance [{dst}].",
+    "rank_monitor_footer": "Nothing is changed now. At the start the bot leaves out alliances that are gone and the "
+                           "reserve moves up (rule 3.4).",
+    "rank_card_hint": "⚠️ {tags} seems to be gone. Unless you change it here, the start uses A [{a}] · B [{b}].",
     "rank_log_start_changes": "Start of season **{season}** from the frozen ranking - left out: {dropped} · "
                               "renamed: {renamed}.",
     "draft_log_fewer": "[{tag}] took fewer territories than allowed: {n} of {count} (confirmed twice by {user}).",

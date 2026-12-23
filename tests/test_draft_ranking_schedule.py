@@ -3,6 +3,7 @@ fälliges Ranking im Minutentakt (W4: stündlich erneut, Verschiebung, Ping nach
 Ranking, Übergang vom alten Ablauf (W6), Rückfall aufs Sheet, Sperre für /draft ranking nach dem Start."""
 import asyncio
 import datetime as dt
+import json
 import time
 import unittest
 from types import SimpleNamespace
@@ -374,6 +375,69 @@ class MovedSeasonTests(unittest.TestCase):
         self.assertEqual((r["status"], r["entries"], r["taken_at"]), ("frozen", before["entries"], before["taken_at"]))
         self.assertEqual(r["season_start"], plan["season_at"])
         self.assertIn("ranking kept", c._admin.await_args_list[-2].args[1])
+
+
+class MonitorTests(unittest.TestCase):
+    def setUp(self):
+        db.init()
+
+    def planned(self, gid, c, begin_in=3 * DAY):
+        season = time.time() + 12 * DAY
+        rid = db.create_ranking_sync(gid, "15", season, time.time() - DAY, season - 10 * DAY, 9)
+        with forums():
+            asyncio.run(c.freeze_season(MagicMock(id=gid), db.get_ranking_sync(rid), "auto"))
+        did = db.create_draft_sync(gid, "15", rk.when_of(season), [], begin_at=time.time() + begin_in)
+        db.update_draft_sync(did, ranking_id=rid)
+        c._admin.reset_mock()
+        c.bot.get_cog("RenameCog").pro.alliances.reset_mock()
+        return rid, did
+
+    def test_daily_check_reports_once_and_qoda_holder_gets_a_new_card(self):
+        c, ch = cog(live()), FakeChannel()
+        rid, _did = self.planned(8701, c)
+        now = time.time()
+        asyncio.run(c.monitor_rankings(MagicMock(id=8701), now=now))      # noch kein Tag seit dem Ranking
+        c.bot.get_cog("RenameCog").pro.alliances.assert_not_awaited()
+        c.bot.get_cog("RenameCog").pro.alliances = AsyncMock(return_value=live(skip={0, 4}))   # A0 (Qoda A), A4 weg
+        with patch.object(draft_ranking, "admin_channel", return_value=ch):
+            asyncio.run(c.monitor_rankings(MagicMock(id=8701), now=now + DAY + 1))
+        text = c._admin.await_args.args[1]
+        self.assertIn("[A0] is no longer listed", text)
+        self.assertIn("[A4] is no longer listed", text)
+        self.assertTrue(c._admin.await_args.kwargs["ping"])
+        self.assertIn("start uses A [A1] · B [A2]", ch.sent[-1].kw["embed"].description)
+        r = db.get_ranking_sync(rid)
+        self.assertEqual((r["qoda_a_id"], r["qoda_b_id"]), (600, 601))     # Datensatz unverändert (V8)
+        c._admin.reset_mock()
+        asyncio.run(c.monitor_rankings(MagicMock(id=8701), now=now + 2 * DAY + 2))   # gleiche Lage: still
+        c._admin.assert_not_awaited()
+
+    def test_one_hour_before_the_start_and_merge_detection(self):
+        c = cog(live())
+        rid, did = self.planned(8702, c, begin_in=1800)                  # Start in 30 Minuten
+        merged = live()
+        merged["A5"] = SimpleNamespace(alliance_id=605, tag="A5", name="x", power=1, players=2)
+        c.bot.get_cog("RenameCog").pro.alliances = AsyncMock(return_value=merged)
+        c._fetch_rosters = AsyncMock(side_effect=lambda _rc, ids: {i: ({6050} | {i * 10} if i == 603 else {i * 10})
+                                                                   for i in ids})
+        db.update_ranking_sync(rid, rosters=json.dumps({str(600 + i): [(600 + i) * 10] for i in range(8)}
+                                                       | {"605": [6050]}))
+        asyncio.run(c.monitor_rankings(MagicMock(id=8702)))
+        self.assertIn("[A5] seems to have merged into [A3]", c._admin.await_args.args[1])
+        self.assertFalse(c._admin.await_args.kwargs["ping"])
+        self.assertEqual(db.get_ranking_sync(rid)["monitor_pre"], 1)
+        c._admin.reset_mock()
+        asyncio.run(c.monitor_rankings(MagicMock(id=8702), now=time.time() + 700))
+        c._admin.assert_not_awaited()
+
+    def test_stfc_down_retries_later_without_message(self):
+        c = cog(live())
+        rid, _did = self.planned(8703, c)
+        c.bot.get_cog("RenameCog").pro.alliances = AsyncMock(return_value=None)
+        now = time.time() + DAY + 1
+        asyncio.run(c.monitor_rankings(MagicMock(id=8703), now=now))
+        c._admin.assert_not_awaited()
+        self.assertAlmostEqual(db.get_ranking_sync(rid)["monitor_at"], now - DAY + 3600, delta=1)
 
 
 if __name__ == "__main__":

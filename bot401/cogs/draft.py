@@ -2691,6 +2691,10 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
             except Exception:  # noqa: BLE001 - nächste Minute erneut
                 log.exception("Fälliges Ranking nicht eingefroren")
             try:
+                await self.monitor_rankings(guild)
+            except Exception:  # noqa: BLE001 - nächste Minute erneut
+                log.exception("Überwachung zwischen Ranking und Start fehlgeschlagen")
+            try:
                 await self._check_pending_restarts(guild, inline=False)
             except Exception:  # noqa: BLE001 - nächste Minute erneut
                 log.exception("Offene Neustart-Abstimmung nicht geprüft")

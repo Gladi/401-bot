@@ -21,6 +21,9 @@ from bot401.util import guarded
 
 log = logging.getLogger("bot401.draft")
 LATE_GRACE = 3600            # Ranking später als 1 h nach dem Termin (Regel 2.2.2) -> Hinweis im Admin-Log
+MONITOR_EVERY = 24 * 3600    # W2: zwischen Ranking und Start einmal täglich ...
+MONITOR_BEFORE = 3600        # ... und zusätzlich 1 h vor dem Start
+MONITOR_RETRY = 600          # stfc.pro nicht erreichbar bei der Prüfung vor dem Start: nach 10 Minuten erneut
 
 
 class RankQodaButton(discord.ui.DynamicItem[discord.ui.Button], template=r"b401:rank:qoda:(?P<rid>\d+)"):
@@ -143,7 +146,7 @@ class RankingMixin:
             state = t("rank_card_proposal")
         return t("rank_card", season=ranking["season"], a=a or "–", b=b or "–", state=state, top=values["qoda_top"])
 
-    async def post_qoda_card(self, guild: discord.Guild, ranking: dict):
+    async def post_qoda_card(self, guild: discord.Guild, ranking: dict, hint: str = ""):
         """Neue Karte nach jedem Einfrieren; eine ältere derselben Season wird geschlossen (W10: erscheint neu)."""
         await self.close_qoda_card(guild, ranking, "rank_card_replaced")
         channel = admin_channel(guild, await db.get_config(guild.id))
@@ -151,9 +154,10 @@ class RankingMixin:
             return
         view = discord.ui.View(timeout=None)
         view.add_item(RankQodaButton(ranking["id"]))
+        text = self.qoda_card_text(ranking) + (f"\n\n{hint}" if hint else "")
         try:
-            msg = await channel.send(embed=logs.embed(t("rank_card_t"), logs.BLUE, [],
-                                                      description=self.qoda_card_text(ranking)), view=view)
+            msg = await channel.send(embed=logs.embed(t("rank_card_t"), logs.ORANGE if hint else logs.BLUE, [],
+                                                      description=text), view=view)
         except discord.HTTPException as exc:
             log.warning("Qoda-Karte nicht gepostet: %s", exc)
             return
@@ -237,3 +241,88 @@ class RankingMixin:
             return [], {}, dict(rv.DEFAULTS)
         return (json.loads(ranking["entries"] or "[]"), json.loads(ranking["rosters"] or "{}"),
                 dict(rv.DEFAULTS, **json.loads(ranking["rule_values"] or "{}")))
+
+    # ---------- Überwachung zwischen Ranking und Start (W2) ----------
+    async def monitor_rankings(self, guild: discord.Guild, now: Optional[float] = None):
+        """Eingefrorene Rankings mit geplantem Draft: einmal täglich und 1 h vor dem Start gegen stfc.pro prüfen
+        (Serverseite + Mitgliederlisten). Nur Meldung und Karte (V8) - geändert wird nichts; beim Start lässt der Bot
+        Weggefallene aus, die Reserve rückt nach. Jede Beobachtung wird nur einmal gemeldet."""
+        now = time.time() if now is None else float(now)
+        for r in await db.open_rankings(guild.id):
+            if r["status"] != "frozen":
+                continue
+            draft = await db.scheduled_draft_for(r["id"])
+            if draft is None or not draft.get("begin_at") or draft["begin_at"] <= now:
+                continue
+            last = r.get("monitor_at") or r.get("taken_at") or 0
+            pre = (draft["begin_at"] - now <= MONITOR_BEFORE and not r.get("monitor_pre")
+                   and now - (r.get("monitor_at") or 0) >= MONITOR_RETRY)
+            if not pre and now - last < MONITOR_EVERY:
+                continue
+            result = await self.check_frozen(r)
+            if result is None:                                 # stfc.pro nicht erreichbar: später erneut
+                await db.update_ranking(r["id"], monitor_at=now if pre else now - MONITOR_EVERY + 3600)
+                continue
+            fields = {"monitor_at": now, "monitor_seen": json.dumps(sorted(result["keys"]))}
+            if pre:
+                fields["monitor_pre"] = 1
+            seen = set(json.loads(r.get("monitor_seen") or "[]"))
+            await db.update_ranking(r["id"], **fields)
+            if not result["keys"] - seen:
+                continue
+            holders = [x for x in result["holders"] if x in result["lost"]]
+            lines = [t("rank_log_monitor", season=r["season"], start=f"<t:{int(draft['begin_at'])}:F>")]
+            lines += [t("rank_monitor_gone", tag=tag) for tag in result["gone"]]
+            for ev in result["merges"]:
+                if ev["kind"] == "into_draft":
+                    lines.append(t("rank_monitor_merge", src=ev["src_tag"], dst=ev["dst_tag"],
+                                   pct=int(ev["ratio"] * 100)))
+                else:
+                    lines.append(t("rank_monitor_merge_new", src=", ".join(f"[{x[1]}]" for x in ev["sources"]),
+                                   dst=ev["target_tag"]))
+            lines.append(t("rank_monitor_footer"))
+            await self._admin(guild, "\n".join(lines), ping=bool(holders))
+            if holders:
+                a, b = result["next_pair"]
+                await self.post_qoda_card(guild, await db.get_ranking(r["id"]),
+                                          hint=t("rank_card_hint", tags=", ".join(f"[{x}]" for x in holders),
+                                                 a=a or "–", b=b or "–"))
+
+    async def check_frozen(self, ranking: dict) -> Optional[dict]:
+        """Vergleich Ranking-Datensatz ↔ stfc.pro jetzt. None = stfc.pro nicht erreichbar oder unplausibel."""
+        from bot401.cogs.draft import detect_merges           # draft importiert dieses Modul
+        rename_cog = self.bot.get_cog("RenameCog")
+        pro = getattr(rename_cog, "pro", None)
+        if pro is None:
+            return None
+        try:
+            found = await pro.alliances(stale_ok=False)
+        except Exception:                                   # noqa: BLE001
+            found = None
+        if not found:
+            return None
+        entries, rosters, values = self.frozen(ranking)
+        live_by_id = {a.alliance_id: a for a in found.values() if isinstance(getattr(a, "alliance_id", None), int)}
+        known = [e for e in entries if e.get("stfc_id") is not None]
+        if not known or sum(1 for e in known if e["stfc_id"] in live_by_id) * 2 < len(known):
+            return None
+        snapshots = {e["rank"]: {"stfc_id": e["stfc_id"], "tag": e["tag"],
+                                 "members": set(rosters.get(str(e["stfc_id"])) or ())} for e in known}
+        live_rosters = await self._fetch_rosters(rename_cog, [e["stfc_id"] for e in known
+                                                              if e["stfc_id"] in live_by_id])
+        merges = detect_merges(snapshots, live_by_id, live_rosters)
+        merged = {ev["src_tag"] for ev in merges if ev["kind"] == "into_draft"}
+        merged |= {src[1] for ev in merges if ev["kind"] == "into_new" for src in ev["sources"]}
+        gone = [e["tag"] for e in known if e["stfc_id"] not in live_by_id and e["tag"] not in merged]
+        lost = set(gone) | merged
+        keys = {f"gone:{x}" for x in gone} | {f"merge:{x}" for x in merged}
+        tag_of = {e["stfc_id"]: e["tag"] for e in known}
+        holders = [x for x in (tag_of.get(ranking.get("qoda_a_id")), tag_of.get(ranking.get("qoda_b_id"))) if x]
+        kept = [e["tag"] for e in entries if e["tag"] not in lost]
+        remaining = [x for x in holders if x not in lost and x in kept[:values["qoda_top"]]]
+        pa, pb = sheets.qoda_proposal(await self.qoda_history(), kept, values["qoda_top"])
+        pool = remaining + [x for x in (pa, pb) if x and x not in remaining]
+        pair = sorted(pool[:2], key=kept.index) + [None, None]
+        return {"gone": gone, "merges": merges, "lost": lost, "keys": keys, "holders": holders,
+                "next_pair": (pair[0], pair[1])}
+
