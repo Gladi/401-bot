@@ -32,7 +32,7 @@ from discord import app_commands
 from discord.ext import commands, tasks
 
 from bot401 import access, db, locks, logs, ranking as rk, rule_values as rv, sheets, stfc, suggest, territory as tt
-from bot401.cogs.draft_ranking import RankingMixin
+from bot401.cogs.draft_ranking import RankingMixin, RankQodaButton
 from bot401.cogs.setup import _channel, _role, admin_channel
 from bot401.cogs.verify import is_admin
 from bot401.texts import lang_of, t, tl, tu
@@ -467,10 +467,13 @@ class PlanView(SafeView):
     def __init__(self, cog: "DraftCog", user_id: int, plan: dict):
         super().__init__(timeout=900)
         self.cog, self.user_id, self.plan = cog, user_id, plan
-        self.go.label = t("rank_btn_plan")
+        self.go.label = t("rank_btn_keep" if plan.get("moved") else "rank_btn_plan")
         self.name.label = t("rank_btn_name")
+        self.new.label = t("rank_btn_new")
         if plan.get("ranking_id"):
             self.remove_item(self.name)
+        if not plan.get("moved"):
+            self.remove_item(self.new)
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         return await still_admin(interaction, self.user_id)
@@ -479,7 +482,16 @@ class PlanView(SafeView):
     async def go(self, interaction: discord.Interaction, button: discord.ui.Button):
         await interaction.response.edit_message(view=None)
         self.stop()
-        await self.cog.schedule_season(interaction, self.plan)
+        if self.plan.get("moved"):
+            await self.cog.plan_moved(interaction, self.plan, new=False)
+        else:
+            await self.cog.schedule_season(interaction, self.plan)
+
+    @discord.ui.button(label="New ranking", emoji="📊", style=discord.ButtonStyle.primary)
+    async def new(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await interaction.response.edit_message(view=None)
+        self.stop()
+        await self.cog.plan_moved(interaction, self.plan, new=True)
 
     @discord.ui.button(label="Season name", emoji="✏️", style=discord.ButtonStyle.secondary)
     async def name(self, interaction: discord.Interaction, button: discord.ui.Button):
@@ -793,7 +805,8 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
         super().__init__()
 
     async def cog_load(self):
-        self.bot.add_dynamic_items(SubmitButton, SuggestButton, QodaButton, AmendButton, MergeChoiceButton)
+        self.bot.add_dynamic_items(SubmitButton, SuggestButton, QodaButton, AmendButton, MergeChoiceButton,
+                                   RankQodaButton)
         self.deadlines.start()
         if self.map is None:
             self.map = tt.load_cache()
@@ -1045,6 +1058,11 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
         existing = await db.season_ranking(gid, name)
         if existing is not None:
             plan["ranking_id"] = existing["id"]
+        if existing is not None and existing["status"] == "frozen" and existing["season_start"] != dates["season_at"]:
+            plan["moved"] = True                       # W5: Season-Start nach dem Ranking verschoben
+            await interaction.followup.send(self.plan_text(plan, existing), view=PlanView(self, interaction.user.id, plan),
+                                            ephemeral=True)
+            return
         if dates["ranking_at"] > now and (existing is None or existing["status"] != "frozen"):
             await interaction.followup.send(self.plan_text(plan, existing), view=PlanView(self, interaction.user.id, plan),
                                             ephemeral=True)
@@ -1064,11 +1082,15 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
             await interaction.followup.send(self.plan_text(plan, row), view=PlanView(self, interaction.user.id, plan),
                                             ephemeral=True)
             return
+        await self.start_preview(interaction, plan, row)
+
+    async def start_preview(self, interaction: discord.Interaction, plan: dict, row: dict):
+        """Draftstart liegt schon zurück: Start-Vorschau aus dem eingefrorenen Ranking, gestartet wird nach dem Klick."""
         if await self.load_map(refresh=True) is None:
             await interaction.followup.send(t("draft_no_map"), ephemeral=True)
             return
-        merged = dict(plan, **(await self.start_plan_from(guild, row)), begin_at=None, early=False,
-                      rule_day=dates["draft_at"], season_at=dates["season_at"])
+        merged = dict(plan, **(await self.start_plan_from(interaction.guild, row)), begin_at=None, early=False,
+                      rule_day=plan["draft_at"], ranking_id=row["id"])
         await interaction.followup.send(fit_lines(self.preview_text(merged).split("\n")),
                                         view=StartView(self, interaction.user.id, merged), ephemeral=True)
 
@@ -1076,8 +1098,45 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
         frozen = row is not None and row.get("status") == "frozen"
         ranking = t("rank_plan_frozen", when=f"<t:{int(row['taken_at'])}:F>") if frozen else \
             t("rank_plan_ranking", when=f"<t:{int(plan['ranking_at'])}:F>")
-        return t("rank_plan", season=plan["season"], start=f"<t:{int(plan['season_at'])}:F>", ranking=ranking,
+        text = t("rank_plan", season=plan["season"], start=f"<t:{int(plan['season_at'])}:F>", ranking=ranking,
                  draft=f"<t:{int(plan['draft_at'])}:F>", days=self.lead_days())
+        if plan.get("moved") and row is not None:
+            text += "\n" + t("rank_plan_moved", old=f"<t:{int(row['season_start'])}:F>")
+        return text
+
+    async def plan_moved(self, interaction: discord.Interaction, plan: dict, new: bool):
+        """W5: Season-Start nach dem Ranking verschoben - „Keep ranking“ (Datensatz bleibt, neuer Season-Start) oder
+        „New ranking“ (zum neuen Termin neu einfrieren; liegt er schon zurück, sofort). Gesperrt ab dem ersten Start."""
+        guild = interaction.guild
+        row = await db.get_ranking(plan["ranking_id"])
+        if row is None or row["status"] not in db.RANKING_OPEN:
+            await interaction.followup.send(t("rank_gone"), ephemeral=True)
+            return
+        if await db.draft_started_for(guild.id, rk.when_of(row["season_start"]), STARTED):
+            await interaction.followup.send(t("rank_locked", season=row["season"]), ephemeral=True)
+            return
+        fields = {"season_start": plan["season_at"], "draft_at": plan["draft_at"]}
+        if new:
+            fields.update(ranking_at=plan["ranking_at"], delayed_since=None, delay_pinged_at=None)
+            if plan["ranking_at"] > time.time():
+                fields["status"] = "planned"                       # Minutentakt friert zum neuen Termin ein
+        await db.update_ranking(row["id"], **fields)
+        await self._admin(guild, t("rank_log_moved", season=row["season"], user=interaction.user.mention,
+                                   old=f"<t:{int(row['season_start'])}:F>", start=f"<t:{int(plan['season_at'])}:F>",
+                                   what=t("rank_moved_new" if new else "rank_moved_keep")))
+        row = await db.get_ranking(row["id"])
+        if new and row["status"] == "planned":
+            await self.close_qoda_card(guild, row, "rank_card_replaced")
+        elif new:
+            row = await self.freeze_season(guild, row, "manual", by=interaction.user.id)
+            if row is None:
+                await interaction.followup.send(t("draft_stfc_down"), ephemeral=True)
+                return
+        plan = dict(plan, moved=False)
+        if plan["draft_at"] <= time.time():
+            await self.start_preview(interaction, plan, row)
+        else:
+            await self.schedule_season(interaction, plan)
 
     async def schedule_season(self, interaction: discord.Interaction, plan: dict):
         """„Plan“: Datensatz (geplant oder schon eingefroren) + geplanter Draft ohne Plätze (scheduled, 2.3)."""
@@ -1168,6 +1227,7 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
                                 qoda_a_id=ids.get(a), qoda_b_id=ids.get(b), qoda_hand=0)
         await self._admin(interaction.guild, t("rank_log_sheet", season=row["season"], n=len(entries),
                                                user=interaction.user.mention), ping=True)
+        await self.post_qoda_card(interaction.guild, await db.get_ranking(ranking_id))
         await interaction.followup.send(t("rank_sheet_taken"), ephemeral=True)
 
     async def due_rankings(self, guild: discord.Guild, now: Optional[float] = None):
@@ -1972,6 +2032,8 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
                 self.launching.add(did)
             if plan.get("ranking_id"):
                 await db.update_draft(did, ranking_id=plan["ranking_id"])
+                if not plan["begin_at"] and (row := await db.get_ranking(plan["ranking_id"])):
+                    await self.close_qoda_card(guild, row, "rank_card_started")   # Vorschau-Wahl gilt (bestätigt)
                 if plan.get("qoda_hand"):                  # Hand-Wahl gehört zum Datensatz (über die stfc.pro-ID)
                     ids = {i["tag"]: i.get("stfc_id") for i in plan.get("initial_ranking") or []}
                     await db.update_ranking(plan["ranking_id"], qoda_a_id=ids.get(plan["a"]),
@@ -2020,6 +2082,7 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
                 if draft.get("ranking_id") and not await db.draft_slots(draft["id"]):
                     if ranking is None:
                         raise RuntimeError("no frozen ranking for this season")
+                    ranking = await self.close_qoda_card(guild, ranking, "rank_card_started")   # zuerst schließen
                     plan = await self.start_plan_from(guild, ranking)
                     if not plan["slots"] or not await db.fill_draft_slots(
                             draft["id"], plan["slots"], plan["a"], plan["b"], plan["initial_ranking"]):

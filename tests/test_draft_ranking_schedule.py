@@ -252,5 +252,129 @@ class TransitionAndLockTests(unittest.TestCase):
         self.assertEqual(db.get_ranking_sync(rid)["status"], "frozen")
 
 
+class FakeChannel:
+    def __init__(self):
+        self.sent, self.msgs, self.next_id = [], {}, 7000
+
+    async def send(self, **kw):
+        self.next_id += 1
+        msg = SimpleNamespace(id=self.next_id, kw=kw, edits=[])
+
+        async def edit(**ekw):
+            msg.edits.append(ekw)
+        msg.edit = edit
+        self.sent.append(msg)
+        self.msgs[msg.id] = msg
+        return msg
+
+    async def fetch_message(self, mid):
+        return self.msgs[mid]
+
+
+class QodaCardTests(unittest.TestCase):
+    def setUp(self):
+        db.init()
+
+    def frozen(self, gid, c, channel):
+        season = time.time() + 12 * DAY
+        rid = db.create_ranking_sync(gid, "15", season, time.time() - DAY, season - 10 * DAY, 9)
+        with forums(), patch.object(draft_ranking, "admin_channel", return_value=channel):
+            asyncio.run(c.freeze_season(MagicMock(id=gid), db.get_ranking_sync(rid), "auto"))
+        return rid
+
+    def admin(self, gid):
+        i = inter(gid)
+        i.response.send_message, i.response.edit_message, i.response.send_modal = AsyncMock(), AsyncMock(), AsyncMock()
+        return i
+
+    def test_card_after_freeze_change_qoda_and_close_at_start(self):
+        c, ch = cog(live()), FakeChannel()
+        rid = self.frozen(8501, c, ch)
+        r = db.get_ranking_sync(rid)
+        self.assertEqual(r["card_message_id"], ch.sent[-1].id)
+        self.assertIn("A [A0] · B [A1]", ch.sent[-1].kw["embed"].description)
+        i = self.admin(8501)
+        with patch.object(draft_ranking, "is_admin", return_value=True):
+            asyncio.run(c.rank_qoda_submit(i, rid, "A7", "A1"))             # Rang 8, nicht in den Top 6
+            self.assertIn("top 6", i.response.send_message.await_args.args[0])
+            asyncio.run(c.rank_qoda_submit(i, rid, "A3", "A2"))
+        r = db.get_ranking_sync(rid)
+        self.assertEqual((r["qoda_a_id"], r["qoda_b_id"], r["qoda_hand"], r["qoda_by"]), (603, 602, 1, 9))
+        self.assertIn("Set by hand", i.response.edit_message.await_args.kwargs["embed"].description)
+        # Start: Karte zuerst schließen, dann gilt die Hand-Wahl (A/B wie gesetzt)
+        did = db.create_draft_sync(8501, "15", rk.when_of(r["season_start"]), [], begin_at=time.time() - 60)
+        db.update_draft_sync(did, ranking_id=rid)
+        c.load_map, c.reset_channels, c.kickoff = AsyncMock(), AsyncMock(return_value=[]), AsyncMock()
+        with patch.object(draft_ranking, "admin_channel", return_value=ch):
+            asyncio.run(c.launch(MagicMock(id=8501), db.get_draft_sync(did)))
+        d = db.get_draft_sync(did)
+        self.assertEqual((d["qoda_a"], d["qoda_b"]), ("A3", "A2"))
+        self.assertIsNone(db.get_ranking_sync(rid)["card_message_id"])
+        self.assertIn("has started", ch.sent[-1].edits[-1]["embed"].description)
+        i2 = self.admin(8501)
+        with patch.object(draft_ranking, "is_admin", return_value=True):
+            asyncio.run(c.rank_qoda_open(i2, rid))                        # alte Karte wirkt nicht mehr
+        self.assertIn("closed", i2.response.send_message.await_args.args[0])
+        i2.response.send_modal.assert_not_awaited()
+
+    def test_refreeze_closes_the_old_card_and_posts_a_new_one(self):
+        c, ch = cog(live()), FakeChannel()
+        rid = self.frozen(8502, c, ch)
+        first = ch.sent[-1]
+        with forums(), patch.object(draft_ranking, "admin_channel", return_value=ch):
+            asyncio.run(c.freeze_season(MagicMock(id=8502), db.get_ranking_sync(rid), "manual", by=9))
+        self.assertIn("taken again", first.edits[-1]["embed"].description)
+        self.assertEqual(db.get_ranking_sync(rid)["card_message_id"], ch.sent[-1].id)
+        self.assertEqual(len(ch.sent), 2)
+
+    def test_non_admin_cannot_change(self):
+        c, ch = cog(live()), FakeChannel()
+        rid = self.frozen(8503, c, ch)
+        i = self.admin(8503)
+        with patch.object(draft_ranking, "is_admin", return_value=False):
+            asyncio.run(c.rank_qoda_submit(i, rid, "A3", "A2"))
+        self.assertEqual(db.get_ranking_sync(rid)["qoda_hand"], 0)
+
+
+class MovedSeasonTests(unittest.TestCase):
+    def setUp(self):
+        db.init()
+
+    def test_moved_season_start_offers_keep_or_new(self):
+        c = cog(live())
+        season = rk.plan_dates(dt.date.fromisoformat(day_in(12)), 10)["season_at"]
+        rid = db.create_ranking_sync(8601, "15", season, season - 14 * DAY, season - 10 * DAY, 9)
+        with forums():
+            asyncio.run(c.freeze_season(MagicMock(id=8601), db.get_ranking_sync(rid), "late"))
+        i = inter(8601)
+        asyncio.run(draft.DraftCog.start.callback(c, i, day_in(30), "15"))  # Season-Start verschoben
+        view = i.followup.send.await_args.kwargs["view"]
+        self.assertEqual([b.label for b in view.children], ["Keep ranking", "New ranking"])
+        self.assertIn("frozen for the season start", i.followup.send.await_args.args[0])
+        asyncio.run(c.plan_moved(inter(8601), view.plan, new=True))        # neuer Termin liegt in der Zukunft
+        r = db.get_ranking_sync(rid)
+        self.assertEqual((r["status"], r["season_start"], r["ranking_at"]),
+                         ("planned", view.plan["season_at"], view.plan["ranking_at"]))
+        d = db.current_draft_sync(8601)
+        self.assertEqual((d["status"], d["ranking_id"], d["start_date"]),
+                         ("scheduled", rid, rk.when_of(view.plan["season_at"])))
+
+    def test_keep_ranking_keeps_the_entries(self):
+        c = cog(live())
+        season = rk.plan_dates(dt.date.fromisoformat(day_in(12)), 10)["season_at"]
+        rid = db.create_ranking_sync(8602, "15", season, season - 14 * DAY, season - 10 * DAY, 9)
+        with forums():
+            asyncio.run(c.freeze_season(MagicMock(id=8602), db.get_ranking_sync(rid), "late"))
+        before = db.get_ranking_sync(rid)
+        i = inter(8602)
+        asyncio.run(draft.DraftCog.start.callback(c, i, day_in(14), "15"))
+        plan = i.followup.send.await_args.kwargs["view"].plan
+        asyncio.run(c.plan_moved(inter(8602), plan, new=False))
+        r = db.get_ranking_sync(rid)
+        self.assertEqual((r["status"], r["entries"], r["taken_at"]), ("frozen", before["entries"], before["taken_at"]))
+        self.assertEqual(r["season_start"], plan["season_at"])
+        self.assertIn("ranking kept", c._admin.await_args_list[-2].args[1])
+
+
 if __name__ == "__main__":
     unittest.main()

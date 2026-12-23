@@ -549,6 +549,22 @@ T = {
                                "14 days before the season start.",
     "rank_log_start_waits": "⚠️ The territory selection for season **{season}** is due, but its ranking is not frozen "
                             "yet. Next try {when}.",
+    "rank_plan_moved": "⚠️ The ranking of this season was frozen for the season start {old}. Keep it, or take a new "
+                       "ranking for the new date?",
+    "rank_btn_keep": "Keep ranking", "rank_btn_new": "New ranking", "rank_btn_qoda": "Change Qoda",
+    "rank_moved_keep": "ranking kept", "rank_moved_new": "new ranking",
+    "rank_log_moved": "🗓️ Season start of **{season}** moved by {user}: {old} → {start} ({what}).",
+    "rank_card_t": "Qoda for the Next Season",
+    "rank_card": "👑 **Season {season}** - Qoda: A [{a}] · B [{b}]\n{state}\nAdmins can change it with the button until "
+                 "the territory selection starts (only alliances in the top {top}; both fields empty = no Qoda phase).",
+    "rank_card_proposal": "Proposal from the rotation (rule 3).",
+    "rank_card_hand": "Set by hand ({user}).",
+    "rank_card_replaced": "Closed - the ranking was taken again (a new card follows).",
+    "rank_card_started": "Closed - the territory selection has started.",
+    "rank_card_closed": "This card is closed.",
+    "rank_qoda_not_top": "⚠️ [{tag}] is not in the top {top} of the frozen ranking.",
+    "rank_qoda_no_id": "⚠️ This alliance has no stfc.pro ID in the ranking - it cannot be set as Qoda here.",
+    "rank_log_qoda_hand": "👑 Qoda for season **{season}** set by {user}: A [{a}] · B [{b}].",
     "rank_log_start_changes": "Start of season **{season}** from the frozen ranking - left out: {dropped} · "
                               "renamed: {renamed}.",
     "draft_log_fewer": "[{tag}] took fewer territories than allowed: {n} of {count} (confirmed twice by {user}).",
