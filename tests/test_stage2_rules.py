@@ -215,7 +215,11 @@ class WatchTests(unittest.TestCase):
         with patch.object(rules_cog, "is_admin", return_value=True):
             run_cog(cog, channel, role, cog.apply_now(inter, "territory", version))
             self.assertIn("already started", inter.response.send_message.call_args.args[0])
-            db.update_draft_sync(did, status="cancelled")
+            db.update_draft_sync(did, status="cancelled")      # R9 M1: abgebrochen nach dem Start bleibt gesperrt
+            run_cog(cog, channel, role, cog.apply_now(inter, "territory", version))
+            self.assertIn("already started", inter.response.send_message.call_args.args[0])
+            with db._conn() as conn:                            # abgebrochen, bevor es Plätze gab: frei
+                conn.execute("DELETE FROM draft_slots WHERE draft_id = ?", (did,))
             run_cog(cog, channel, role, cog.apply_now(inter, "territory", version))
         inter.response.edit_message.assert_awaited()
         self.assertEqual(run_cog(cog, channel, role, cog.value(gid, "hours")), 12)

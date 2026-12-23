@@ -198,6 +198,9 @@ class RankingMixin:
             await db.upsert_alliance_identities(id_items)
         config = await db.get_config(guild.id)
         entries = rk.build_entries(found.values(), forum_map(guild, config), await self.bot_tags())
+        if not entries:                                     # Review R9 M4: leeres Ranking wie „nicht erreichbar“
+            log.warning("Ranking leer (keine Allianz aus der RoE-Kategorie auf stfc.pro gefunden)")
+            return None
         rosters = await self._fetch_rosters(rename_cog, [e["stfc_id"] for e in entries if e["stfc_id"] is not None])
         missing = [e["tag"] for e in entries if e["stfc_id"] not in rosters]
         values, sources, notes = await self.season_values(guild.id, ranking["season_start"])
@@ -205,7 +208,10 @@ class RankingMixin:
         tag_of = {e["stfc_id"]: e["tag"] for e in entries if e["stfc_id"] is not None}
         id_of = {e["tag"]: e["stfc_id"] for e in entries}
         hand = bool(ranking.get("qoda_hand"))
-        kept = hand and tag_of.get(ranking.get("qoda_a_id")) in top and tag_of.get(ranking.get("qoda_b_id")) in top
+        # Hand-Wahl bleibt, solange alle von Hand gesetzten Halter in den Top N sind; „keine Qoda-Phase“ (beide leer)
+        # und ein einzelner Halter sind eigene Hand-Wahlen (Review R9 H1)
+        holders = [x for x in (ranking.get("qoda_a_id"), ranking.get("qoda_b_id")) if x is not None]
+        kept = hand and all(tag_of.get(x) in top for x in holders)
         if kept:
             qa, qb = ranking["qoda_a_id"], ranking["qoda_b_id"]
         else:
@@ -213,7 +219,9 @@ class RankingMixin:
             qa, qb = id_of.get(a), id_of.get(b)
         now = time.time()
         ok = await db.freeze_ranking(
-            ranking["id"], None, taken_at=now, source=source, entries=json.dumps(entries),
+            ranking["id"], None, planned_only=source == "auto", taken_at=now,
+            monitor_at=None, monitor_pre=0, monitor_seen="[]",           # Review R9 N5: Prüfzustand neu
+            source=source, entries=json.dumps(entries),
             rosters=json.dumps({str(k): sorted(v) for k, v in rosters.items()}), missing_rosters=json.dumps(missing),
             rule_values=json.dumps(values), value_sources=json.dumps(sources), qoda_a_id=qa, qoda_b_id=qb,
             qoda_hand=1 if kept else 0, qoda_by=ranking.get("qoda_by") if kept else None)
@@ -230,6 +238,9 @@ class RankingMixin:
             lines.append(t("rank_log_hand_dropped"))
         if missing:
             lines.append(t("rank_log_missing_rosters", tags=", ".join(f"[{x}]" for x in missing)))
+        slots_wanted = max((hi for _lo, hi, _n in values["bands"]), default=0)
+        if len(entries) < slots_wanted:                      # Review R9 M4/F7: kürzer als die Bänder - prüfen
+            lines.append(t("rank_log_short", n=len(entries), want=slots_wanted))
         planned = ranking["season_start"] - rk.RANKING_DAYS * 86400
         if now > planned + LATE_GRACE:
             lines.append(t("rank_log_late"))
@@ -249,9 +260,11 @@ class RankingMixin:
             state = t("rank_card_proposal")
         return t("rank_card", season=ranking["season"], a=a or "–", b=b or "–", state=state, top=values["qoda_top"])
 
-    async def post_qoda_card(self, guild: discord.Guild, ranking: dict, hint: str = ""):
-        """Neue Karte nach jedem Einfrieren; eine ältere derselben Season wird geschlossen (W10: erscheint neu)."""
-        await self.close_qoda_card(guild, ranking, "rank_card_replaced")
+    async def post_qoda_card(self, guild: discord.Guild, ranking: dict, hint: str = "",
+                             reason: str = "rank_card_replaced"):
+        """Neue Karte nach jedem Einfrieren; eine ältere derselben Season wird geschlossen (W10: erscheint neu).
+        reason: Text auf der alten Karte (Überwachung/Vorschau: „a newer card follows“, Review R9 N3)."""
+        await self.close_qoda_card(guild, ranking, reason)
         channel = admin_channel(guild, await db.get_config(guild.id))
         if channel is None:
             return
@@ -371,9 +384,15 @@ class RankingMixin:
                 fields["monitor_pre"] = 1
             seen = set(json.loads(r.get("monitor_seen") or "[]"))
             await db.update_ranking(r["id"], **fields)
-            if not result["keys"] - seen:
+            new_keys = result["keys"] - seen
+            if not new_keys:
+                back = sorted(k.split(":", 1)[1] for k in seen - result["keys"])
+                if back:                                       # Review R9 N9: Rückkehr einmal melden
+                    await self._admin(guild, t("rank_monitor_back", season=r["season"],
+                                               tags=", ".join(f"[{x}]" for x in back)))
                 continue
-            holders = [x for x in result["holders"] if x in result["lost"]]
+            # nur neu betroffene Halter pingen und neue Karte (Review R9 N6)
+            holders = [x for x in result["holders"] if f"gone:{x}" in new_keys or f"merge:{x}" in new_keys]
             lines = [t("rank_log_monitor", season=r["season"], start=f"<t:{int(draft['begin_at'])}:F>")]
             lines += [t("rank_monitor_gone", tag=tag) for tag in result["gone"]]
             for ev in result["merges"]:
@@ -387,7 +406,7 @@ class RankingMixin:
             await self._admin(guild, "\n".join(lines), ping=bool(holders))
             if holders:
                 a, b = result["next_pair"]
-                await self.post_qoda_card(guild, await db.get_ranking(r["id"]),
+                await self.post_qoda_card(guild, await db.get_ranking(r["id"]), reason="rank_card_superseded",
                                           hint=t("rank_card_hint", tags=", ".join(f"[{x}]" for x in holders),
                                                  a=a or "–", b=b or "–"))
 
@@ -413,6 +432,18 @@ class RankingMixin:
                                  "members": set(rosters.get(str(e["stfc_id"])) or ())} for e in known}
         live_rosters = await self._fetch_rosters(rename_cog, [e["stfc_id"] for e in known
                                                               if e["stfc_id"] in live_by_id])
+        # Review R9 M4: fehlende Mitgliederlisten (Abruf gescheitert, Sheet-Ranking) nachtragen, solange die Allianz
+        # noch besteht - sonst erkennt keine spätere Prüfung ihre Fusion
+        fill = {str(sid): sorted(members) for sid, members in live_rosters.items()
+                if members and not rosters.get(str(sid))}
+        if fill and ranking.get("status") == "frozen":
+            rosters = dict(rosters, **fill)
+            tags_left = [e["tag"] for e in entries if not rosters.get(str(e.get("stfc_id")))]
+            await db.update_ranking(ranking["id"], only_if={"status": "frozen"}, rosters=json.dumps(rosters),
+                                    missing_rosters=json.dumps(tags_left))
+            for e in known:
+                if str(e["stfc_id"]) in fill:
+                    snapshots[e["rank"]]["members"] = set(fill[str(e["stfc_id"])])
         merges = detect_merges(snapshots, live_by_id, live_rosters)
         merged = {ev["src_tag"] for ev in merges if ev["kind"] == "into_draft"}
         merged |= {src[1] for ev in merges if ev["kind"] == "into_new" for src in ev["sources"]}
@@ -423,9 +454,14 @@ class RankingMixin:
         holders = [x for x in (tag_of.get(ranking.get("qoda_a_id")), tag_of.get(ranking.get("qoda_b_id"))) if x]
         kept = [e["tag"] for e in entries if e["tag"] not in lost]
         remaining = [x for x in holders if x not in lost and x in kept[:values["qoda_top"]]]
-        pa, pb = sheets.qoda_proposal(await self.qoda_history(), kept, values["qoda_top"])
-        pool = remaining + [x for x in (pa, pb) if x and x not in remaining]
-        pair = sorted(pool[:2], key=kept.index) + [None, None]
+        want = len([x for x in (ranking.get("qoda_a_id"), ranking.get("qoda_b_id")) if x is not None]) \
+            if ranking.get("qoda_hand") else 2                       # wie start_plan_from (Review R9 H1)
+        pair = remaining[:want]
+        if len(remaining) < want:
+            pa, pb = sheets.qoda_proposal(await self.qoda_history(), kept, values["qoda_top"])
+            pool = remaining + [x for x in (pa, pb) if x and x not in remaining]
+            pair = sorted(pool[:want], key=kept.index)
+        pair = pair + [None, None]
         return {"gone": gone, "merges": merges, "lost": lost, "keys": keys, "holders": holders,
                 "next_pair": (pair[0], pair[1])}
 

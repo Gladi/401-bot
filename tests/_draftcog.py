@@ -17,6 +17,7 @@ def make_cog(**attrs) -> draft.DraftCog:
     c._restart_vote_ids = set()
     c._health_at = {}
     c._retired = set()
+    c._offering = {}
     c.rule_hours = None
     c._rules_at = {}
     for key, value in attrs.items():

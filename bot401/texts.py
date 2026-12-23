@@ -298,6 +298,19 @@ T = {
     "draft_log_resume_forced": "▶️ {user} resumed the territory selection although admin cards were still open.",
     "draft_click_paused": "⏸️ The territory selection is paused right now. Please try again when it continues.",
     "card_closed": "ℹ️ This card is closed.",
+    "draft_qoda_changed_on_card": "⚠️ Qoda A/B was changed on the admin card while this preview was open - nothing "
+                                  "was started. Please run `/draft start` again to see the current preview.",
+    "rank_btn_unchecked_start": "Start unchecked",
+    "rank_btn_unchecked_wait": "Wait 30 min",
+    "rank_unchecked_t": "stfc.pro unreachable – territory selection not started",
+    "rank_unchecked_card": "The territory selection of season **{season}** is due, but stfc.pro has not answered since "
+                           "the planned start (tried every 30 minutes until 18:00 UTC). **Start unchecked** uses the "
+                           "frozen ranking without checking for dissolved or merged alliances; **Wait 30 min** tries "
+                           "again. Deadlines only begin with the real start.",
+    "draft_log_stfc_wait": "⏳ Season {season}: stfc.pro is unreachable - the territory selection waits and tries "
+                           "again at {when} (at the latest until {cutoff}, then an admin card).",
+    "draft_log_unchecked_wait": "⏳ {user} chose to wait - next try at {when}.",
+    "draft_log_unchecked_start": "⚠️ {user} started season {season} unchecked (stfc.pro unreachable).",
     "card_state_changed": "ℹ️ The state changed – card refreshed. Please check it again.",
     "draft_too_late": "⏰ The deadline for this turn has passed - the selection was not saved.",
     "draft_not_active": "ℹ️ This turn is over.",
@@ -526,7 +539,10 @@ T = {
     "rank_log_values": "Frozen rule values: territories per rank {bands} · rule 4.2 minimum tier {tier} · {hours} hours per turn.",
     "rank_log_qoda": "Qoda proposal: A [{a}] · B [{b}].",
     "rank_log_hand_dropped": "The Qoda choice set by hand no longer fits (one of them is out of the top) - the proposal applies again.",
-    "rank_log_missing_rosters": "Member lists missing for {tags} - fetched again at the start.",
+    "rank_log_missing_rosters": "Member lists missing for {tags} - the daily check fetches them again while the "
+                                "alliance exists.",
+    "rank_log_short": "⚠️ Only {n} alliances in the ranking, the bands have {want} places - please check the RoE "
+                      "forums (`/draft ranking` freezes it again).",
     "rank_log_late": "Note: ranking taken later than 14 days before season start (rule 2.2.2).",
     "rank_source_auto": "on schedule", "rank_source_late": "taken when planning", "rank_source_manual": "/draft ranking",
     "rank_source_sheet": "from the sheet", "rank_source_cache": "from saved stfc.pro data",
@@ -592,6 +608,8 @@ T = {
     "rank_card_proposal": "Proposal from the rotation (rule 3).",
     "rank_card_hand": "Set by hand ({user}).",
     "rank_card_replaced": "Closed - the ranking was taken again (a new card follows).",
+    "rank_card_superseded": "Closed - a newer card with the current state follows.",
+    "rank_monitor_back": "ℹ️ Season {season}: {tags} is back on stfc.pro - the start will not skip it after all.",
     "rank_card_started": "Closed - the territory selection has started.",
     "rank_card_closed": "This card is closed.",
     "rank_qoda_not_top": "⚠️ [{tag}] is not in the top {top} of the frozen ranking.",

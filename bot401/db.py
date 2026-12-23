@@ -1259,7 +1259,8 @@ def pending_restart_drafts_sync() -> List[dict]:
 def create_restarted_draft_sync(old_draft_id: int, guild_id: int, season: str, start_date: str,
                                 slots: List[Tuple[int, str, int]], qoda_a: Optional[str] = None,
                                 qoda_b: Optional[str] = None,
-                                initial_ranking: Optional[List[dict]] = None) -> Optional[int]:
+                                initial_ranking: Optional[List[dict]] = None,
+                                ranking_id: Optional[int] = None) -> Optional[int]:
     """Legt den neu gestarteten Draft ('launching') atomar an und schließt restart_handled (2 -> 1) +
     restart_new_draft_id auf dem alten Draft in einer SQLite-Transaktion (schließt Crash-Fenster 2c)."""
     with _conn() as conn:
@@ -1276,9 +1277,9 @@ def create_restarted_draft_sync(old_draft_id: int, guild_id: int, season: str, s
         ]
         cur = conn.execute(
             "INSERT INTO drafts (guild_id, season, status, start_date, qoda_a, qoda_b, a_choice, b_choice, "
-            "created_at, begin_at, initial_ranking) VALUES (?, ?, 'launching', ?, ?, ?, ?, ?, ?, NULL, ?)",
+            "created_at, begin_at, initial_ranking, ranking_id) VALUES (?, ?, 'launching', ?, ?, ?, ?, ?, ?, NULL, ?, ?)",
             (guild_id, season, start_date, qoda_a, qoda_b, "pending" if qoda_a else "none",
-             "pending" if qoda_b else "none", time.time(), json.dumps(init_list)),
+             "pending" if qoda_b else "none", time.time(), json.dumps(init_list), ranking_id),
         )
         new_did = cur.lastrowid
         conn.executemany("INSERT INTO draft_slots (draft_id, rank, tag, count) VALUES (?, ?, ?, ?)",
@@ -2214,8 +2215,11 @@ def draft_started_for_sync(guild_id: int, season_start: float, statuses, window_
     lo = (day - dt.timedelta(days=window_days)).strftime("%Y%m%d")
     hi = (day + dt.timedelta(days=window_days)).strftime("%Y%m%d")
     with _conn() as conn:
-        return conn.execute(f"SELECT 1 FROM drafts WHERE guild_id = ? AND substr(start_date, 1, 8) BETWEEN ? AND ? "
-                            f"AND status IN ({', '.join('?' * len(statuses))}) LIMIT 1",
+        # Review R9 M1: ein abgebrochener Draft, der schon Plätze hatte (also tatsächlich gestartet war), zählt mit -
+        # sonst hebelt /draft cancel die Sperre bis zum Season-Start aus
+        return conn.execute(f"SELECT 1 FROM drafts d WHERE guild_id = ? AND substr(start_date, 1, 8) BETWEEN ? AND ? "
+                            f"AND (status IN ({', '.join('?' * len(statuses))}) OR (status = 'cancelled' AND EXISTS "
+                            f"(SELECT 1 FROM draft_slots s WHERE s.draft_id = d.id))) LIMIT 1",
                             (guild_id, lo, hi, *statuses)).fetchone() is not None
 
 
@@ -2318,7 +2322,7 @@ def update_ranking_sync(ranking_id: int, only_if: Optional[dict] = None, **field
                             (*fields.values(), *args)).rowcount > 0
 
 
-def freeze_ranking_sync(ranking_id: int, replace_of: Optional[int], **fields) -> bool:
+def freeze_ranking_sync(ranking_id: int, replace_of: Optional[int], planned_only: bool = False, **fields) -> bool:
     """Einfrieren in einer Transaktion: der Datensatz wird frozen, ein älterer derselben Season (replace_of) replaced."""
     bad = set(fields) - RANKING_FIELDS
     if bad:
@@ -2326,8 +2330,9 @@ def freeze_ranking_sync(ranking_id: int, replace_of: Optional[int], **fields) ->
     fields["status"] = "frozen"
     with _conn() as conn:
         conn.execute("BEGIN IMMEDIATE")
+        states = "('planned')" if planned_only else "('planned', 'frozen')"   # Takt überschreibt nie ein Einfrieren
         ok = conn.execute(f"UPDATE rankings SET {', '.join(f'{k} = ?' for k in fields)} WHERE id = ? AND status IN "
-                          "('planned', 'frozen')", (*fields.values(), ranking_id)).rowcount > 0
+                          f"{states}", (*fields.values(), ranking_id)).rowcount > 0
         if ok and replace_of and replace_of != ranking_id:
             conn.execute("UPDATE rankings SET status = 'replaced' WHERE id = ? AND status IN ('planned', 'frozen')",
                          (replace_of,))
