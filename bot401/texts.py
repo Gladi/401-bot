@@ -488,6 +488,8 @@ T = {
     "terr_qoda_b": "Alliance B (rule 3.5.3): take {nujord} and {rest}.",
     "terr_qoda_b_any": "Alliance B (rule 3.5.3): take {nujord} and the remaining one of Framtid/Duportas.",
     "terr_isolated": "Rule 4.2: {names} would be left isolated - nobody could claim it.",
+    "terr_isolated_t1": "Rule 4.2: {names} would be left without a free neighbour - later alliances could only take "
+                        "it on its own.",
     "terr_hint_only_with": "{name} can then only be claimed together with {other}.",
     "draft_preview_title": "[{tag}] - please check and confirm", "draft_preview_text": "**{names}**",
     "draft_hints": "Good to know",

@@ -1341,6 +1341,7 @@ TR_TERRITORY = {
         "terr_qoda_b": "Allianz B (Regel 3.5.3): nimm {nujord} und {rest}.",
         "terr_qoda_b_any": "Allianz B (Regel 3.5.3): nimm {nujord} und das übrige von Framtid/Duportas.",
         "terr_isolated": "Regel 4.2: {names} bliebe isoliert – niemand könnte es noch nehmen.",
+        "terr_isolated_t1": "Regel 4.2: {names} hätte keinen freien Nachbarn mehr – spätere Allianzen könnten es nur noch allein nehmen.",
         "terr_hint_only_with": "{name} kann danach nur noch zusammen mit {other} genommen werden.",
     },
     "fr": {
@@ -1361,6 +1362,7 @@ TR_TERRITORY = {
         "terr_qoda_b": "Alliance B (règle 3.5.3) : prends {nujord} et {rest}.",
         "terr_qoda_b_any": "Alliance B (règle 3.5.3) : prends {nujord} et celui qui reste parmi Framtid/Duportas.",
         "terr_isolated": "Règle 4.2 : {names} resterait isolé – plus personne ne pourrait le prendre.",
+        "terr_isolated_t1": "Règle 4.2 : {names} n'aurait plus de voisin libre – les alliances suivantes ne pourraient le prendre que seul.",
         "terr_hint_only_with": "{name} ne pourra ensuite être pris qu'avec {other}.",
     },
     "es": {
@@ -1381,6 +1383,7 @@ TR_TERRITORY = {
         "terr_qoda_b": "Alianza B (regla 3.5.3): toma {nujord} y {rest}.",
         "terr_qoda_b_any": "Alianza B (regla 3.5.3): toma {nujord} y el que queda de Framtid/Duportas.",
         "terr_isolated": "Regla 4.2: {names} quedaría aislado y nadie podría tomarlo.",
+        "terr_isolated_t1": "Regla 4.2: {names} se quedaría sin vecino libre y las alianzas siguientes solo podrían tomarlo solo.",
         "terr_hint_only_with": "Después, {name} solo podrá tomarse junto con {other}.",
     },
     "it": {
@@ -1401,6 +1404,7 @@ TR_TERRITORY = {
         "terr_qoda_b": "Alleanza B (regola 3.5.3): prendi {nujord} e {rest}.",
         "terr_qoda_b_any": "Alleanza B (regola 3.5.3): prendi {nujord} e quello rimasto tra Framtid/Duportas.",
         "terr_isolated": "Regola 4.2: {names} resterebbe isolato e nessuno potrebbe più prenderlo.",
+        "terr_isolated_t1": "Regola 4.2: {names} resterebbe senza vicini liberi e le alleanze successive potrebbero prenderlo solo da solo.",
         "terr_hint_only_with": "Dopo, {name} potrà essere preso solo insieme a {other}.",
     },
     "ru": {
@@ -1421,6 +1425,7 @@ TR_TERRITORY = {
         "terr_qoda_b": "Альянс B (правило 3.5.3): возьми {nujord} и {rest}.",
         "terr_qoda_b_any": "Альянс B (правило 3.5.3): возьми {nujord} и оставшуюся из Framtid/Duportas.",
         "terr_isolated": "Правило 4.2: {names} останется изолированной – её больше никто не сможет взять.",
+        "terr_isolated_t1": "Правило 4.2: у {names} не останется свободных соседей – следующие альянсы смогут взять её только отдельно.",
         "terr_hint_only_with": "После этого {name} можно будет взять только вместе с {other}.",
     },
 }

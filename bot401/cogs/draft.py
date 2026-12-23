@@ -152,12 +152,15 @@ def qoda_history_lines(history: List[Tuple[str, str, str, List[str]]], draft: Op
 
 
 def correction(m: tt.TerritoryMap, entries: Dict[str, List[str]], slots: List[dict],
-               season: str, allow_qoda_drop: bool = False) -> Tuple[Dict[str, List[str]], List[str], List[str]]:
+               season: str, allow_qoda_drop: bool = False,
+               values: Optional[dict] = None) -> Tuple[Dict[str, List[str]], List[str], List[str]]:
     """Korrigierte Karte (territory.lol-Link) nach Abschluss -> (neue Gebiete je Kürzel, Fehler, Hinweise).
     Meist geben Allianzen etwas ab, damit die letzten Ränge noch Gebiete bekommen. Die Gebietsregeln gelten weiter
     (Fehler): fremde/fehlende Allianzen, doppelte Gebiete, Tola, je geänderter Allianz T1 + zusammenhängend +
     höchstens die Zahl ihres Rangs, Qoda-Vorgaben 3.5. Weniger Gebiete sind erlaubt. Hinweis: freie Gebiete ab T2,
-    die danach niemand mehr nehmen kann."""
+    die danach niemand mehr nehmen kann. values: eingefrorene Regelwerte der Season (Bänder 2.3, Stufe 4.2)."""
+    values = values or {}
+    bands, min_tier = values.get("bands"), int(values.get("min_tier") or 2)
     by_key = {tt._key(s["tag"]): s["tag"] for s in slots}
     new: Dict[str, List[str]] = {}
     errors, hints = [], []
@@ -187,12 +190,12 @@ def correction(m: tt.TerritoryMap, entries: Dict[str, List[str]], slots: List[di
         tids = new.get(slot["tag"], [])
         if not tids or set(tids) == set(picks_of(slot)):
             continue
-        limit = tt.count_for_rank(slot["rank"])
+        limit = (rv.count_for(bands, slot["rank"]) if bands else 0) or tt.count_for_rank(slot["rank"])
         if len(tids) > limit:
             errors.append(t("draft_correct_count", tag=slot["tag"], n=len(tids), rank=slot["rank"], count=limit))
         others = set(seen) - set(tids)
         qoda_check = None if allow_qoda_drop else slot["qoda"]
-        problems = m.validate(tids, len(tids), others, qoda_check, qoda_a, strict=False)[0]
+        problems = m.validate(tids, len(tids), others, qoda_check, qoda_a, strict=False, min_tier=min_tier)[0]
         if allow_qoda_drop and slot["qoda"] in ("A", "B"):
             chosen, old_set = set(tids), set(picks_of(slot))
             gained = chosen - old_set
@@ -207,7 +210,7 @@ def correction(m: tt.TerritoryMap, entries: Dict[str, List[str]], slots: List[di
                 if q_tid and q_tid in gained:
                     problems.append("Qoda is reserved for Alliance A (rule 3.5.2).")
         errors += [f"[{slot['tag']}] {e}" for e in problems]
-    stranded = m.isolated(set(seen))
+    stranded = m.isolated(set(seen), min_tier=min_tier)
     if stranded:
         hints.append(t("draft_correct_stranded", names=m.names(stranded)))
     return new, errors, hints
@@ -691,11 +694,11 @@ class AmendView(SafeView):
 
 
 def amend_check(m: tt.TerritoryMap, entries: Dict[str, List[str]], slots: List[dict],
-                season: str) -> Tuple[Dict[str, List[str]], List[str], List[str]]:
+                season: str, values: Optional[dict] = None) -> Tuple[Dict[str, List[str]], List[str], List[str]]:
     """Wie correction(), aber während der Wahl: nur bestätigte Wahlen dürfen sich ändern; wer noch nicht gewählt
     hat, bekommt über eine Änderung keine Gebiete. Qoda-Abgaben (teilweise oder ganz) sind keine harte Sperre,
     sondern lösen Warnungen / Zwei-Wege-Vorschau aus. -> (neue Gebiete der geänderten Allianzen, Fehler, Hinweise)"""
-    new, errors, hints = correction(m, entries, slots, season, allow_qoda_drop=True)
+    new, errors, hints = correction(m, entries, slots, season, allow_qoda_drop=True, values=values)
     for slot in slots:
         if slot["status"] != "done" and set(new.get(slot["tag"], [])) != set(picks_of(slot)):
             errors.append(t("draft_amend_not_picked", tag=slot["tag"]))
@@ -884,6 +887,29 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
     def hours(self) -> int:
         """Stunden je Zug aus Regel 4.3 (für die Season gültiger Wert, 2.2/2.4) - das Sheet-Feld entfällt."""
         return self.rule_hours or rv.DEFAULTS["hours"]
+
+    async def draft_values(self, draft: Optional[dict]) -> dict:
+        """Regelwerte, die für diesen Draft gelten: die beim Ranking eingefrorenen (2.3, ggf. per Apply now
+        aktualisiert); fehlt ein Wert (Draft ohne Ranking-Datensatz), der für die Season gültige Wert der Regeln,
+        sonst der Standard. Bänder 2.3 bestimmen die Gebietszahl, min_tier die Stufe aus Regel 4.2 (Paket 2.5)."""
+        values: dict = {}
+        if draft and draft.get("ranking_id"):
+            ranking = await db.get_ranking(draft["ranking_id"])
+            try:
+                values = dict(json.loads(ranking["rule_values"] or "{}")) if ranking else {}
+            except (TypeError, ValueError):
+                values = {}
+        rc = self.bot.get_cog("RulesCog") if self.bot is not None else None
+        for name in ("bands", "min_tier"):
+            if values.get(name) in (None, [], ""):
+                value = None
+                if rc is not None and draft:
+                    try:
+                        value = await rc.value(draft["guild_id"], name)
+                    except Exception:  # noqa: BLE001 - Standard
+                        log.exception("Regelwert %s nicht gelesen", name)
+                values[name] = value if value not in (None, [], "") else rv.DEFAULTS[name]
+        return values
 
     async def refresh_rule_values(self, guild: discord.Guild):
         rc = self.bot.get_cog("RulesCog")
@@ -2533,9 +2559,11 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
                     action = ("finish", None)
                 else:
                     role = qoda_role(draft, slot["tag"])
-                    rank_count = tt.count_for_rank(slot["rank"])
+                    values = await self.draft_values(draft)
+                    min_tier = int(values["min_tier"])
+                    rank_count = rv.count_for(values["bands"], slot["rank"]) or tt.count_for_rank(slot["rank"])
                     possible = self.map.max_possible(rank_count, taken_by(slots),
-                                                     reach=reach_of(slots, slot["rank"]))
+                                                     reach=reach_of(slots, slot["rank"]), min_tier=min_tier)
                     unavoidable = not possible
                     if unavoidable:
                         possible = self.map.max_possible(rank_count, taken_by(slots), strict=False)
@@ -2601,8 +2629,9 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
             return False
         taken = taken_by(slots)
         qoda_taken = [tid for s in slots if s["qoda"] == "A" and s["status"] == "done" for tid in picks_of(s)]
+        min_tier = int((await self.draft_values(draft))["min_tier"])
         options = await asyncio.to_thread(suggest.candidates, self.map, count, taken, role, qoda_taken,
-                                          strict=strict, reach=reach_of(slots, slot["rank"]))
+                                          strict=strict, reach=reach_of(slots, slot["rank"]), min_tier=min_tier)
         if len(options) != 1:
             return False
         picks = sorted(options[0])
@@ -2735,7 +2764,7 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
         async with self.search:
             picks = await asyncio.to_thread(suggest.suggest, self.map, mode, slot["count"], taken_by(slots),
                                             slot["qoda"], qoda_taken, upcoming(draft, slots, rank),
-                                            reach_of(slots, rank))
+                                            reach_of(slots, rank), int((await self.draft_values(draft))["min_tier"]))
         if not picks:
             await interaction.followup.send(tu(interaction, "draft_suggest_none"), ephemeral=True)
             return
@@ -2774,17 +2803,19 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
             return
         qoda_taken = [tid for s in slots if s["qoda"] == "A" and s["status"] == "done" for tid in picks_of(s)]
         reach = reach_of(slots, rank)
-        strict = self.map.max_possible(slot["count"], taken, reach=reach) > 0
+        min_tier = int((await self.draft_values(draft))["min_tier"])
+        strict = self.map.max_possible(slot["count"], taken, reach=reach, min_tier=min_tier) > 0
         errors, hints = self.map.validate(picks, slot["count"], taken, slot["qoda"], qoda_taken, strict=strict,
-                                          reach=reach)
+                                          reach=reach, min_tier=min_tier)
         if errors:
             lang = lang_of(interaction.locale)
             await interaction.followup.send(_fit(tu(interaction, "draft_invalid", names=self.map.names(picks) or "–",
                                                    errors="\n".join(f"❌ {tt.tr_msg(e, lang)}" for e in errors))),
                                             ephemeral=True)
             return
-        lonely = self.map.lonely_t1(taken, set(picks))
-        stranded = [] if strict else self.map.stranded(taken, set(picks), reach)
+        # Stufe 1 (2.5): T1 ohne freien Nachbarn ist ein Verstoß (Fehler bzw. ohne andere Wahl in stranded)
+        lonely = self.map.lonely_t1(taken, set(picks)) if min_tier >= 2 else []
+        stranded = [] if strict else self.map.stranded(taken, set(picks), reach, min_tier)
         short = await self.shortfall(draft, slots, rank, picks)
         embed = discord.Embed(title=tu(interaction, "draft_preview_title", tag=slot["tag"]),
                               description=(intro + "\n" if intro else "") +
@@ -2828,11 +2859,12 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
             qoda_taken = [tid for s in slots if s["qoda"] == "A" and s["status"] == "done" for tid in picks_of(s)]
             taken = taken_by(slots)
             reach = reach_of(slots, rank)
-            strict = self.map.max_possible(slot["count"], taken, reach=reach) > 0
+            min_tier = int((await self.draft_values(draft))["min_tier"])
+            strict = self.map.max_possible(slot["count"], taken, reach=reach, min_tier=min_tier) > 0
             errors, _hints = self.map.validate(picks, slot["count"], taken, slot["qoda"], qoda_taken, strict=strict,
-                                               reach=reach)
-            warn = self.map.lonely_t1(taken, set(picks)) + ([] if strict else self.map.stranded(taken, set(picks),
-                                                                                                 reach))
+                                               reach=reach, min_tier=min_tier)
+            warn = (self.map.lonely_t1(taken, set(picks)) if min_tier >= 2 else []) + \
+                ([] if strict else self.map.stranded(taken, set(picks), reach, min_tier))
             if errors or not set(warn) <= set(isolates) or \
                     (not short_ok and await self.shortfall(draft, slots, rank, picks)):   # Stand hat sich geändert
                 await interaction.followup.send(fit_lines([f"❌ {tt.tr_msg(e, lang_of(interaction.locale))}"
@@ -3419,7 +3451,7 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
             await interaction.followup.send(t("draft_correct_bad"), ephemeral=True)
             return
         slots = await db.draft_slots(draft["id"])
-        new, errors, hints = correction(self.map, entries, slots, draft["season"])
+        new, errors, hints = correction(self.map, entries, slots, draft["season"], values=await self.draft_values(draft))
         if errors:
             await interaction.followup.send(_fit_errors("draft_correct_errors", [f"❌ {e}" for e in errors]),
                                             ephemeral=True)
@@ -3569,7 +3601,7 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
             await interaction.followup.send(t("draft_correct_bad"), ephemeral=True)
             return
         slots = await db.draft_slots(draft["id"])
-        new, errors, hints = amend_check(self.map, entries, slots, draft["season"])
+        new, errors, hints = amend_check(self.map, entries, slots, draft["season"], await self.draft_values(draft))
         if errors:
             await interaction.followup.send(_fit_errors("draft_correct_errors", [f"❌ {e}" for e in errors]),
                                             ephemeral=True)
@@ -3654,7 +3686,8 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
                 return None, t("draft_amend_none")
             slots = await db.draft_slots(draft_id)
             entries = {s["tag"]: new.get(s["tag"], picks_of(s)) for s in slots}
-            changed, errors, _hints = amend_check(self.map, entries, slots, draft["season"])
+            changed, errors, _hints = amend_check(self.map, entries, slots, draft["season"],
+                                                  await self.draft_values(draft))
             if errors:
                 return None, _fit_errors("draft_correct_errors", [f"❌ {e}" for e in errors])
             if not changed:
@@ -3992,7 +4025,8 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
         slots = await db.draft_slots(draft["id"])
         new = json.loads(amend["new"])
         entries = {s["tag"]: new.get(s["tag"], picks_of(s)) for s in slots}
-        _changed, errors, _hints = amend_check(self.map, entries, slots, draft["season"])
+        _changed, errors, _hints = amend_check(self.map, entries, slots, draft["season"],
+                                               await self.draft_values(draft))
         final_agreed = agreed if agreed is not None else json.loads(amend["agreed"])
         if errors:
             await db.update_amend(amend["id"], only_if={"status": "pending"}, agreed=json.dumps(final_agreed),

@@ -235,11 +235,14 @@ class TerritoryMap:
                     todo.append(n)
         return seen == tids
 
-    def isolated(self, taken: Set[str], reach: Optional[int] = None) -> Set[str]:
+    def isolated(self, taken: Set[str], reach: Optional[int] = None, min_tier: int = 2) -> Set[str]:
         """Regel 4.2: freie Gebiete ab T2, die niemand mehr nehmen kann - von keinem freien T1 über freie Gebiete
         erreichbar (eine Auswahl braucht ein T1 und muss zusammenhängen). reach: höchste Gebietszahl, die noch
         gewählt wird - weiter entfernte Gebiete (kürzester Weg ab einem freien T1 länger als reach Gebiete) kann
-        keiner mehr nehmen, sie zählen schon als isoliert."""
+        keiner mehr nehmen, sie zählen schon als isoliert.
+        min_tier: Stufe aus Regel 4.2 („2* or higher“). Ab 3 dürfen T2 isoliert werden; bei 1 (Paket 2.5) zählt
+        auch ein freies T1 ohne freien Nachbarn - es kann nur noch allein genommen werden -, sofern noch jemand mehr
+        als 1 Gebiet wählt (reach ≥ 2)."""
         free = self.selectable - set(taken)
         dist = {t: 1 for t in free if self.territories[t].tier == 1}
         todo = deque(dist)
@@ -251,11 +254,14 @@ class TerritoryMap:
                 if n in free and n not in dist:
                     dist[n] = dist[cur] + 1
                     todo.append(n)
-        return {t for t in free - set(dist) if self.territories[t].tier >= 2}
+        out = {t for t in free - set(dist) if self.territories[t].tier >= max(2, min_tier)}
+        if min_tier <= 1 and (reach is None or reach >= 2):
+            out |= {t for t in free if self.territories[t].tier == 1 and not (self.territories[t].neighbors & free)}
+        return out
 
     def validate(self, picks: Sequence[str], count: int, taken: Set[str], qoda: Optional[str] = None,
                  qoda_taken: Iterable[str] = (), strict: bool = True,
-                 reach: Optional[int] = None) -> Tuple[List[str], List[str]]:
+                 reach: Optional[int] = None, min_tier: int = 2) -> Tuple[List[str], List[str]]:
         """-> (Fehler, Hinweise). qoda: "A"/"B" für die Qoda-Allianzen der Regel 3.5, sonst None.
         qoda_taken: Gebiete, die Alliance A schon gewählt hat (für B). strict=False: Regel 4.2 ist nicht mehr
         einzuhalten (keine Wahl ohne Isolierung) - dann kein Fehler, siehe stranded. reach: siehe isolated."""
@@ -287,17 +293,23 @@ class TerritoryMap:
             if n not in chosen or not rest <= chosen or len(chosen & pair) != len(rest):
                 errors.append(Msg("terr_qoda_b", nujord=QODA_B_FIXED, rest=self.names(rest)) if self.names(rest)
                               else Msg("terr_qoda_b_any", nujord=QODA_B_FIXED))
-        new_isolated = self.isolated(taken | chosen, reach) - self.isolated(taken, reach)
+        new_isolated = self.isolated(taken | chosen, reach, min_tier) - self.isolated(taken, reach, min_tier)
         if strict and new_isolated and not errors:
-            errors.append(Msg("terr_isolated", names=self.names(new_isolated)))
+            far = {x for x in new_isolated if self.territories[x].tier >= 2}
+            if far:
+                errors.append(Msg("terr_isolated", names=self.names(far)))
+            if new_isolated - far:                   # Stufe 1: T1 ohne freien Nachbarn (Paket 2.5)
+                errors.append(Msg("terr_isolated_t1", names=self.names(new_isolated - far)))
         if not errors:
             hints += self.hints(taken, chosen)
             # Keine Einnahme-Reihenfolge nach Tiers mehr (To-do 33, Nutzer 2026-12-18): im Spiel reicht T1 + zusammenhängend.
         return errors, hints
 
-    def stranded(self, taken: Set[str], chosen: Set[str], reach: Optional[int] = None) -> List[str]:
-        """Freie Gebiete ab T2, die erst durch diese Wahl niemand mehr nehmen kann (Regel 4.2)."""
-        return sorted(self.isolated(set(taken) | set(chosen), reach) - self.isolated(set(taken), reach))
+    def stranded(self, taken: Set[str], chosen: Set[str], reach: Optional[int] = None,
+                 min_tier: int = 2) -> List[str]:
+        """Freie Gebiete, die erst durch diese Wahl gegen Regel 4.2 verstoßen (Stufe min_tier, siehe isolated)."""
+        return sorted(self.isolated(set(taken) | set(chosen), reach, min_tier)
+                      - self.isolated(set(taken), reach, min_tier))
 
     def lonely_t1(self, taken: Set[str], chosen: Set[str]) -> List[str]:
         """Freie T1, die durch diese Wahl keinen freien Nachbarn mehr haben - spätere Allianzen bekommen dort nur noch
@@ -323,15 +335,16 @@ class TerritoryMap:
                 out.append(Msg("terr_hint_only_with", name=terr.name, other=self.territories[only].name))
         return out
 
-    def max_possible(self, count: int, taken: Set[str], strict: bool = True, reach: Optional[int] = None) -> int:
+    def max_possible(self, count: int, taken: Set[str], strict: bool = True, reach: Optional[int] = None,
+                     min_tier: int = 2) -> int:
         """Größte Anzahl <= count, für die es noch eine gültige Auswahl gibt (T1, zusammenhängend, Regel 4.2 nur
         bei strict; reach siehe isolated)."""
         free = self.selectable - set(taken)
-        before = self.isolated(taken, reach)
+        before = self.isolated(taken, reach, min_tier)
         for k in range(count, 0, -1):
             for subset in self._connected_subsets(free, k):
                 if any(self.territories[t].tier == 1 for t in subset) and \
-                        (not strict or not (self.isolated(set(taken) | subset, reach) - before)):
+                        (not strict or not (self.isolated(set(taken) | subset, reach, min_tier) - before)):
                     return k
         return 0
 

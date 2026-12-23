@@ -24,19 +24,21 @@ def iso_value(m: TerritoryMap, tids: Iterable[str]) -> Tuple[int, int, int, int]
 
 
 def candidates(m: TerritoryMap, count: int, taken: Set[str], qoda: Optional[str] = None,
-               qoda_taken: Sequence[str] = (), strict: bool = True, reach: Optional[int] = None) -> List[frozenset]:
-    """Alle gültigen Auswahlen genau dieser Anzahl (gleiche Prüfung wie bei der Abgabe)."""
+               qoda_taken: Sequence[str] = (), strict: bool = True, reach: Optional[int] = None,
+               min_tier: int = 2) -> List[frozenset]:
+    """Alle gültigen Auswahlen genau dieser Anzahl (gleiche Prüfung wie bei der Abgabe, Stufe aus Regel 4.2)."""
     return [sub for sub in m._connected_subsets(m.selectable - set(taken), count)
-            if not m.validate(list(sub), count, set(taken), qoda, qoda_taken, strict=strict, reach=reach)[0]]
+            if not m.validate(list(sub), count, set(taken), qoda, qoda_taken, strict=strict, reach=reach,
+                              min_tier=min_tier)[0]]
 
 
-def _quick_pick(m: TerritoryMap, count: int, taken: Set[str]) -> Set[str]:
+def _quick_pick(m: TerritoryMap, count: int, taken: Set[str], min_tier: int = 2) -> Set[str]:
     """Für die Vorausrechnung: die erste gültige Auswahl ohne isoliertes T1 (sonst irgendeine, sonst weniger)."""
     for strict in (True, False):
         for k in range(count, 0, -1):
             fallback = None
             for sub in m._connected_subsets(m.selectable - taken, k):
-                if m.validate(list(sub), k, taken, strict=strict)[0]:
+                if m.validate(list(sub), k, taken, strict=strict, min_tier=min_tier)[0]:
                     continue
                 if not m.lonely_t1(taken, set(sub)):
                     return set(sub)
@@ -46,11 +48,11 @@ def _quick_pick(m: TerritoryMap, count: int, taken: Set[str]) -> Set[str]:
     return set()
 
 
-def shortfall(m: TerritoryMap, taken: Set[str], later: Sequence[int]) -> int:
+def shortfall(m: TerritoryMap, taken: Set[str], later: Sequence[int], min_tier: int = 2) -> int:
     """Wie viele Gebiete fehlen den folgenden Rängen am Ende, wenn jede danach einfach gemeinschaftlich wählt."""
     taken, missing = set(taken), 0
     for count in later:
-        pick = _quick_pick(m, count, taken)
+        pick = _quick_pick(m, count, taken, min_tier)
         missing += count - len(pick)
         taken |= pick
     return missing
@@ -58,12 +60,12 @@ def shortfall(m: TerritoryMap, taken: Set[str], later: Sequence[int]) -> int:
 
 def suggest(m: TerritoryMap, mode: str, count: int, taken: Set[str], qoda: Optional[str] = None,
             qoda_taken: Sequence[str] = (), later: Sequence[int] = (),
-            reach: Optional[int] = None) -> Optional[List[str]]:
+            reach: Optional[int] = None, min_tier: int = 2) -> Optional[List[str]]:
     """Vorschlag für die Allianz am Zug. later: Gebietszahlen der folgenden Ränge in ihrer Reihenfolge.
-    reach: Regel 4.2 wie bei der Abgabe (siehe TerritoryMap.isolated)."""
+    reach, min_tier: Regel 4.2 wie bei der Abgabe (siehe TerritoryMap.isolated)."""
     taken = set(taken)
-    strict = m.max_possible(count, taken, reach=reach) > 0
-    found = candidates(m, count, taken, qoda, qoda_taken, strict, reach)
+    strict = m.max_possible(count, taken, reach=reach, min_tier=min_tier) > 0
+    found = candidates(m, count, taken, qoda, qoda_taken, strict, reach, min_tier)
     if not found:
         return None
     if mode == "isogenite":
@@ -72,10 +74,10 @@ def suggest(m: TerritoryMap, mode: str, count: int, taken: Set[str], qoda: Optio
     # community: erst grob (keine isolierten T1, freie Nachbarschaft erhalten), dann die besten vorausrechnen
     def rough(s):
         rest = taken | set(s)
-        return len(m.lonely_t1(taken, set(s))), len(m.stranded(taken, set(s), reach)), -_open_t1(m, rest), \
+        return len(m.lonely_t1(taken, set(s))), len(m.stranded(taken, set(s), reach, min_tier)), -_open_t1(m, rest), \
             tuple(-x for x in iso_value(m, s))
     short = sorted(found, key=rough)[:LOOKAHEAD]
-    best = min(short, key=lambda s: (shortfall(m, taken | set(s), later),) + rough(s))
+    best = min(short, key=lambda s: (shortfall(m, taken | set(s), later, min_tier),) + rough(s))
     return _ordered(m, best)
 
 
