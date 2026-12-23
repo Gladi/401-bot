@@ -22,6 +22,7 @@ def _player(pid: int, name: str, tag: str, rank: str = "Operative"):
 
 
 class IdentitySnapshotAndRankingR47Tests(unittest.TestCase):
+    @patch.object(__import__('bot401.cogs.rename', fromlist=['x']), "AUTO_ALLIANCE_ACTIONS", True)  # v6: Umbenennung umgesetzt
     def test_write_ranking_stores_stfc_ids_and_renamed_alliance_is_kept_not_dropped(self):
         db.init()
         cog = make_cog(with_map=True)

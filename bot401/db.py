@@ -735,11 +735,22 @@ def upsert_alliance_identities_sync(items: List[Tuple[int, str, str]]) -> int:
         return len(valid)
 
 
-def alliance_id_map_sync() -> Dict[str, int]:
-    """Aktuelle Zuordnung Tag -> stfc.pro-Allianz-ID aus alliance_identities (ohne verdrängte '#id:tag'-Einträge)."""
+def alliance_id_map_sync(applied: bool = False) -> Dict[str, int]:
+    """Aktuelle Zuordnung Tag -> stfc.pro-Allianz-ID aus alliance_identities (ohne verdrängte '#id:tag'-Einträge).
+    applied: das im Bot umgesetzte Kürzel statt des auf stfc.pro gesehenen (solange Umbenennungen nur gemeldet
+    werden, Review R7)."""
+    column = "COALESCE(applied_tag, tag)" if applied else "tag"
     with _conn() as conn:
-        return {tag: sid for tag, sid in conn.execute("SELECT tag, stfc_id FROM alliance_identities")
+        return {tag: sid for tag, sid in conn.execute(f"SELECT {column}, stfc_id FROM alliance_identities")
                 if not str(tag).startswith("#")}
+
+
+def applied_tags_sync() -> Dict[int, str]:
+    """stfc.pro-ID -> im Bot umgesetztes Kürzel (nur Einträge mit applied_tag)."""
+    with _conn() as conn:
+        return {sid: tag for sid, tag in conn.execute(
+            "SELECT stfc_id, applied_tag FROM alliance_identities WHERE applied_tag IS NOT NULL "
+            "AND applied_tag NOT LIKE '#%'")}
 
 
 def all_alliance_identities_sync() -> List[dict]:
@@ -1461,6 +1472,7 @@ def update_merge_choice_sync(choice_id: int, only_if: Optional[dict] = None, **f
 
 upsert_alliance_identities = _async(upsert_alliance_identities_sync)
 alliance_id_map = _async(alliance_id_map_sync)
+applied_tags = _async(applied_tags_sync)
 all_alliance_identities = _async(all_alliance_identities_sync)
 current_tag_for = _async(current_tag_for_sync)
 update_alliance_identity = _async(update_alliance_identity_sync)

@@ -6,6 +6,7 @@ import json
 import pickle
 import unittest
 from types import SimpleNamespace
+import unittest.mock
 from unittest.mock import AsyncMock, MagicMock
 
 import _testenv  # noqa: F401
@@ -53,3 +54,72 @@ class StillLostTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RenameReportOnlyTests(unittest.TestCase):
+    """H1 (Review R7): Schalter 2 aus + Umbenennung auf stfc.pro -> die Allianz bleibt unter ihrem alten Kürzel im
+    Ranking und beim Start, statt als „dissolved“ wegzufallen."""
+
+    def setUp(self):
+        from bot401 import db
+        self.db = db
+        db.init()
+
+    def live(self):
+        return {"NEWX": SimpleNamespace(alliance_id=9100, tag="NEWX", name="New", players=40, power=300),
+                "BBBX": SimpleNamespace(alliance_id=9200, tag="BBBX", name="B", players=40, power=200)}
+
+    def cog(self, live):
+        pro = MagicMock()
+        pro.alliances = AsyncMock(return_value=live)
+        c = make_cog()
+        c.bot = MagicMock()
+        c.bot.get_cog = MagicMock(side_effect=lambda n: SimpleNamespace(pro=pro) if n == "RenameCog" else None)
+        return c
+
+    def test_start_keeps_the_old_tag_while_renames_are_report_only(self):
+        from bot401.cogs import rename
+        asyncio.run(self.db.upsert_alliance_identities([(9100, "OLDX", "Old"), (9200, "BBBX", "B")]))
+        live = self.live()
+        asyncio.run(self.db.upsert_alliance_identities([(i.alliance_id, i.tag, i.name) for i in live.values()]))
+        self.assertFalse(rename.AUTO_ALLIANCE_ACTIONS)
+        slots, dropped, renamed, initial = asyncio.run(self.cog(live).check_ranking_live([("OLDX", None),
+                                                                                          ("BBBX", None)]))
+        self.assertEqual(([s[1] for s in slots], dropped, renamed), (["OLDX", "BBBX"], [], []))
+        self.assertEqual(initial[0]["stfc_id"], 9100)
+        rows = []
+        c = self.cog(live)
+        c.bot.get_cog = MagicMock(side_effect=lambda n: {"RenameCog": SimpleNamespace(pro=SimpleNamespace(
+            alliances=AsyncMock(return_value=live))), "SheetCog": SimpleNamespace(client=SimpleNamespace(
+                replace=AsyncMock(side_effect=lambda tab, r: rows.extend(r))))}.get(n))
+        with unittest.mock.patch.object(__import__("bot401.cogs.draft", fromlist=["x"]), "forum_map",
+                                        return_value={"OLDX": 1, "BBBX": 2}):
+            asyncio.run(c.write_ranking(MagicMock(id=1)))
+        self.assertEqual([r[2] for r in rows], ["OLDX", "BBBX"])              # Forum heißt noch [OLDX]
+
+
+class StuckReminderTests(unittest.TestCase):
+    def test_undeletable_reminder_is_retried_hourly_then_given_up(self):
+        import time
+        from bot401 import db
+        from test_stage1_package6 import _admin_vote
+        from test_votes_hardening import FakeVoteChannel, make_votes_cog
+        db.init()
+        gid, ch = 8701, FakeVoteChannel(8701)
+        c = make_votes_cog(MagicMock(id=gid))
+        c.vote_channel = MagicMock(return_value=ch)
+        c._admin = AsyncMock()
+        c._remove_admin_card = AsyncMock()
+        now = time.time()
+        vid = _admin_vote(gid, ch, now - 3600)
+        ch.messages[21] = {"alive": True}
+        db.update_vote_sync(vid, reminder_ids="[21]", reminder_id=21)
+        ch.fail_delete = True
+        guild = MagicMock(id=gid)
+        asyncio.run(c.remove_closed_cards(guild, {}, now))
+        first = c._reminder_retry[vid]
+        asyncio.run(c.remove_closed_cards(guild, {}, now + 60))          # innerhalb der Stunde: kein neuer Versuch
+        self.assertEqual(c._reminder_retry[vid], first)
+        asyncio.run(c.remove_closed_cards(guild, {}, now + 25 * 3600))   # nach einem Tag: aufgeben + Admin-Log
+        self.assertIsNone(db.get_vote_sync(vid)["reminder_ids"])
+        c._admin.assert_awaited_once()

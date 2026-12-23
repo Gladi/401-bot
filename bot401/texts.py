@@ -524,6 +524,9 @@ T = {
     "draft_short_really": "⚠️ **Really?** Only the admins can undo a confirmed pick.",
     "draft_short_public": "⚠️ Since this pick not every following alliance can get its full number of territories - "
                           "confirmed twice on purpose.",
+    "vote_reminder_stuck_t": "Vote Reminder Not Deleted",
+    "vote_reminder_stuck": "{n} reminder message(s) of vote #{id} could not be deleted for a day (missing permission or "
+                           "channel gone). The bot stops trying - please delete them by hand if they are still there.",
     "draft_log_fewer": "[{tag}] took fewer territories than allowed: {n} of {count} (confirmed twice by {user}).",
     "draft_log_short": "[{tag}] confirmed a pick after which not every following alliance can get its full number "
                        "({user}).",
@@ -1066,7 +1069,7 @@ T = {
     "leader_auto_log": "The Admiral of **[{tag}]** changed stably (≥ 48 h) on stfc.pro from **{old}** to **{new}** ({discord}).\nAlliance roles updated; RoE confirmation remains valid.",
     "leader_unlinked_t": "New Admiral Not Linked",
     "rename_seen_t": "Alliance change seen (report only)",
-    "rename_seen_log": "stfc.pro now shows **[{old}]** ({old_name}) as **[{new}]** ({name}). Automatic renaming is switched off for now - nothing was changed. Please update the sheet, nicknames and roles by hand if needed.",
+    "rename_seen_log": "stfc.pro now shows **[{old}]** ({old_name}) as **[{new}]** ({name}). Automatic renaming is switched off for now - nothing was changed. The bot keeps using **[{old}]** everywhere (sheet, RoE forum, roles, nicknames, ranking and draft) until automatic renaming is switched on, then it renames everything at once. Please do not rename by hand - a partial rename would break the link between sheet, forum and draft.",
     "leader_seen_t": "Admiral change seen (report only)",
     "leader_seen_log": "The Admiral of **[{tag}]** on stfc.pro changed stably (≥ 48 h) to **{name}**. Automatic handover is switched off for now - nothing was changed. Please update the sheet and roles by hand if needed.",
     "leader_unlinked_log": "The Admiral of **[{tag}]** changed stably (≥ 48 h) on stfc.pro to **{name}**, who is not linked on Discord yet.\nPlease ask **{name}** to link their Discord account — the Admiral role will be granted automatically once linked.",

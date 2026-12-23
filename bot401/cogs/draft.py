@@ -997,6 +997,13 @@ class DraftCog(commands.GroupCog, group_name="draft", group_description="Territo
         await self._admin(interaction.guild, t("draft_log_ranking_scheduled", when=f"<t:{stamp}:F>",
                                                user=interaction.user.mention))
 
+    @staticmethod
+    async def bot_tags() -> Optional[Dict[int, str]]:
+        """Solange Umbenennungen nur gemeldet werden (Schalter 2 aus): stfc.pro-ID -> Kürzel, das der Bot überall
+        noch verwendet (Sheet, Forum, Rollen). None = Schalter an, das stfc.pro-Kürzel gilt (Review R7)."""
+        from bot401.cogs import rename as rename_mod
+        return None if rename_mod.AUTO_ALLIANCE_ACTIONS else await db.applied_tags()
+
     async def write_ranking(self, guild: discord.Guild) -> Optional[List[List[str]]]:
         """Rangliste nach Stärke auf stfc.pro (nur Allianzen mit RoE-Forum) ins Blatt Territory Draft und
         stfc.pro-Allianz-IDs in die Bot-DB (alliance_identities). None: stfc.pro nicht erreichbar."""
@@ -1010,11 +1017,13 @@ class DraftCog(commands.GroupCog, group_name="draft", group_description="Territo
         if id_items:
             await db.upsert_alliance_identities(id_items)
         eligible = set(forum_map(guild, await db.get_config(guild.id)))
+        applied = await self.bot_tags() or {}
         rows = []
         for info in sorted(alliances.values(), key=lambda a: -a.power):
-            if info.tag in eligible:
+            tag = applied.get(getattr(info, "alliance_id", None), info.tag)
+            if tag in eligible:
                 rank = len(rows) + 1
-                rows.append([str(rank), str(tt.count_for_rank(rank) or "–"), info.tag, "", ""])
+                rows.append([str(rank), str(tt.count_for_rank(rank) or "–"), tag, "", ""])
         await self.sheet.client.replace(sheets.TERRITORY, rows)
         return rows
 
@@ -1084,7 +1093,8 @@ class DraftCog(commands.GroupCog, group_name="draft", group_description="Territo
         """Prüft eine Rangliste vor dem (Neu-)Start gegen stfc.pro primär über stfc.pro-Allianz-ID (2b):
         umbenannte Allianzen bleiben erhalten, aufgelöste fallen weg, übrige rücken auf (count_for_rank),
         Rang 18 bleibt frei. Bei stfc.pro-Ausfall oder < 50 % Treffern bleibt die Rangliste unverändert."""
-        id_map = await db.alliance_id_map()
+        applied = await self.bot_tags()
+        id_map = await db.alliance_id_map(applied=applied is not None)
         resolved = [(tag, sid if sid is not None else id_map.get(tag)) for tag, sid in entries]
         base_slots = [(r, tag, tt.count_for_rank(r)) for r, (tag, _sid) in enumerate(resolved, start=1)
                       if tt.count_for_rank(r)]
@@ -1099,18 +1109,20 @@ class DraftCog(commands.GroupCog, group_name="draft", group_description="Territo
             return base_slots, [], [], base_init
         if not found:
             return base_slots, [], [], base_init
-        live_by_id = {a.alliance_id: a.tag for a in found.values()
+        live_by_id = {a.alliance_id: (applied or {}).get(a.alliance_id, a.tag) for a in found.values()
                       if isinstance(getattr(a, "alliance_id", None), int)}
         live_tag_to_id = {tag: aid for aid, tag in live_by_id.items()}
         id_items = [(a.alliance_id, a.tag, a.name if isinstance(getattr(a, "name", None), str) else a.tag)
                     for a in found.values() if isinstance(getattr(a, "alliance_id", None), int)]
         if id_items:
             await db.upsert_alliance_identities(id_items)
+        live_tags = set(live_by_id.values()) | {k for k, a in found.items()
+                                                 if not isinstance(getattr(a, "alliance_id", None), int)}
         seen_count = sum(1 for tag, sid in resolved
-                         if (sid is not None and sid in live_by_id) or (sid is None and tag in found))
+                         if (sid is not None and sid in live_by_id) or (sid is None and tag in live_tags))
         if seen_count * 2 < len(resolved):
             return base_slots, [], [], base_init
-        slots, dropped, renamed, initial = prune_ranking_by_id(resolved, live_by_id, found.keys())
+        slots, dropped, renamed, initial = prune_ranking_by_id(resolved, live_by_id, live_tags)
         if not slots:
             return base_slots, [], [], base_init
         for item in initial:

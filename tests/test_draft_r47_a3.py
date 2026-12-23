@@ -34,6 +34,7 @@ def _create_restart_vote(gid: int, draft_id: int, status: str, result: dict = No
 
 
 class SenateRestartExecR47Tests(unittest.TestCase):
+    @patch.object(__import__('bot401.cogs.rename', fromlist=['x']), "AUTO_ALLIANCE_ACTIONS", True)  # v6: Umbenennung umgesetzt
     def test_2a_and_2b_restart_ignores_missed_swaps_and_keeps_renamed_alliance_by_id(self):
         db.init()
         db.upsert_alliance_identities_sync([

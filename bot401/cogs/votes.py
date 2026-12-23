@@ -486,6 +486,10 @@ class AdminVoteModal(discord.ui.Modal):
         await send(tu(interaction, "error"), ephemeral=True)
 
 
+REMINDER_RETRY = 3600            # nicht löschbare Erinnerung: höchstens stündlich erneut (Review R7)
+REMINDER_GIVE_UP = 24 * 3600     # einen Tag nach dem Ende aufgeben, einmal Admin-Log
+
+
 def reminder_ids(v: dict) -> List[int]:
     """Alle gespeicherten Erinnerungsnachrichten einer Abstimmung (Liste + ältere Einzelspalte)."""
     ids = json.loads(v.get("reminder_ids") or "[]")
@@ -501,6 +505,7 @@ class VotesCog(commands.GroupCog, group_name="votes", group_description="Senate 
     def __init__(self, bot: commands.Bot):
         self.bot = bot
         self._seat_check: Dict[int, float] = {}
+        self._reminder_retry: Dict[int, float] = {}      # Abstimmung -> nächster Löschversuch übriger Erinnerungen
         self._key_notice = 0.0
         self._error_notice: Dict[Tuple[str, int], float] = {}
         self.pro = stfc.StfcPro()
@@ -1169,8 +1174,15 @@ class VotesCog(commands.GroupCog, group_name="votes", group_description="Senate 
         schon beim Ende (6.2); Admin-Abstimmungen über einen eigenen Pfad (6.1, _remove_admin_card)."""
         now = now or time.time()
         for v in await db.votes(guild.id):
-            if v["status"] in ("done", "cancelled") and reminder_ids(v):
-                await self.delete_reminders(guild, v, config)        # 6.2: auch ältere Abschlüsse nachholen
+            if v["status"] in ("done", "cancelled") and reminder_ids(v) and \
+                    self._reminder_retry.get(v["id"], 0) <= now:     # 6.2: auch ältere Abschlüsse nachholen
+                if not await self.delete_reminders(guild, v, config):
+                    self._reminder_retry[v["id"]] = now + REMINDER_RETRY      # nicht jede Minute (Review R7)
+                    if now - (v.get("closed_at") or v["end_at"]) >= REMINDER_GIVE_UP:
+                        left = reminder_ids(await db.get_vote(v["id"]) or v)
+                        await db.update_vote(v["id"], reminder_ids=None, reminder_id=None)
+                        await self._admin(guild, logs.embed(t("vote_reminder_stuck_t"), logs.ORANGE, [], description=t(
+                            "vote_reminder_stuck", id=v["id"], n=len(left))))
                 v = await db.get_vote(v["id"]) or v
             if v["kind"] == "admin":
                 await self._remove_admin_card(guild, v, config, now)
