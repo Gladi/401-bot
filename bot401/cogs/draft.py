@@ -977,7 +977,12 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
         aktualisiert); fehlt ein Wert (Draft ohne Ranking-Datensatz), der für die Season gültige Wert der Regeln,
         sonst der Standard. Bänder 2.3 bestimmen die Gebietszahl, min_tier die Stufe aus Regel 4.2 (Paket 2.5)."""
         values: dict = {}
-        if draft and draft.get("ranking_id"):
+        if draft and draft.get("frozen_values"):          # Review R11 M3: ab dem Start fest im Draft
+            try:
+                values = dict(json.loads(draft["frozen_values"]))
+            except (TypeError, ValueError):
+                values = {}
+        elif draft and draft.get("ranking_id"):
             ranking = await db.get_ranking(draft["ranking_id"])
             try:
                 values = dict(json.loads(ranking["rule_values"] or "{}")) if ranking else {}
@@ -1210,7 +1215,9 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
                                        when=f"<t:{int(row['ranking_at'])}:F>"))
         frozen = await self.freeze_season(guild, row, "manual", by=interaction.user.id)
         if frozen is None:
-            await interaction.followup.send(t("draft_stfc_down"), ephemeral=True)
+            started = await db.draft_started_for(guild.id, row["season_start"], STARTED)   # Review R11 L5
+            await interaction.followup.send(t("rank_locked", season=row["season"]) if started else t("draft_stfc_down"),
+                                            ephemeral=True)
             return
         entries, _r, values = self.frozen(frozen)
         await interaction.followup.send(fit_lines([t("rank_done", season=frozen["season"], n=len(entries))] + [
@@ -1447,7 +1454,8 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
                     tag_by_id[old_id] = tag_by_id[e["stfc_id"]]
         a, b = tag_by_id.get(ranking.get("qoda_a_id")), tag_by_id.get(ranking.get("qoda_b_id"))
         top = kept[:values["qoda_top"]]
-        remaining = [x for x in (a, b) if x in top]
+        remaining = list(dict.fromkeys(x for x in (a, b) if x in top))   # Review R11 M1: beide Halter -> Z nur einmal
+        both_in_one = a is not None and a == b
         # Hand-Wahl (Review R9 H1): so viele Halter wie von Hand gesetzt - 0 = keine Qoda-Phase, 1 = ein Halter;
         # ohne Hand-Wahl zwei aus dem Vorschlag
         want = sum(1 for x in (ranking.get("qoda_a_id"), ranking.get("qoda_b_id")) if x is not None) \
@@ -1458,10 +1466,12 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
                        if exclude_season is None or str(row[0]).strip() != str(exclude_season).strip()]
             pa, pb = sheets.qoda_proposal(history, kept, values["qoda_top"])
             remaining += [x for x in (pa, pb) if x and x not in remaining]
-            pair = sorted(remaining[:want], key=kept.index)            # aufgefüllt: A/B nach Rang (5.2.1)
+            # aufgefüllt: A/B nach Rang (5.2.1); gingen beide Halter in Z auf, bleibt Z A und die nächste berechtigte
+            # wird B (4.3: Z übernimmt die Rolle von A, B gilt als weggefallen nach 4.2)
+            pair = remaining[:want] if both_in_one else sorted(remaining[:want], key=kept.index)
         a, b = (pair + [None, None])[0], (pair + [None, None])[1]
         hand = [tag_by_id.get(x) for x in (ranking.get("qoda_a_id"), ranking.get("qoda_b_id")) if x is not None]
-        replaced = bool(ranking.get("qoda_hand")) and sorted(x for x in (a, b) if x) != sorted(x for x in hand if x)
+        replaced = bool(ranking.get("qoda_hand")) and sorted(x for x in (a, b) if x) != sorted({x for x in hand if x})
         return {"slots": slots, "dropped": dropped, "renamed": renamed, "initial_ranking": initial, "a": a, "b": b,
                 "merged": merged, "qoda_top": values["qoda_top"], "hand_replaced": replaced}
 
@@ -1887,7 +1897,14 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
     async def close_all_cards(self, guild: discord.Guild, draft_id: int, reason: str):
         """cancel/restart/finish: alle offenen Register-Karten des Drafts schließen und ihre Knöpfe entfernen; die
         Erinnerungen des Drafts (Erinnerungshelfer 5.4) enden mit."""
-        await db.cancel_reminders(draft_id=draft_id)
+        for rem in await db.cancel_reminders(draft_id=draft_id):   # Review R11 L7: Erinnerungen löschen wie 6.2
+            for channel_id, message_id in rem.get("messages") or []:
+                channel = guild.get_channel(channel_id)
+                if channel is not None:
+                    try:
+                        await channel.get_partial_message(message_id).delete()
+                    except discord.HTTPException:
+                        pass
         for card in await db.close_draft_cards(draft_id, reason):
             await self._strip_card(guild, card)
 
@@ -2455,14 +2472,15 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
                     return
             if plan["begin_at"]:
                 did = await db.create_draft(guild.id, plan["season"], plan["when"], plan["slots"], plan["a"], plan["b"],
-                                            begin_at=plan["begin_at"], initial_ranking=plan.get("initial_ranking"))
+                                            begin_at=plan["begin_at"], initial_ranking=plan.get("initial_ranking"),
+                                            ranking_id=plan.get("ranking_id"))
             else:
                 cleared = await self.reset_channels(guild, await db.get_config(guild.id))
                 did = await db.create_draft(guild.id, plan["season"], plan["when"], plan["slots"], plan["a"], plan["b"],
-                                            launching=True, initial_ranking=plan.get("initial_ranking"))
+                                            launching=True, initial_ranking=plan.get("initial_ranking"),
+                                            ranking_id=plan.get("ranking_id"))     # Review R11 M3: gleich verknüpft
                 self.launching.add(did)
             if plan.get("ranking_id"):
-                await db.update_draft(did, ranking_id=plan["ranking_id"])
                 if plan.get("qoda_hand"):                  # Hand-Wahl gehört zum Datensatz (über die stfc.pro-ID)
                     ids = {i["tag"]: i.get("stfc_id") for i in plan.get("initial_ranking") or []}
                     await db.update_ranking(plan["ranking_id"], qoda_a_id=ids.get(plan["a"]),
@@ -2606,6 +2624,8 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
                         raise RuntimeError("no frozen ranking for this season")
                     ranking = await self.close_qoda_card(guild, ranking, "rank_card_started")   # zuerst schließen
                     plan = await self.start_plan_from(guild, ranking)
+                    if not unchecked and await self.recheck_missing(guild, draft, ranking, plan):
+                        return
                     if not plan["slots"] or not await db.fill_draft_slots(
                             draft["id"], plan["slots"], plan["a"], plan["b"], plan["initial_ranking"]):
                         raise RuntimeError("ranking could not be applied")
@@ -2630,6 +2650,28 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
                 await self.start_failed(guild, draft, exc)
         finally:
             self.launching.discard(draft["id"])
+
+    async def recheck_missing(self, guild: discord.Guild, draft: dict, ranking: dict, plan: dict) -> bool:
+        """Review R11 M4 [A-auto, Z34]: bis Paket 3 (Einzelprüfung 3.4) lässt der Start eine Allianz nur aus, wenn ihr
+        Fehlen bestätigt ist - von der Überwachung W2 schon gemeldet oder bei einem zweiten Abruf 30 Min später
+        wieder fehlend. Sonst zurück auf „scheduled“, Qoda-Karte wieder offen, Admin-Log. True = Start verschoben."""
+        try:
+            seen = set(json.loads(ranking.get("monitor_seen") or "[]"))
+        except (TypeError, ValueError):
+            seen = set()
+        new = [tag for tag in plan["dropped"] if f"gone:{tag}" not in seen]
+        if not new:
+            return False
+        at = time.time() + STFC_RETRY
+        if not await db.update_draft(draft["id"], only_if={"status": "launching"}, status="scheduled", begin_at=at):
+            return False
+        await db.update_ranking(ranking["id"], monitor_seen=json.dumps(sorted(seen | {f"gone:{x}" for x in new})))
+        await self._admin(guild, t("rank_log_start_recheck", season=draft["season"], when=f"<t:{int(at)}:t>",
+                                   tags=", ".join(f"[{x}]" for x in new)), ping=True)
+        fresh = await db.get_ranking(ranking["id"])
+        if fresh is not None:
+            await self.post_qoda_card(guild, fresh)
+        return True
 
     async def start_failed(self, guild: discord.Guild, draft: dict, exc: Exception):
         """Start auf halbem Weg gescheitert: eigener Status "failed" (kein Weiterlaufen, /draft resume lehnt ab),
@@ -3457,6 +3499,11 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
         state = draft["status"] + ((f" - starts <t:{int(draft['begin_at'])}:F>" if draft.get("begin_at") else
                                     f" - {t('draft_waiting_card')}") if draft["status"] == "scheduled" else
                                    f"\n{t('draft_failed')}" if draft["status"] == "failed" else "")
+        if draft["status"] == "paused":                 # Review R11 L3: Gründe und vorheriger Status
+            state += f" ({', '.join(await db.pause_reasons(draft['id']))}; from {draft.get('paused_from') or 'running'})"
+        elif draft["status"] == "scheduled" and draft.get("wait_until") and draft.get("begin_at"):
+            until = f"<t:{int(draft['wait_until'])}:t>"
+            state += " · " + t("draft_waiting_stfc", until=until)
         await interaction.response.send_message(f"**Season {draft['season']}** · {state}\n{qoda}\n"
                                                 + "\n".join(lines)[:1800], ephemeral=True)
 
@@ -3511,8 +3558,14 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
 
     async def after_resume(self, interaction: discord.Interaction, draft_id: int):
         """Letzter Pausengrund entfernt: melden, dann erst Flush (3.5), dann den Zug neu prüfen und fortsetzen."""
-        await self._announce(interaction, "draft_resumed")
         draft = await db.get_draft(draft_id)
+        active = next((s for s in await db.draft_slots(draft_id) if s["status"] == "active"), None) \
+            if draft is not None and draft["status"] == "running" else None
+        if active is not None and active.get("deadline"):  # Review R11 L4: die Zugkarte nennt noch die alte Frist
+            await self._announce(interaction, "draft_resumed_deadline", tag=active["tag"],
+                                 when=f"<t:{int(active['deadline'])}:F>")
+        else:
+            await self._announce(interaction, "draft_resumed")
         if draft is not None and draft["status"] == "running":
             await self.flush_pending_health_actions(interaction.guild, draft_id)
             await self.next_turn(interaction.guild, draft_id)

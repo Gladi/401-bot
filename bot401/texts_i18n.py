@@ -1312,6 +1312,7 @@ TR_MIRROR = {
                              "{rank} und bekommt eine neue Frist.",
         "draft_paused": "⏸️ Die Gebietswahl ist pausiert ({user}).",
         "draft_resumed": "▶️ Die Gebietswahl geht weiter ({user}).",
+        "draft_resumed_deadline": "▶️ Die Gebietswahl geht weiter ({user}). [{tag}] hat jetzt Zeit bis {when}.",
         "draft_skipped": "⏭️ **[{tag}]** wurde übersprungen ({user}).",
         "draft_undone": "↩️ Die Wahl von **[{tag}]** wurde zurückgenommen – die Allianz ist wieder dran ({user}).",
         "draft_reopened": "▶️ Die Wahl war abgeschlossen und ist wieder offen – die Allianzen, die mangels freiem "

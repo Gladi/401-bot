@@ -325,6 +325,9 @@ T = {
                                "/draft resume again.",
     "rank_log_hand_replaced": "⚠️ Season {season}: the hand-picked Qoda holder is no longer in the top - the start "
                               "uses the proposal A [{a}] · B [{b}].",
+    "rank_log_start_recheck": "⏳ Season {season}: {tags} not found on stfc.pro at the start - checking again at {when} "
+                              "before leaving them out (rule 3.4). Use /draft cancel or the Qoda card if needed.",
+    "draft_waiting_stfc": "stfc.pro unreachable - retrying, admin card at {until} at the latest",
     "draft_cancel_raced": "ℹ️ The territory selection changed just now - please check it and run /draft cancel again.",
     "card_state_changed": "ℹ️ The state changed – card refreshed. Please check it again.",
     "draft_too_late": "⏰ The deadline for this turn has passed - the selection was not saved.",
@@ -675,6 +678,7 @@ T = {
     "draft_missed_qoda": "⏰ **[{tag}]** did not pick in time and loses the first pick - it picks on its regular rank.",
     "draft_paused": "⏸️ The territory selection is paused ({user}).",
     "draft_resumed": "▶️ The territory selection continues ({user}).",
+    "draft_resumed_deadline": "▶️ The territory selection continues ({user}). [{tag}] now has until {when}.",
     "draft_skipped": "⏭️ **[{tag}]** was skipped ({user}).",
     "draft_no_pick": "⏭️ **[{tag}]** (rank {rank}) cannot pick: no free Tier 1 territory is left, and every "
                      "selection needs one. If an admin takes back a selection with /draft undo, it gets its turn "

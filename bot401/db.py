@@ -238,7 +238,8 @@ MIGRATIONS = {                                           # neue Spalten in vorha
                "pause_reasons": "TEXT NOT NULL DEFAULT '[]'",  # Stufe 2: Pausengründe als Menge (manual, help ...)
                "paused_from": "TEXT",                       # Stufe 2: Status vor der Pause (qoda / running)
                "revision": "INTEGER NOT NULL DEFAULT 0",    # Stufe 2: Brett-Revision des Drafts
-               "wait_until": "REAL"},                       # 3.4: stfc.pro weg beim Start - Admin-Karte ab hier
+               "wait_until": "REAL",
+               "frozen_values": "TEXT"},                    # Regelwerte des Rankings, beim Start kopiert (fest)                       # 3.4: stfc.pro weg beim Start - Admin-Karte ab hier
     "draft_slots": {"remind_at": "REAL",                   # Erinnerung des Zugs (Territory, Admiral, Vize)
                     "revision": "INTEGER NOT NULL DEFAULT 0"},   # Stufe 2: Revision des Platzes
     "draft_slot_identities": {"prev_status": "TEXT", "prev_picks": "TEXT",  # Sicherung für /draft restore (b3)
@@ -733,7 +734,7 @@ set_close_message = _async(set_close_message_sync)
 
 
 # ----------------- Gebietswahl (Territory Draft) -----------------
-DRAFT_FIELDS = {"wait_until", "status", "start_date", "begin_at", "ranking_id", "paused_remind", "qoda_remind_at", "qoda_a", "qoda_b", "a_choice", "b_choice", "qoda_message_id", "paused_left",
+DRAFT_FIELDS = {"frozen_values", "wait_until", "status", "start_date", "begin_at", "ranking_id", "paused_remind", "qoda_remind_at", "qoda_a", "qoda_b", "a_choice", "b_choice", "qoda_message_id", "paused_left",
                 "finished_at", "final_message_id", "corrected_at", "restart_vote_id", "restart_handled",
                 "restart_new_draft_id", "initial_ranking"}
 # Stufe 2 Revisionen: nur fachliche Änderungen zählen (nicht turn_message_id, remind_at, deadline u. Ä.)
@@ -1185,6 +1186,13 @@ def rename_alliance_sync(guild_id: int, stfc_id: Optional[int], old_tag: str, ne
                 "had_roe": had_roe, "in_sheet": row_a is not None}
 
 
+def _copy_values_in(conn, draft_id: int):
+    """Review R11 M3: die eingefrorenen Werte des Rankings beim Start in den Draft kopieren - ab da fest, egal was
+    später auf der Ranking-Zeile geschieht."""
+    conn.execute("UPDATE drafts SET frozen_values = (SELECT rule_values FROM rankings r WHERE r.id = drafts.ranking_id) "
+                 "WHERE id = ? AND ranking_id IS NOT NULL", (draft_id,))
+
+
 def create_draft_sync(guild_id: int, season: str, start_date: str, slots: List[Tuple[int, str, int]],
                       qoda_a: Optional[str] = None, qoda_b: Optional[str] = None,
                       begin_at: Optional[float] = None, launching: bool = False,
@@ -1205,6 +1213,8 @@ def create_draft_sync(guild_id: int, season: str, start_date: str, slots: List[T
         did = cur.lastrowid
         conn.executemany("INSERT INTO draft_slots (draft_id, rank, tag, count) VALUES (?, ?, ?, ?)",
                          [(did, r, t, c) for r, t, c in slots])
+        if status != "scheduled":
+            _copy_values_in(conn, did)
         return did
 
 
@@ -1286,6 +1296,7 @@ def create_restarted_draft_sync(old_draft_id: int, guild_id: int, season: str, s
         new_did = cur.lastrowid
         conn.executemany("INSERT INTO draft_slots (draft_id, rank, tag, count) VALUES (?, ?, ?, ?)",
                          [(new_did, r, t, c) for r, t, c in slots])
+        _copy_values_in(conn, new_did)
         upd = conn.execute(
             "UPDATE drafts SET restart_handled = 1, restart_new_draft_id = ? "
             "WHERE id = ? AND restart_handled = 2 AND restart_new_draft_id IS NULL",
@@ -1896,8 +1907,9 @@ def retry_reminder_sync(reminder_id: int, sent_before: int, now: float) -> bool:
             data = json.loads(row["data"] or "{}")
         except (TypeError, ValueError):
             data = {}
-        fails = int(data.get("fails", 0)) + 1
-        data["fails"] = fails
+        # Review R11 L1: Zähler je Schritt - ein neuer Schritt beginnt wieder bei 0
+        fails = (int(data.get("fails", 0)) if data.get("fail_step") == sent_before else 0) + 1
+        data["fails"], data["fail_step"] = fails, sent_before
         if fails > REMINDER_RETRIES:
             conn.execute("UPDATE reminders SET data = ? WHERE id = ?", (json.dumps(data), reminder_id))
             return False
@@ -2312,6 +2324,7 @@ def fill_draft_slots_sync(draft_id: int, slots: List[Tuple[int, str, int]], qoda
                                       "pending" if qoda_b else "none", json.dumps(initial_ranking), draft_id))
         conn.executemany("INSERT INTO draft_slots (draft_id, rank, tag, count) VALUES (?, ?, ?, ?)",
                          [(draft_id, r, tag, c) for r, tag, c in slots])
+        _copy_values_in(conn, draft_id)
         _bump(conn, draft_id)
         return True
 
