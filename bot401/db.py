@@ -2061,6 +2061,17 @@ announcement_failed = _async(announcement_failed_sync)
 drop_announcement = _async(drop_announcement_sync)
 orphaned_hold = _async(orphaned_hold_sync)
 card_closed_with = _async(card_closed_with_sync)
+
+
+def closed_cards_sync(draft_id: int, kind: str, reason: str) -> List[dict]:
+    """Review R16 N9 (Opus): geschlossene Karten einer Art mit diesem Grund (z. B. bestätigte Kürzel-Konflikte)."""
+    with _conn() as conn:
+        return [dict(r) for r in _row(conn).execute(
+            "SELECT * FROM admin_cards WHERE draft_id = ? AND kind = ? AND status = 'closed' AND closed_reason = ? "
+            "ORDER BY id", (draft_id, kind, reason))]
+
+
+closed_cards = _async(closed_cards_sync)
 release_hold = _async(release_hold_sync)
 retry_reminder = _async(retry_reminder_sync)
 move_reminder_deadline = _async(move_reminder_deadline_sync)
@@ -2398,6 +2409,18 @@ def scheduled_draft_for_sync(ranking_id: int) -> Optional[dict]:
         return dict(row) if row else None
 
 
+def ranking_started_sync(ranking_id: int) -> bool:
+    """Review R16 N3 (Opus): hat ein Draft mit diesem Ranking-Datensatz schon begonnen (wie STARTED in cogs/draft.py,
+    abgebrochene mit Plätzen zählen mit)?"""
+    with _conn() as conn:
+        return conn.execute("SELECT 1 FROM drafts d WHERE ranking_id = ? AND (status IN ('launching', 'qoda', 'running', "
+                            "'paused', 'done', 'failed') OR (status = 'cancelled' AND EXISTS (SELECT 1 FROM draft_slots s "
+                            "WHERE s.draft_id = d.id))) LIMIT 1", (ranking_id,)).fetchone() is not None
+
+
+ranking_started = _async(ranking_started_sync)
+
+
 def fill_draft_slots_sync(draft_id: int, slots: List[Tuple[int, str, int]], qoda_a: Optional[str],
                           qoda_b: Optional[str], initial_ranking: List[dict]) -> bool:
     """Geplanter Draft ohne Plätze startet (2.3): Plätze, Qoda A/B und Startrangliste aus dem eingefrorenen Ranking -
@@ -2447,6 +2470,31 @@ def create_ranking_sync(guild_id: int, season: str, season_start: float, ranking
                             "draft_planned_at, created_at, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                             (guild_id, season, season_start, ranking_at, draft_at, draft_at, time.time(),
                              created_by)).lastrowid
+
+
+def set_merge_new_choice_sync(ranking_id: int, target_id, value: str, only_unset: bool = False) -> bool:
+    """Review R16 N4 (Opus): F12-Wahl für ein Ziel Z atomar am Datensatz setzen (Lesen und Schreiben in einer
+    Schreib-Transaktion) - zwei Karten oder Karte und Frist überschreiben sich nicht gegenseitig. only_unset: nur
+    setzen, wenn für Z noch nichts gewählt ist (Vorgabe nach Fristablauf). -> True = gesetzt."""
+    with _conn() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute("SELECT merge_new_choice FROM rankings WHERE id = ?", (ranking_id,)).fetchone()
+        if row is None:
+            return False
+        try:
+            choice = json.loads(row[0]) if row[0] else {}
+        except (TypeError, ValueError):
+            choice = {}
+        if not isinstance(choice, dict):
+            choice = {}
+        if only_unset and str(target_id) in choice:
+            return False
+        choice[str(target_id)] = value
+        conn.execute("UPDATE rankings SET merge_new_choice = ? WHERE id = ?", (json.dumps(choice), ranking_id))
+        return True
+
+
+set_merge_new_choice = _async(set_merge_new_choice_sync)
 
 
 def get_ranking_sync(ranking_id: int) -> Optional[dict]:
@@ -2588,6 +2636,20 @@ rule_versions_full = _async(rule_versions_full_sync)
 proposal_vote_start = _async(proposal_vote_start_sync)
 season_dates = _async(season_dates_sync)
 draft_started_for = _async(draft_started_for_sync)
+
+
+def draft_done_for_sync(guild_id: int, season_start: float, window_days: int = 7) -> bool:
+    """Review R16 M4 (Opus): hat diese Season schon eine fertige Gebietswahl („done“, gleicher Tag-Vergleich wie
+    draft_started_for)? Abgebrochene oder gescheiterte zählen hier nicht - danach ist der späte Start erlaubt (F10)."""
+    day = dt.datetime.fromtimestamp(season_start, dt.timezone.utc)
+    lo = (day - dt.timedelta(days=window_days)).strftime("%Y%m%d")
+    hi = (day + dt.timedelta(days=window_days)).strftime("%Y%m%d")
+    with _conn() as conn:
+        return conn.execute("SELECT 1 FROM drafts WHERE guild_id = ? AND substr(start_date, 1, 8) BETWEEN ? AND ? "
+                            "AND status = 'done' LIMIT 1", (guild_id, lo, hi)).fetchone() is not None
+
+
+draft_done_for = _async(draft_done_for_sync)
 draft_seasons = _async(draft_seasons_sync)
 scheduled_draft_for = _async(scheduled_draft_for_sync)
 fill_draft_slots = _async(fill_draft_slots_sync)

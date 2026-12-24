@@ -515,6 +515,9 @@ class RenameCog(commands.Cog):
         admiral = next((p for p in players.values() if p.rank.casefold() == "admiral"), None)
         same_leader = (prev.get("admiral_player_id") is None or admiral is None
                        or prev["admiral_player_id"] == admiral.player_id)
+        # Review R16 N1 (Opus): Admiral nicht vergleichbar (unbekannt oder auf stfc.pro nicht zu sehen) - wie der
+        # automatische Weg übernehmen, aber im Ergebnis und im Admin-Log sagen, dass die Führung nicht geprüft ist
+        res["leader_unknown"] = prev.get("admiral_player_id") is None or admiral is None
         last_lc = prev.get("last_leader_change_at")
         if not same_leader or (last_lc is not None and now - last_lc < ROE_LOOPHOLE_DAYS * 86400):
             return dict(res, key="rename_now_leader")
@@ -534,7 +537,8 @@ class RenameCog(commands.Cog):
             return
         await interaction.response.defer(ephemeral=True, thinking=True)
         res = await self.apply_rename_now(interaction.guild, stfc_id)
-        await interaction.followup.send(t(res["key"], old=res.get("old", "?"), new=res.get("new", "?")),
+        unknown = t("rename_now_leader_unknown") if res["key"] == "rename_now_done" and res.get("leader_unknown") else ""
+        await interaction.followup.send(t(res["key"], old=res.get("old", "?"), new=res.get("new", "?")) + unknown,
                                         ephemeral=True)
         # Review R16 M1 (Sonnet): nur eine Meldung mit genau diesem Knopf verliert ihn - Konflikt-Karte und
         # Überwachungsmeldung behalten ihre übrigen Knöpfe (die Karte schließt recheck_tag_conflicts)
@@ -549,7 +553,7 @@ class RenameCog(commands.Cog):
             if channel is not None:
                 try:
                     await channel.send(embed=logs.embed(t("rename_alliance_t"), logs.BLUE, [], description=t(
-                        "rename_now_log", user=interaction.user.mention, old=res["old"], new=res["new"])),
+                        "rename_now_log", user=interaction.user.mention, old=res["old"], new=res["new"]) + unknown),
                         allowed_mentions=NONE_MENTIONS)
                 except discord.HTTPException as exc:
                     log.warning("Admin-Log (Apply rename now) nicht beschreibbar: %s", exc)

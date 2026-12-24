@@ -328,7 +328,7 @@ T = {
                                 "and starts by itself once it answers; a new card comes at {cutoff} at the latest.",
     "draft_log_unchecked_start": "⚠️ {user} started season {season} unchecked (stfc.pro unreachable).",
     "draft_log_restart_after_season": "⚠️ {id}: the Senate voted to restart the territory selection of season {season}, "
-                                      "but the season has already started - no automatic restart (rule 3.3). "
+                                      "but the season has already started - no automatic restart. "
                                       "Please decide by hand.",
     "draft_is_waiting": "ℹ️ The territory selection for season {season} is waiting for an admin decision "
                         "(stfc.pro was not reachable at the start - see the card in the admin channel).",
@@ -344,15 +344,15 @@ T = {
                                       "turn (both holders had passed) - Qoda History counts this as holding Qoda "
                                       "(rule 3.1.1).",
     "draft_log_qoda_forced_pass": "⚠️ {user} treated the open Qoda answers as pass (side {sides}) and continued.",
-    "draft_log_qoda_solo_hint": "ℹ️ **[{tag}]** kept its claim and now holds Qoda alone: it must take Qoda (rule "
-                                "8.2). The bot does not enforce this yet (role „solo“ comes with package 4) - please "
-                                "check its pick by hand.",
+    "draft_log_qoda_solo_hint": "ℹ️ **[{tag}]** kept its claim and now holds Qoda alone: it has the first pick for "
+                                "Qoda (rule 3.4.1) and takes it (claim = taking Qoda). The bot does not check this "
+                                "yet - please check its pick by hand.",
     "draft_resume_new_reason": "ℹ️ Still paused - a new reason came in meanwhile: {reasons}. Check it and run "
                                "/draft resume again.",
     "rank_log_hand_replaced": "⚠️ Season {season}: the hand-picked Qoda holder is no longer in the top - the start "
                               "uses the proposal A [{a}] · B [{b}].",
     "rank_log_start_recheck": "⏳ Season {season}: {tags} not found on stfc.pro at the start - checking again at {when} "
-                              "before leaving them out (rule 3.4). Use /draft cancel or the Qoda card if needed.",
+                              "before leaving them out. Use /draft cancel or the Qoda card if needed.",
     "draft_waiting_stfc": "stfc.pro unreachable - retrying, admin card at {until} at the latest",
     "draft_log_orphan_resumed": "⚠️ Season {season}: the territory selection was held without a start time or an "
                                 "open card (bot restart right after a card click). It is due again now - if "
@@ -618,6 +618,12 @@ T = {
                                  "alliance set by hand left the top) - at the latest until {until}.",
     "rank_log_qoda_wait_over": "ℹ️ Season **{season}**: no answer on the card **Change Qoda** - the proposal "
                                "applies (A [{a}], B [{b}]).",
+    "rank_log_qoda_wait_over_nocard": "⚠️ Season **{season}**: the card **Change Qoda** could not be posted before its "
+                                      "deadline - the proposal applies (A [{a}], B [{b}]). Use /draft cancel if that "
+                                      "is wrong.",
+    "rank_card_wait_hint": "⏳ A Qoda alliance set by hand left the top. **Change Qoda** until {until} (submit the "
+                           "form unchanged to confirm). Without an answer the proposal applies; the start waits for "
+                           "this card.",
     "rank_log_hand_dropped": "The Qoda choice set by hand no longer fits (one of them is out of the top) - the proposal applies again.",
     "rank_log_missing_rosters": "Member lists missing for {tags} - the daily check fetches them again while the "
                                 "alliance exists.",
@@ -743,16 +749,16 @@ T = {
     "rank_monitor_merge": "• [{src}] seems to have merged into [{dst}] ({pct} % of its members).",
     "rank_monitor_merge_new": "• {src} seem to have merged into the new alliance [{dst}]. At the start the bot stops "
                               "and asks you on a card: [{dst}] gets the higher place, or both leave the ranking; "
-                              "without an answer by 18:00 UTC [{dst}] gets the higher place.",
+                              "without an answer by the deadline on the card [{dst}] gets the higher place.",
     "rank_monitor_keep_hint": "If an alliance should stay in the ranking despite the merge, use its button below "
                               "(until the start).",
     "rank_btn_merge_keep": "Keep [{tag}] in the ranking",
     "rank_merge_keep_done": "✅ [{tag}] stays in the ranking - the start does not apply this merge. Click again to undo.",
-    "rank_merge_keep_undone": "↩️ The merge of [{tag}] applies again at the start (rule 4.3).",
+    "rank_merge_keep_undone": "↩️ The merge of [{tag}] applies again at the start.",
     "rank_log_merge_keep": "🔀 {user}: [{tag}] stays in the ranking of season **{season}** despite the detected merge "
-                           "(rule 4.3 is not applied at the start).",
+                           "(the start does not apply this merge).",
     "rank_log_merge_keep_undo": "🔀 {user}: the detected merge of [{tag}] applies again at the start of season "
-                                "**{season}** (rule 4.3).",
+                                "**{season}**.",
     "rank_log_merge_kept_start": "🔀 Start of season **{season}**: kept in the ranking despite a merge (admin "
                                  "decision): {pairs}.",
     "rank_dup_t": "Same Tag on Two Alliances - Start Stopped",
@@ -779,6 +785,31 @@ T = {
                              "another alliance - pings, rights and picks follow the tag:\n{lines}\nThe restart does not "
                              "stop for this. Apply the rename now with the buttons below (only if the Admiral stayed "
                              "the same).",
+    "draft_log_restart_merge_new": "⚠️ Season **{season}** restarted: {pairs} merged into a new alliance since the "
+                                   "ranking. Without an admin choice the new alliance takes the higher place of its "
+                                   "sources (the same as when the card at the start gets no answer). To leave them out "
+                                   "instead: `/draft cancel`, then `/draft start` - the bot asks on a card before the "
+                                   "start.",
+    "draft_log_restart_merges": "🔀 Ranking check before the restart of season **{season}** - merged (the remaining "
+                                "alliance keeps the higher place): {merged} · kept in the ranking despite a merge "
+                                "(admin decision): {kept} · left out after a merge into a new alliance (admin "
+                                "decision): {dropped}.",
+    "draft_log_restart_late_season": "⚠️ {id}: the restart of season **{season}** did not finish before the season "
+                                     "start (stfc.pro did not answer, or the bot was restarted) - no automatic restart "
+                                     "now. The old territory selection stays cancelled. Please decide by hand: "
+                                     "`/draft start` with the season start date offers a late start with the frozen "
+                                     "ranking.",
+    "draft_restart_waiting": "⏳ Season **{season}**: the restart voted by the Senate ({id}) has not finished yet{wait}. "
+                             "The old territory selection is cancelled. `/draft cancel` stops the restart.",
+    "draft_restart_waiting_stfc": " - it waits for stfc.pro (next try {next}, at the latest until {until})",
+    "draft_log_restart_stopped": "🛑 {user} stopped the waiting restart of season **{season}** ({id}). The old "
+                                 "territory selection stays cancelled.",
+    "draft_log_final_post_failed": "🚨 Season **{season}** is finished, but the final allocations could not be posted. "
+                                   "Qoda History and the sheet are updated anyway; the bot posts the result again "
+                                   "later.",
+    "draft_final_what": "the final allocations of season {season}",
+    "rank_late_done": "❌ Season **{season}** already has a finished territory selection. A second one only comes "
+                      "from a Senate restart vote; use `/draft correct` for changes.",
     "rank_log_dup_held": "⏸️ The territory selection of season **{season}** is stopped: {tags} is now used by another "
                          "alliance on stfc.pro (card above).",
     "rank_log_dup_resolved": "✅ The tag conflict for season **{season}** is solved - the territory selection starts.",
@@ -787,8 +818,7 @@ T = {
                              "below (only if the Admiral stayed the same).",
     "rank_merge_new_t": "Merge Into a New Alliance - Decide",
     "rank_merge_new_card": "⚠️ Season **{season}**: {sources} seem to have merged into the new alliance **[{target}]**, "
-                           "which is not in the ranking. The territory selection does not start before you decide "
-                           "(rule 4.3):\n• **[{target}] gets the higher place** - [{target}] takes the highest place "
+                           "which is not in the ranking. The territory selection does not start before you decide:\n• **[{target}] gets the higher place** - [{target}] takes the highest place "
                            "of {sources}; the other places drop out and the reserve moves up.\n• **Drop both** - "
                            "{sources} leave the ranking and [{target}] gets no place; the reserve moves up.\nWithout "
                            "an answer by {until}, [{target}] gets the higher place. The bot does not set Discord "
@@ -799,18 +829,18 @@ T = {
     "rank_log_merge_new_wait": "⏸️ The territory selection of season **{season}** waits for the decision on a merge "
                                "into a new alliance (card above, until {until}).",
     "rank_log_merge_new_timeout": "🔀 No answer on the merge of {sources} into [{target}] (season **{season}**) - "
-                                  "[{target}] gets the higher place (rule 4.3).",
+                                  "[{target}] gets the higher place.",
     "rank_log_merge_dropped_start": "🔀 Start of season **{season}**: left out after a merge into a new alliance "
                                     "(admin decision): {tags}.",
     "rank_merge_new_decide_first": "⚠️ {sources} merged into the new alliance {target} before the start. Please decide "
                                    "on the card in the admin channel first, then run `/draft start` again.",
     "rank_monitor_footer": "Nothing is changed now. At the start the bot leaves out alliances that are gone and the "
-                           "reserve moves up (rule 3.4).",
+                           "reserve moves up.",
     "rank_card_hint": "⚠️ {tags} seems to be gone. Unless you change it here, the start uses A [{a}] · B [{b}].",
     "rank_log_start_changes": "Start of season **{season}** from the frozen ranking - left out: {dropped} · "
-                              "renamed: {renamed} · merged (rule 4.3, the remaining alliance keeps the higher place): "
+                              "renamed: {renamed} · merged (the remaining alliance keeps the higher place): "
                               "{merged}.",
-    "draft_ranking_merged": "\n🔗 Merged since the ranking (rule 4.3): {pairs}",
+    "draft_ranking_merged": "\n🔗 Merged since the ranking: {pairs}",
     "draft_ranking_merge_keep_hint": "\n↪️ To keep a merged alliance in the ranking anyway, use its button below, then "
                                      "run `/draft start` again.",
     "draft_ranking_merge_kept": "\n🔀 Kept despite a merge (admin decision): {pairs}",
@@ -935,6 +965,8 @@ T = {
                              "decide whether to wait or /draft skip.",
     "draft_log_missed_qoda": "[{tag}] missed the Qoda first pick and picks on its regular rank.",
     "draft_log_done": "Season {season} is complete - final allocations posted.",
+    "draft_log_done_unposted": "Season {season} is complete - the final allocations are not posted yet (the bot tries "
+                               "again).",
     # Karten in den Log-Kanälen
     "yes": "yes", "no": "no",
     "log_t_setup": "Settings Changed", "log_f_changes": "⚙️ Changes",
@@ -1389,6 +1421,8 @@ T = {
     "rename_now_gone": "⚠️ This alliance is no longer listed on stfc.pro - nothing was changed.",
     "rename_now_failed": "⚠️ The rename [{old}] → [{new}] could not be applied - see the admin log (for example, the tag is still in use).",
     "rename_now_log": "✏️ {user} applied the rename [{old}] → [{new}] by hand (Apply rename now).",
+    "rename_now_leader_unknown": "\nℹ️ The Admiral could not be compared (not known to the bot or not shown on "
+                                 "stfc.pro) - please check that the leadership stayed the same.",
     "leader_seen_t": "Admiral change seen (report only)",
     "leader_seen_log": "The Admiral of **[{tag}]** on stfc.pro changed stably (≥ 48 h) to **{name}**. Automatic handover is switched off for now - nothing was changed. Please update the sheet and roles by hand if needed.",
     "leader_unlinked_log": "The Admiral of **[{tag}]** changed stably (≥ 48 h) on stfc.pro to **{name}**, who is not linked on Discord yet.\nPlease ask **{name}** to link their Discord account — the Admiral role will be granted automatically once linked.",
