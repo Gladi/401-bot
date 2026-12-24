@@ -1,0 +1,67 @@
+"""Review-Runde 14: Start unchecked nach dem Season-Start ohne zweite Karte, Qoda-Rolle in max_possible, Karte und
+Startzeit in einer Transaktion, Restzeit in /draft status während der Pause, Qoda-Formular ohne Groß/Klein."""
+import asyncio
+import time
+import unittest
+from unittest.mock import AsyncMock, MagicMock
+
+import _testenv  # noqa: F401
+
+from test_territory import I, M  # noqa: E402
+from test_draft_ranking_schedule import cog, live  # noqa: E402
+from test_review9_fixes import frozen_ranking  # noqa: E402
+from bot401 import db  # noqa: E402
+from bot401.cogs import draft  # noqa: E402
+
+
+class Round14Tests(unittest.TestCase):
+    def setUp(self):
+        db.init()
+
+    def test_start_unchecked_after_the_season_start_needs_no_second_card(self):
+        c = cog(live())
+        rid = frozen_ranking(14101, c)
+        db.update_ranking_sync(rid, season_start=time.time() - 3600)
+        did = db.create_draft_sync(14101, "15", "202701212000", [], begin_at=time.time() - 60, ranking_id=rid)
+        c.post_registered_card = AsyncMock(return_value=True)
+        c.kickoff = AsyncMock()
+        c.reset_channels = AsyncMock(return_value=[])
+        c.load_map = AsyncMock(return_value=MagicMock())
+        asyncio.run(c.launch(MagicMock(id=14101), db.get_draft_sync(did), unchecked=True))
+        self.assertEqual(db.open_cards_sync(14101, did, "start_late"), [])
+        self.assertNotEqual(db.get_draft_sync(did)["status"], "scheduled")
+
+    def test_max_possible_knows_the_qoda_role(self):
+        taken = {I["Q"]}                                     # Qoda vergeben: Alliance A hat keine gültige Wahl
+        self.assertGreater(M.max_possible(2, taken), 0)
+        self.assertEqual(M.max_possible(2, taken, qoda="A"), 0)
+
+    def test_release_hold_does_nothing_when_the_draft_runs_again(self):
+        did = db.create_draft_sync(14102, "15", "202701212000", [], begin_at=time.time() + 60)
+        cid = db.hold_for_card_sync(did, 14102, "start_unchecked", {"season": "15"})
+        self.assertEqual(db.release_hold_sync(did, "start_unchecked", "auto", time.time(), None), [cid])
+        self.assertEqual(db.get_card_sync(cid)["status"], "closed")
+        self.assertIsNotNone(db.get_draft_sync(did)["begin_at"])
+        cid2 = db.hold_for_card_sync(did, 14102, "start_unchecked", {"season": "15"})   # wieder angehalten
+        db.update_draft_sync(did, begin_at=time.time())                                   # Start läuft
+        self.assertEqual(db.release_hold_sync(did, "start_unchecked", "auto", time.time(), None), [])
+        self.assertEqual(db.get_card_sync(cid2)["status"], "open")
+
+    def test_status_shows_the_time_left_in_a_pause(self):
+        c = cog(live())
+        did = db.create_draft_sync(14103, "15", "202701212000", [(1, "A0", 5)])
+        db.update_draft_sync(did, status="running")
+        db.update_slot_sync(did, 1, status="active", deadline=time.time() + 5 * 3600 + 120)
+        db.pause_draft_sync(did, "manual")
+        c._current = AsyncMock(return_value=db.get_draft_sync(did))
+        c.map = MagicMock()
+        i = MagicMock(guild_id=14103)
+        i.response.send_message = AsyncMock()
+        asyncio.run(draft.DraftCog.status.callback(c, i))
+        text = i.response.send_message.await_args.args[0]
+        self.assertIn("paused, 5 h", text)
+        self.assertNotIn("until <t:", text)
+
+
+if __name__ == "__main__":
+    unittest.main()

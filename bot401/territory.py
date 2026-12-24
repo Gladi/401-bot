@@ -373,14 +373,16 @@ class TerritoryMap:
         return out
 
     def max_possible(self, count: int, taken: Set[str], strict: bool = True, reach: Optional[int] = None,
-                     min_tier: int = 2) -> int:
+                     min_tier: int = 2, qoda: Optional[str] = None, qoda_taken: Iterable[str] = ()) -> int:
         """Größte Anzahl <= count, für die es noch eine gültige Auswahl gibt (T1, zusammenhängend, Regel 4.2 nur
-        bei strict; reach siehe isolated)."""
+        bei strict; reach siehe isolated; mit qoda die Vorgaben 3.5 der Rolle - Review R14 M2)."""
         free = self.selectable - set(taken)
         before = self.isolated(taken, reach, min_tier)
+        qoda_taken = list(qoda_taken)
         for k in range(count, 0, -1):
             for subset in self._connected_subsets(free, k):
                 if any(self.territories[t].tier == 1 for t in subset) and \
+                        (qoda is None or self.role_ok(subset, qoda, qoda_taken)) and \
                         (not strict or not (self.isolated(set(taken) | subset, reach, min_tier) - before)):
                     return k
         return 0

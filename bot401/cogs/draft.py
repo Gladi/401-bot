@@ -589,10 +589,12 @@ class QodaModal(discord.ui.Modal, title="Change Qoda"):
         self.add_item(self.b)
 
     async def on_submit(self, interaction: discord.Interaction):
-        a, b = (x.value.strip("[] ").upper() or None for x in (self.a, self.b))
+        tags = [tag for _rank, tag, _count in self.view.plan["slots"]]
+        by_fold = {tag.casefold(): tag for tag in tags}     # Review R14 N2: Schreibweise egal, gespeichertes Kürzel
+        a, b = (by_fold.get(x.value.strip("[] ").casefold(), x.value.strip("[] ").upper()) or None
+                for x in (self.a, self.b))
         if b and not a:                                     # Review R10 M3: ein einzelner Halter steht immer in A
             a, b = b, None
-        tags = [tag for _rank, tag, _count in self.view.plan["slots"]]
         top = self.view.plan.get("qoda_top")            # Review R9 N2: wie die Qoda-Karte nur die Top N (3.1.1)
         bad = [x for x in (a, b) if x and x not in tags]
         far = [x for x in (a, b) if x and top and x in tags and x not in tags[:top]]
@@ -2676,11 +2678,12 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
         if not await self.stfc_reachable():
             return False
         # Review R12 N3 (Sonnet): fällt stfc.pro beim Start gleich wieder aus, neue Karte erst zur nächsten 18:00-Grenze
-        if not await db.update_draft(draft["id"], only_if={"status": "scheduled"}, begin_at=now,
-                                     wait_until=max(draft.get("wait_until") or 0.0, next_card_cutoff(now))):
+        closed = await db.release_hold(draft["id"], "start_unchecked", "auto", now,
+                                       max(draft.get("wait_until") or 0.0, next_card_cutoff(now)))
+        if not closed:                                     # Review R14 M4: Karte + Startzeit in einer Transaktion
             return False
         for card in cards:
-            if await db.close_card(card["id"], "auto"):
+            if card["id"] in closed:
                 await self._strip_card(guild, card)
         await self._admin(guild, t("draft_log_stfc_back", season=draft["season"]))
         return True
@@ -2783,7 +2786,8 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
                                                when=f"<t:{int(begin_at)}:t>"), ping=ping)
                 return
             ranking = None                                 # ersetzt/abgebrochen: unten scheitert der Start laut
-        if not await db.draft_slots(draft["id"]) and await self.late_start_held(guild, draft, ranking):
+        # Review R14 M1 (Sonnet): „Start unchecked“ ist schon eine Admin-Entscheidung - keine zweite Karte
+        if not unchecked and not await db.draft_slots(draft["id"]) and await self.late_start_held(guild, draft, ranking):
             return
         if ranking is not None and not unchecked and not await db.draft_slots(draft["id"]) and \
                 await self.wait_for_stfc(guild, draft):
@@ -3096,13 +3100,15 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
                     values = await self.draft_values(draft)
                     min_tier = int(values["min_tier"])
                     rank_count = band_count(values["bands"], slot["rank"])
+                    q_taken = [tid for s in slots if s["qoda"] == "A" and s["status"] == "done" for tid in picks_of(s)]
+                    roles = {"qoda": role, "qoda_taken": q_taken}       # Review R14 M2: mit den Qoda-Vorgaben
                     possible = self.map.max_possible(rank_count, taken_by(slots),
-                                                     reach=reach_of(slots, slot["rank"]), min_tier=min_tier)
+                                                     reach=reach_of(slots, slot["rank"]), min_tier=min_tier, **roles)
                     unavoidable = not possible
                     if unavoidable:
-                        possible = self.map.max_possible(rank_count, taken_by(slots), strict=False)
+                        possible = self.map.max_possible(rank_count, taken_by(slots), strict=False, **roles)
                     elif possible < rank_count and \
-                            self.map.max_possible(rank_count, taken_by(slots), strict=False) == rank_count:
+                            self.map.max_possible(rank_count, taken_by(slots), strict=False, **roles) == rank_count:
                         # Review R12 H1 [A-auto, Z40]: bis 2.7 nie still kürzen - volle Zahl nur mit 4.2-Verstoß
                         # möglich: volle Zahl bleibt, Wahl mit Warnung und Bestätigung (wie unavoidable), Admin-Log
                         possible, unavoidable = rank_count, True
@@ -3169,7 +3175,8 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
                          reach: Optional[int], min_tier: int) -> Tuple[bool, Optional[int]]:
         """Prüf-Strenge zu Regel 4.2 für eine Abgabe (Z40/Z43): streng, wenn die volle Zahl ohne Verstoß geht oder es
         für die gewählte Größe eine Wahl ohne Verstoß gibt; sonst nur so wenig Verstoß wie unvermeidbar (least)."""
-        if self.map.max_possible(slot["count"], taken, reach=reach, min_tier=min_tier) == slot["count"]:
+        if self.map.max_possible(slot["count"], taken, reach=reach, min_tier=min_tier, qoda=slot["qoda"],
+                                 qoda_taken=qoda_taken) == slot["count"]:
             return True, None
         k = len(set(picks))
         least = await asyncio.to_thread(self.map.least_isolated, k, set(taken), slot["qoda"], qoda_taken, reach,
@@ -3712,8 +3719,10 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
                  + (" (RoE pending)" if s["tag"] in pending_roe else "")
                  + f" {s['count']}"
                  + (f" - {self.map.names(picks_of(s))}" if s["status"] == "done" else "")
-                 + (f" (until <t:{int(s['deadline'])}:t>)" if s["status"] == "active" and s["deadline"] else "")
-                 for s in slots]
+                 + ((f" (paused, {int(draft['paused_left'] // 3600)} h {int(draft['paused_left'] % 3600 // 60)} min left)"
+                     if draft["status"] == "paused" and draft.get("paused_left") is not None else
+                     f" (until <t:{int(s['deadline'])}:t>)") if s["status"] == "active" and s["deadline"] else "")
+                 for s in slots]                     # Review R14 N1: in der Pause die Restzeit statt der alten Frist
         qoda = f"Qoda: A {draft['qoda_a'] or '–'} ({draft['a_choice']}) · B {draft['qoda_b'] or '–'} ({draft['b_choice']})"
         state = draft["status"] + ((f" - starts <t:{int(draft['begin_at'])}:F>" if draft.get("begin_at") else
                                     f" - {t('draft_waiting_card')}") if draft["status"] == "scheduled" else
