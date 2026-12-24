@@ -448,8 +448,14 @@ class FixesDec13Tests(unittest.TestCase):
         db.update_slot_sync(did, 2, status="active", qoda="A", deadline=time.time() + 3600)
         c = make_cog(next_turn=AsyncMock(), write_sheet=AsyncMock(), _admin=AsyncMock(),
                      refresh_qoda_history=AsyncMock())
+        inter = self.inter(61)
         with unittest.mock.patch.object(draft, "_channel", side_effect=no_discussion(self.channel())):
-            asyncio.run(draft.DraftCog.skip.callback(c, self.inter(61)))
+            asyncio.run(draft.DraftCog.skip.callback(c, inter))
+        self.assertIn("removes its Qoda claim", inter.response.send_message.call_args.args[0])   # W13: erst Rückfrage
+        self.assertEqual(db.get_draft_sync(did)["a_choice"], "keep")
+        view = inter.response.send_message.call_args.kwargs["view"]
+        with unittest.mock.patch.object(draft, "_channel", side_effect=no_discussion(self.channel())):
+            asyncio.run(c.do_skip(self.inter(61), view.rank))
         d = db.get_draft_sync(did)
         self.assertEqual(d["a_choice"], "skipped")
         self.assertEqual(draft.holders(d), ["ZA"])

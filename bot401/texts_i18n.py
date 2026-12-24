@@ -1311,6 +1311,8 @@ TR_MIRROR = {
         "draft_turn_qoda_b": "👑 Allianz B (Regel 3.5.3): Nujord + das übrige von Framtid/Duportas, danach der Rest.",
         "draft_dissolved_skipped": "💨 **[{tag}]** (Rang {rank}) hat sich auf stfc.pro aufgelöst - der Platz entfällt, alle darunter rücken einen Platz auf.",
         "draft_dissolved_freed": "💨 **[{tag}]** (Rang {rank}) hat sich auf stfc.pro aufgelöst - ihre Gebiete ({names}) sind wieder frei, alle darunter rücken einen Platz auf.",
+        "draft_qoda_extended": "⏳ Qoda-Antwort von **{tags}**: mehr Zeit bis {when} ({user}).",
+        "draft_qoda_reopened": "🔄 Die Qoda-Frage für **[{tag}]** ist wieder offen (die Admins haben den Pass durch Fristablauf zurückgenommen) - bitte bis {when} antworten.",
         "draft_merged_freed": "🔀 **[{tag}]** ist in **[{into}]** aufgegangen - die Gebiete von [{tag}] ({names}) sind wieder frei. [{into}] behält den höheren der beiden Plätze; alle darunter rücken einen Platz auf.",
         "draft_merged_skipped": "🔀 **[{tag}]** ist in **[{into}]** aufgegangen - [{into}] behält den höheren der beiden Plätze; alle darunter rücken einen Platz auf.",
         "draft_dropped_counts": "Neue Gebietszahlen (nur für Allianzen, die noch nicht gewählt haben): {counts}",

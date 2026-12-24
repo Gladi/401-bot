@@ -47,6 +47,7 @@ DISCUSSION = (("territory_discuss_en", "en"), ("territory_discuss_de", "de"))   
 NO_T1 = "no_t1"         # Slot-Status: automatisch übersprungen, weil kein freies T1 mehr da war
 QODA_CARDS = ("qoda_rules_msg", "qoda_history_msg")      # Config-Schlüssel der Karten im Qoda-Kanal, in Reihenfolge
 HOUR = 3600
+QODA_REMIND_STEPS = (480, 840)    # 4.2 U6.1 [A]: Qoda-Erinnerungen nach 480 und 840 Min (Frage + 2 = 3 Pings)
 SNAPSHOT_PAUSE = 1.0    # Pause zwischen stfc.pro-Spielerabrufen beim Start-Snapshot (2c)
 HEALTH_CHECK_EVERY = 6 * HOUR    # Auflösungs-/Fusionserkennung während des Drafts alle 6 h (schont stfc.pro)
 HEALTH_PAUSE = 1.0               # Pause zwischen stfc.pro-Spielerabrufen bei Fusions-Scan (2c)
@@ -557,6 +558,36 @@ class MergeNewButton(discord.ui.DynamicItem[discord.ui.Button],
         await interaction.client.get_cog("DraftCog").merge_new_click(interaction, self.card_id, self.act)
 
 
+@reminders.register("qoda_answer")
+async def _qoda_answer_reminder(bot, rem: dict, step: int):
+    """4.2 U6.1 [A]: Qoda-Erinnerung nach 480 bzw. 840 Min (Erinnerungshelfer 5.4)."""
+    cog, guild = bot.get_cog("DraftCog"), bot.get_guild(rem["guild_id"])
+    draft = await db.get_draft(rem["draft_id"]) if rem.get("draft_id") else None
+    if cog is None or guild is None or draft is None or draft["status"] != "qoda":
+        return
+    await cog.remind_qoda_open(guild, draft)
+
+
+class QodaUndoButton(discord.ui.DynamicItem[discord.ui.Button],
+                     template=r"b401:card:qundo:(?P<act>undo|extend):(?P<cid>\d+)"):
+    """4.2 V7/W1: „Undo timeout pass ([TAG])“ während des Rücknahme-Fensters; R22: „Extend 8 h“, wenn eine
+    Qoda-Allianz niemanden hat, der antworten kann."""
+
+    def __init__(self, act: str, card_id: int, tag: str = "?"):
+        label = t("draft_qundo_btn", tag=tag) if act == "undo" else t("draft_qnocontact_btn")
+        super().__init__(discord.ui.Button(label=label[:80], style=discord.ButtonStyle.primary,
+                                           custom_id=f"b401:card:qundo:{act}:{card_id}"))
+        self.act, self.card_id = act, card_id
+
+    @classmethod
+    async def from_custom_id(cls, interaction: discord.Interaction, item: discord.ui.Button, match):
+        return cls(match["act"], int(match["cid"]))
+
+    @guarded
+    async def callback(self, interaction: discord.Interaction):
+        await interaction.client.get_cog("DraftCog").qoda_undo_click(interaction, self.card_id, self.act)
+
+
 class QodaLostButton(discord.ui.DynamicItem[discord.ui.Button],
                      template=r"b401:card:qlost:(?P<act>repick|senate24|senate48|restart|note):(?P<cid>\d+)"):
     """4.2 [N, R17/R18.2, T8]: Qoda-Halter fällt im Draft weg - Regeln sind angewendet; Admins: B wählt neu (nur wenn
@@ -935,6 +966,24 @@ class RestartVoteModal(discord.ui.Modal):
         await send(tu(interaction, "error"), ephemeral=True)
 
 
+class SkipQodaConfirm(SafeView):
+    """4.2 W13/X1: Rückfrage, bevor ein Qoda-Halter übersprungen wird (ganze Allianz + Anspruch)."""
+
+    def __init__(self, cog: "DraftCog", user_id: int, draft_id: int, rank: int):
+        super().__init__(timeout=300)
+        self.cog, self.user_id, self.draft_id, self.rank = cog, user_id, draft_id, rank
+        self.go.label = t("draft_skip_qoda_btn")[:80]
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        return await still_admin(interaction, self.user_id)
+
+    @discord.ui.button(label="Skip", emoji="⏭️", style=discord.ButtonStyle.danger)
+    async def go(self, interaction: discord.Interaction, button: discord.ui.Button):
+        self.stop()
+        await interaction.response.edit_message(view=None)
+        await self.cog.do_skip(interaction, self.rank)
+
+
 class AmendView(SafeView):
     """Vorschau für /draft amend - bei Qoda-Abgabe zwei Wege: 'Post anyway' oder 'Ask the Senate'."""
 
@@ -1014,6 +1063,9 @@ def prune_ranking_by_id(entries: List[Tuple[str, Optional[int]]], live_by_id: Di
             slots.append((rank, tag, count))
             initial.append({"rank": rank, "tag": tag, "stfc_id": stfc_id})
     return slots, dropped, renamed, initial
+
+
+undo_window_start = db.undo_window_start           # 4.2 W1 (in db, damit unpause neu rechnen kann)
 
 
 def next_card_cutoff(after: float) -> float:
@@ -1297,7 +1349,7 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
         self.bot.add_dynamic_items(SubmitButton, SuggestButton, QodaButton, AmendButton, MergeChoiceButton,
                                    RankQodaButton, RankCacheButton, UncheckedButton,
                                    LateStartButton, MergeNewButton, RankKeepButton, TagConflictButton,
-                                   QodaLostButton)
+                                   QodaLostButton, QodaUndoButton)
         stfc.SERVER_HOOK = self.save_server_page          # X12: Serverseite mit Abrufzeit speichern
         self.deadlines.start()
         if self.map is None:
@@ -2569,7 +2621,8 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
     # kind -> Name der Methode, die eine Karte (neu) postet: (guild, card) -> msg
     CARD_POSTERS: Dict[str, str] = {"start_unchecked": "_post_unchecked_card", "start_late": "_post_late_card",
                                     "merge_new": "_post_merge_new_card", "tag_conflict": "_post_tag_conflict_card",
-                                    "qoda_lost": "_post_qoda_lost_card"}
+                                    "qoda_lost": "_post_qoda_lost_card", "qoda_undo": "_post_qoda_undo_card",
+                                    "qoda_nocontact": "_post_qoda_undo_card"}
 
     async def close_all_cards(self, guild: discord.Guild, draft_id: int, reason: str):
         """cancel/restart/finish: alle offenen Register-Karten des Drafts schließen und ihre Knöpfe entfernen; die
@@ -4156,11 +4209,137 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
         text = t("draft_qoda_question", season=draft["season"], a=draft["qoda_a"] or "–", b=draft["qoda_b"] or "–",
                  ping=" ".join(f"<@{u}>" for u in ping))
         hours = (await self.draft_values(draft)).get("hours") or self.hours()   # Z39: eine Zugzeit (eingefroren)
-        await db.update_draft(draft["id"], qoda_remind_at=time.time() + self.remind_hours() * HOUR,   # Review R13 N3:
-                              qoda_force_at=time.time() + float(hours) * HOUR)                   # vor dem Senden
+        now = time.time()
+        await db.update_draft(draft["id"], qoda_remind_at=None,                  # Review R13 N3: vor dem Senden
+                              qoda_force_at=now + float(hours) * HOUR)          # 4.2 U6.1: Frist wie ein Zug
+        await self.schedule_qoda_reminders(guild, draft["id"], now, now + float(hours) * HOUR)
         msg = await channel.send(text, view=view,
                                  allowed_mentions=discord.AllowedMentions(everyone=False, roles=False, users=[discord.Object(u) for u in ping]))
         await db.update_draft(draft["id"], qoda_message_id=msg.id)
+        for side, tag in (("a", draft["qoda_a"]), ("b", draft["qoda_b"])):
+            if tag and not await self.contacts(guild, tag):                     # R22: niemand kann antworten
+                await self.open_qoda_card(guild, draft, "qoda_nocontact", side, tag)
+
+    async def schedule_qoda_reminders(self, guild: discord.Guild, draft_id: int, start: float, deadline: float):
+        """4.2 U6.1 [A]: Erinnerungen nach 480 und 840 Min an die Seiten ohne Antwort (Erinnerungshelfer 5.4,
+        friert in einer Pause ein)."""
+        await db.cancel_reminders(kind="qoda_answer", draft_id=draft_id)
+        raw = (self.sheet.settings if self.sheet else {}).get("qoda_remind_minutes")
+        steps = [int(x) for x in raw] if isinstance(raw, (list, tuple)) and raw else list(QODA_REMIND_STEPS)
+        await db.create_reminder(guild.id, "qoda_answer", "start", start, steps, deadline=deadline,
+                                 ref=str(draft_id), draft_id=draft_id)
+
+    async def open_qoda_card(self, guild: discord.Guild, draft: dict, kind: str, side: str, tag: str):
+        cid = await db.open_card(guild.id, draft["id"], kind, ref=side, data={"side": side, "tag": tag,
+                                                                              "season": draft["season"]})
+        card = await db.get_card(cid)
+        if card is not None:
+            await self.post_registered_card(guild, card)
+
+    async def _post_qoda_undo_card(self, guild: discord.Guild, card: dict) -> Optional[discord.Message]:
+        channel = admin_channel(guild, await db.get_config(guild.id))
+        if channel is None:
+            return None
+        data = _json_of(card["data"], {}) if not isinstance(card["data"], dict) else card["data"]
+        view = discord.ui.View(timeout=None)
+        undo = card["kind"] == "qoda_undo"
+        view.add_item(QodaUndoButton("undo" if undo else "extend", card["id"], data.get("tag", "?")))
+        draft = await db.get_draft(card["draft_id"]) if card.get("draft_id") else None
+        when = f"<t:{int(draft['qoda_start_at'])}:F>" if draft and draft.get("qoda_start_at") else "–"
+        text = t("draft_qundo_card" if undo else "draft_qnocontact_card", tag=data.get("tag", "?"),
+                 season=data.get("season", "?"), when=when)
+        role = _role(guild, await db.get_config(guild.id), "admin")
+        return await channel.send(content=role.mention if role else None,
+                                  embed=logs.embed(t("draft_qundo_card_t" if undo else "draft_qnocontact_card_t"),
+                                                   logs.ORANGE, [], description=text),
+                                  view=view, allowed_mentions=discord.AllowedMentions(roles=True))
+
+    async def qoda_undo_click(self, interaction: discord.Interaction, card_id: int, act: str):
+        """V7/W1: Pass durch Fristablauf zurücknehmen (die Allianz wird neu gefragt, neue Frist) - nur in der
+        Qoda-Phase, also bevor ein regulärer Zug gelaufen ist. R22: „Extend 8 h“ verlängert die Qoda-Frist."""
+        guild = interaction.guild
+        if not is_admin(interaction.user, await db.get_config(interaction.guild_id)):
+            await interaction.response.send_message(t("admin_only"), ephemeral=True)
+            return
+        card = await db.get_card(card_id)
+        reason = await self.card_still_valid(card_id, card and card["draft_id"], statuses=("qoda",))
+        if reason:
+            await interaction.response.send_message(t(reason), ephemeral=True)
+            return
+        data = _json_of(card["data"], {})
+        side, tag = data.get("side"), data.get("tag")
+        async with self.lock:
+            draft = await db.get_draft(card["draft_id"])
+            hours = float((await self.draft_values(draft)).get("hours") or self.hours())
+            now = time.time()
+            if act == "undo":
+                if not await db.update_draft(draft["id"], only_if={"status": "qoda", f"{side}_choice": "timeout"},
+                                             **{f"{side}_choice": "pending"}, qoda_start_at=None,
+                                             qoda_force_at=now + hours * HOUR):
+                    await interaction.response.send_message(t("card_closed"), ephemeral=True)
+                    return
+                deadline = now + hours * HOUR
+            else:
+                deadline = max(draft.get("qoda_force_at") or now, now) + 8 * HOUR
+                await db.update_draft(draft["id"], qoda_force_at=deadline)
+            await db.close_card(card_id, act)
+        await interaction.response.edit_message(view=None)
+        await self.schedule_qoda_reminders(guild, draft["id"], now, deadline)
+        if act == "undo":
+            await self._admin(guild, t("draft_log_qundo", user=interaction.user.mention, tag=tag))
+            await self.say(guild, "draft_qoda_reopened", tag=tag, when=f"<t:{int(deadline)}:F>",
+                           notify=await self.first_ping(guild, tag))
+        else:
+            await self._admin(guild, t("draft_log_qextend", user=interaction.user.mention, tag=tag,
+                                       when=f"<t:{int(deadline)}:F>"))
+
+    async def qoda_timeout(self, guild: discord.Guild, draft: dict):
+        """4.2 U6.1 [N]: keine Qoda-Antwort bis zur Frist - zählt als Pass (3.4.3), Admin-Log. Danach Rücknahme-Fenster
+        (W1): die Gebietswahl beginnt erst zum nächsten 06:00/18:00 UTC (mind. 2 h), Karte „Undo timeout pass“."""
+        timed: List[Tuple[str, str]] = []
+        async with self.lock:
+            fresh = await db.get_draft(draft["id"])
+            if fresh is None or fresh["status"] != "qoda" or (fresh.get("qoda_force_at") or 0) > time.time():
+                return
+            for side in ("a", "b"):
+                if fresh[f"qoda_{side}"] and fresh[f"{side}_choice"] == "pending" and \
+                        await db.update_draft(fresh["id"], only_if={"status": "qoda", f"{side}_choice": "pending"},
+                                              **{f"{side}_choice": "timeout"}):
+                    timed.append((side, fresh[f"qoda_{side}"]))
+            fresh = await db.get_draft(fresh["id"])
+            start_at = None
+            if timed and "pending" not in (fresh["a_choice"], fresh["b_choice"]):
+                start_at = undo_window_start(time.time())
+                await db.update_draft(fresh["id"], qoda_start_at=start_at)
+        if not timed:
+            return
+        tags = ", ".join(f"[{x}]" for _s, x in timed)
+        await self.say(guild, "draft_qoda_timeout_pass", tags=tags)
+        await self._admin(guild, t("draft_log_qoda_timeout", tags=tags, season=fresh["season"]))
+        for side, tag in timed:
+            await self.open_qoda_card(guild, fresh, "qoda_undo", side, tag)
+        if start_at is None and "pending" not in (fresh["a_choice"], fresh["b_choice"]):
+            await db.cancel_reminders(kind="qoda_answer", draft_id=fresh["id"])
+
+    async def qoda_window_over(self, guild: discord.Guild, draft: dict):
+        """4.2 W1: Rücknahme-Fenster vorbei - Undo-Karten schließen, Gebietswahl beginnt."""
+        async with self.lock:
+            if not await db.update_draft(draft["id"], only_if={"status": "qoda", "qoda_start_at": draft["qoda_start_at"]},
+                                         status="running", qoda_start_at=None):
+                return
+        await self.begin_after_qoda(guild, draft["id"])
+
+    async def begin_after_qoda(self, guild: discord.Guild, draft_id: int):
+        """Qoda-Phase vorbei (Status schon „running“): Frage-Knöpfe weg, Karten zu, Historie, Nachholen, erster Zug."""
+        await db.cancel_reminders(kind="qoda_answer", draft_id=draft_id)
+        for card in await db.open_cards(guild.id, draft_id):
+            if card["kind"] in ("qoda_undo", "qoda_nocontact") and await db.close_card(card["id"], "started"):
+                await self._strip_card(guild, card)
+        fresh = await db.get_draft(draft_id)
+        await self._strip_qoda_question(guild, fresh)
+        await self.refresh_qoda_history(guild, fresh)
+        await self.flush_pending_health_actions(guild, draft_id)
+        await self.next_turn(guild, draft_id)
 
     async def qoda_answer(self, interaction: discord.Interaction, draft_id: int, side: str, act: str):
         draft = await db.get_draft(draft_id)
@@ -4185,9 +4364,12 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
                                                 ephemeral=True)
                 return
             draft = await db.get_draft(draft_id)
-            if "pending" not in (draft["a_choice"], draft["b_choice"]) and \
-                    await db.update_draft(draft_id, only_if={"status": "qoda"}, status="running"):
-                started = True
+            if "pending" not in (draft["a_choice"], draft["b_choice"]):
+                if "timeout" in (draft["a_choice"], draft["b_choice"]):     # W1: erst nach dem Rücknahme-Fenster
+                    if not draft.get("qoda_start_at"):
+                        await db.update_draft(draft_id, qoda_start_at=undo_window_start(time.time()))
+                elif await db.update_draft(draft_id, only_if={"status": "qoda"}, status="running"):
+                    started = True
         key = "draft_qoda_answer_keep" if act == "keep" else "draft_qoda_answer_pass"
         try:                          # Review R15 M1 (Opus): ein Postfehler hält die Runde nicht an
             await interaction.channel.send(t(key, tag=tag, user=interaction.user.mention),
@@ -4204,9 +4386,7 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
                 await interaction.message.edit(view=None)
             except discord.HTTPException:
                 pass
-            await self.refresh_qoda_history(interaction.guild, await db.get_draft(draft_id))
-            await self.flush_pending_health_actions(interaction.guild, draft_id)   # R15 M2 (Opus): SPEC 3.5
-            await self.next_turn(interaction.guild, draft_id)
+            await self.begin_after_qoda(interaction.guild, draft_id)              # R15 M2 (Opus): SPEC 3.5
 
     # ---------- Zug ----------
     async def next_turn(self, guild: discord.Guild, draft_id: int):
@@ -4767,7 +4947,21 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
                     await self.launch(guild, draft)
                 except Exception:  # noqa: BLE001 - Status ist schon gesetzt; Admins sehen es in /draft status
                     log.exception("Geplante Gebietswahl nicht gestartet")
-        for draft in await db.qoda_reminders_due(time.time()):     # Qoda-Frage ohne Antwort
+        for draft in await db.qoda_deadline_due(time.time()):     # 4.2 U6.1: Qoda-Frist ohne Antwort = Pass
+            guild = self.bot.get_guild(draft["guild_id"])
+            if guild:
+                try:
+                    await self.qoda_timeout(guild, draft)
+                except Exception:  # noqa: BLE001 - nächste Minute erneut
+                    log.exception("Qoda-Frist nicht ausgewertet")
+        for draft in await db.qoda_start_due(time.time()):        # 4.2 W1: Rücknahme-Fenster vorbei
+            guild = self.bot.get_guild(draft["guild_id"])
+            if guild:
+                try:
+                    await self.qoda_window_over(guild, draft)
+                except Exception:  # noqa: BLE001 - nächste Minute erneut
+                    log.exception("Gebietswahl nach dem Qoda-Fenster nicht begonnen")
+        for draft in await db.qoda_reminders_due(time.time()):     # Qoda-Frage ohne Antwort (alter Weg, Übergang)
             guild = self.bot.get_guild(draft["guild_id"])
             if guild:
                 try:
@@ -4941,6 +5135,10 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
         if not due or due > time.time() or not await db.update_draft(
                 draft["id"], only_if={"status": "qoda", "qoda_remind_at": due}, qoda_remind_at=None):
             return                                  # schon erinnert (zwei Takte) oder inzwischen beantwortet
+        await self.remind_qoda_open(guild, draft)
+
+    async def remind_qoda_open(self, guild: discord.Guild, draft: dict):
+        """Erinnerung an die Seiten ohne Qoda-Antwort (4.2 U6.1 [A]: nur an diese)."""
         open_tags = [draft[f"qoda_{side}"] for side in ("a", "b")
                      if draft[f"qoda_{side}"] and draft[f"{side}_choice"] == "pending"]
         config = await db.get_config(guild.id)
@@ -5193,16 +5391,35 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
 
     @app_commands.command(name="skip", description="Skip the alliance whose turn it is")
     async def skip(self, interaction: discord.Interaction):
+        draft = await self._current(interaction)
+        if draft is None:
+            return
+        slot = next((s for s in await db.draft_slots(draft["id"]) if s["status"] == "active"), None)
+        if slot is not None and slot["tag"] in holders(draft):
+            # 4.2 W13/X1 [N]: Qoda-Halter überspringen kostet den Anspruch - erst nach Rückfrage
+            view = SkipQodaConfirm(self, interaction.user.id, draft["id"], slot["rank"])
+            await interaction.response.send_message(t("draft_skip_qoda_confirm", tag=slot["tag"]), view=view,
+                                                    ephemeral=True)
+            return
+        await self.do_skip(interaction, None)
+
+    async def do_skip(self, interaction: discord.Interaction, expect_rank: Optional[int]):
+        """Allianz am Zug überspringen (keine Gebiete in diesem Draft). expect_rank: nach der Rückfrage nur, wenn
+        dieselbe Allianz noch am Zug ist."""
         refresh_qoda = False
         async with self.lock:
             draft = await self._current(interaction)
             if draft is None:
                 return
             slot = next((s for s in await db.draft_slots(draft["id"]) if s["status"] == "active"), None)
-            if slot is None:
-                await interaction.response.send_message(tu(interaction, "draft_not_active"), ephemeral=True)
+            if slot is None or (expect_rank is not None and slot["rank"] != expect_rank):
+                send = interaction.followup.send if interaction.response.is_done() else interaction.response.send_message
+                await send(tu(interaction, "draft_not_active"), ephemeral=True)
                 return
             await db.update_slot(draft["id"], slot["rank"], status="skipped", deadline=None)
+            if expect_rank is not None:
+                await self._admin(interaction.guild, t("draft_log_skip_qoda", user=interaction.user.mention,
+                                                       tag=slot["tag"]))
             if slot["tag"] in holders(draft):            # Qoda-Allianz übersprungen: behält Qoda nicht, die andere wählt
                 side = "a" if slot["tag"] == draft["qoda_a"] else "b"     # ohne Vorgaben (wie bei verpasster Frist)
                 await db.update_draft(draft["id"], **{f"{side}_choice": "skipped"})
@@ -5273,6 +5490,21 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
             if draft is None:
                 return
             hours = hours or await self.turn_hours(draft)
+            if draft["status"] == "qoda" and "pending" in (draft["a_choice"], draft["b_choice"]):
+                # 4.2 V7 [N]: in der Qoda-Phase verlängert extend die Qoda-Frist; Erinnerungen neu [A, Runde 6]
+                deadline = max(draft.get("qoda_force_at") or time.time(), time.time()) + hours * HOUR
+                await db.update_draft(draft["id"], qoda_force_at=deadline)
+                tags = [draft[f"qoda_{x}"] for x in ("a", "b") if draft[f"{x}_choice"] == "pending"]
+                start = time.time()
+            else:
+                tags = None
+        if tags is not None:
+            await self.schedule_qoda_reminders(interaction.guild, draft["id"], start, deadline)
+            await self._announce(interaction, "draft_qoda_extended", tags=", ".join(f"[{x}]" for x in tags),
+                                 when=f"<t:{int(deadline)}:F>")
+            return
+        async with self.lock:
+            draft = await db.get_draft(draft["id"])
             if draft["status"] != "running":            # pausiert: kein Endzeitpunkt, /draft resume setzt die Restzeit
                 await interaction.response.send_message(t("draft_not_running"), ephemeral=True)
                 return

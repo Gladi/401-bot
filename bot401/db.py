@@ -244,6 +244,7 @@ MIGRATIONS = {                                           # neue Spalten in vorha
                "begin_at": "REAL",                                   # geplanter Start (/draft start draft_start)
                "ranking_id": "INTEGER",                              # Ranking-Datensatz der Season (2.3)
                "paused_remind": "REAL",                     # Pause: Restzeit bis zur Erinnerung des Zugs
+               "qoda_start_at": "REAL",                     # 4.2 W1: Start nach einem Pass durch Fristablauf
                "qoda_remind_at": "REAL",                    # Erinnerung zur offenen Qoda-Frage
                "restart_vote_id": "INTEGER",                # laufende/letzte Senats-Abstimmung über Neustart
                "restart_handled": "INTEGER NOT NULL DEFAULT 0",
@@ -756,7 +757,7 @@ set_close_message = _async(set_close_message_sync)
 
 
 # ----------------- Gebietswahl (Territory Draft) -----------------
-DRAFT_FIELDS = {"qoda_force_at", "paused_force", "frozen_values", "wait_until", "status", "start_date", "begin_at", "ranking_id", "paused_remind", "qoda_remind_at", "qoda_a", "qoda_b", "a_choice", "b_choice", "qoda_message_id", "paused_left",
+DRAFT_FIELDS = {"qoda_start_at", "qoda_force_at", "paused_force", "frozen_values", "wait_until", "status", "start_date", "begin_at", "ranking_id", "paused_remind", "qoda_remind_at", "qoda_a", "qoda_b", "a_choice", "b_choice", "qoda_message_id", "paused_left",
                 "finished_at", "final_message_id", "corrected_at", "restart_vote_id", "restart_handled",
                 "restart_new_draft_id", "initial_ranking", "restart_stfc_since", "restart_stfc_next"}
 # Stufe 2 Revisionen: nur fachliche Änderungen zählen (nicht turn_message_id, remind_at, deadline u. Ä.)
@@ -1283,6 +1284,34 @@ def running_drafts_sync() -> List[dict]:
         return [dict(r) for r in _row(conn).execute("SELECT * FROM drafts WHERE status = 'running'")]
 
 
+def undo_window_start(now: float) -> float:
+    """4.2 W1 [N]: nächster Zeitpunkt 06:00 oder 18:00 UTC, der mindestens 2 h entfernt ist."""
+    import datetime as _dt
+    base = _dt.datetime.fromtimestamp(now, _dt.timezone.utc).replace(minute=0, second=0, microsecond=0)
+    for days in range(0, 3):
+        for hour in (6, 18):
+            cand = (base.replace(hour=hour) + _dt.timedelta(days=days)).timestamp()
+            if cand - now >= 2 * 3600:
+                return cand
+    return now + 2 * 3600
+
+
+def qoda_deadline_due_sync(now: float) -> List[dict]:
+    """4.2 U6.1: Qoda-Frage ohne Antwort nach Ablauf der Frist (eine Zugzeit ab der Frage, Pausen zählen nicht)."""
+    with _conn() as conn:
+        return [dict(r) for r in _row(conn).execute(
+            "SELECT * FROM drafts WHERE status = 'qoda' AND qoda_force_at IS NOT NULL AND qoda_force_at <= ? AND "
+            "(a_choice = 'pending' OR b_choice = 'pending') ORDER BY id", (now,))]
+
+
+def qoda_start_due_sync(now: float) -> List[dict]:
+    """4.2 W1: Rücknahme-Fenster nach einem Fristablauf-Pass vorbei - die Gebietswahl beginnt."""
+    with _conn() as conn:
+        return [dict(r) for r in _row(conn).execute(
+            "SELECT * FROM drafts WHERE status = 'qoda' AND qoda_start_at IS NOT NULL AND qoda_start_at <= ? "
+            "AND a_choice != 'pending' AND b_choice != 'pending' ORDER BY id", (now,))]
+
+
 def pending_restart_drafts_sync() -> List[dict]:
     """Drafts mit gestarteter oder mittendrin abgebrochener (restart_handled=2) Senats-Neustart-Abstimmung."""
     with _conn() as conn:
@@ -1470,6 +1499,8 @@ def unpause_draft_sync(draft_id: int, reasons: Optional[List[str]] = None,
         else:
             qoda_remind = None if row["paused_remind"] is None else now + row["paused_remind"]
             force_at = row["qoda_force_at"] if row["paused_force"] is None else now + row["paused_force"]  # Z39
+            if row["qoda_start_at"] is not None:        # 4.2 W1 [A]: Startzeitpunkt nach der Pause neu (2-h-Regel)
+                conn.execute("UPDATE drafts SET qoda_start_at = ? WHERE id = ?", (undo_window_start(now), draft_id))
         conn.execute("UPDATE drafts SET status = ?, paused_from = NULL, pause_reasons = '[]', paused_left = NULL, "
                      "paused_remind = NULL, qoda_remind_at = ?, paused_force = NULL, qoda_force_at = ? WHERE id = ?",
                      (target, qoda_remind, force_at, draft_id))
@@ -1825,6 +1856,8 @@ swap_slots = _async(swap_slots_sync)
 shift_up = _async(shift_up_sync)
 shift_down = _async(shift_down_sync)
 shift_since = _async(shift_since_sync)
+qoda_deadline_due = _async(qoda_deadline_due_sync)
+qoda_start_due = _async(qoda_start_due_sync)
 save_draft_snapshot = _async(save_draft_snapshot_sync)
 draft_snapshot = _async(draft_snapshot_sync)
 update_slot_identity = _async(update_slot_identity_sync)

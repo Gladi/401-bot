@@ -265,5 +265,69 @@ class MergeTests(unittest.TestCase):
         self.assertAlmostEqual(choice["deadline"], 5000.0 + left)
 
 
+class QodaDeadlineTests(unittest.TestCase):
+    def test_undo_window_start(self):
+        import datetime as dt
+        ts = lambda h, m=0: dt.datetime(2027, 1, 11, h, m, tzinfo=dt.timezone.utc).timestamp()   # noqa: E731
+        self.assertEqual(draft.undo_window_start(ts(3)), ts(6))              # 3 h bis 06:00
+        self.assertEqual(draft.undo_window_start(ts(4, 30)), ts(18))         # < 2 h bis 06:00 -> 18:00
+        self.assertEqual(draft.undo_window_start(ts(17)), ts(6) + 86400)     # < 2 h bis 18:00 -> nächster Tag 06:00
+
+    def test_timeout_counts_as_pass_and_waits_for_the_window(self):
+        did = setup_running_draft(4401, SPEC)
+        db.update_draft_sync(did, status="qoda", qoda_a="ALP", qoda_b="BRV", a_choice="keep", b_choice="pending",
+                             qoda_force_at=time.time() - 1)
+        cog = cog_for()
+        cog.open_qoda_card = AsyncMock()
+        guild = MagicMock(id=4401)
+        self.assertEqual([d["id"] for d in db.qoda_deadline_due_sync(time.time()) if d["id"] == did], [did])
+        asyncio.run(cog.qoda_timeout(guild, db.get_draft_sync(did)))
+        d = db.get_draft_sync(did)
+        self.assertEqual((d["status"], d["b_choice"]), ("qoda", "timeout"))   # W1: noch nicht los
+        self.assertGreater(d["qoda_start_at"], time.time() + 2 * 3600 - 5)
+        self.assertEqual(draft.qoda_role(d, "ALP"), "solo")
+        self.assertEqual(cog.open_qoda_card.call_args.args[2:], ("qoda_undo", "b", "BRV"))
+        cog.say.assert_awaited()
+
+    def test_undo_asks_again_and_window_end_starts_the_draft(self):
+        did = setup_running_draft(4402, SPEC)
+        db.update_draft_sync(did, status="qoda", qoda_a="ALP", qoda_b="BRV", a_choice="keep", b_choice="timeout",
+                             qoda_start_at=time.time() + 3600)
+        cid = db.open_card_sync(4402, did, "qoda_undo", ref="b", data={"side": "b", "tag": "BRV", "season": "15"})
+        cog = cog_for()
+        cog.schedule_qoda_reminders = AsyncMock()
+        cog.first_ping = AsyncMock(return_value=[5])
+        inter = make_interaction(4402, 900, admin=True)
+        inter.response.edit_message = AsyncMock()
+        asyncio.run(cog.qoda_undo_click(inter, cid, "undo"))
+        d = db.get_draft_sync(did)
+        self.assertEqual((d["b_choice"], d["qoda_start_at"]), ("pending", None))
+        self.assertGreater(d["qoda_force_at"], time.time() + 3600)
+        self.assertEqual(db.get_card_sync(cid)["status"], "closed")
+        # erneut Fristablauf -> Fenster, danach beginnt die Gebietswahl
+        db.update_draft_sync(did, b_choice="timeout", qoda_start_at=time.time() - 1)
+        cog.begin_after_qoda = AsyncMock()
+        [due] = [x for x in db.qoda_start_due_sync(time.time()) if x["id"] == did]
+        asyncio.run(cog.qoda_window_over(MagicMock(id=4402), due))
+        self.assertEqual(db.get_draft_sync(did)["status"], "running")
+        cog.begin_after_qoda.assert_awaited_once()
+
+    def test_pause_moves_the_window_and_extend_moves_the_deadline(self):
+        did = setup_running_draft(4403, SPEC)
+        db.update_draft_sync(did, status="qoda", qoda_a="ALP", qoda_b="BRV", a_choice="keep", b_choice="timeout",
+                             qoda_start_at=1000.0)
+        db.pause_draft_sync(did, "manual", now=900.0)
+        db.unpause_draft_sync(did, now=10 ** 9)
+        self.assertEqual(db.get_draft_sync(did)["qoda_start_at"], db.undo_window_start(10 ** 9))
+        db.update_draft_sync(did, b_choice="pending", qoda_start_at=None, qoda_force_at=time.time() + 600)
+        cog = cog_for()
+        cog.schedule_qoda_reminders = AsyncMock()
+        cog._announce = AsyncMock()
+        cog.turn_hours = AsyncMock(return_value=16)
+        asyncio.run(draft.DraftCog.extend.callback(cog, make_interaction(4403, 900, admin=True), 4))
+        self.assertGreater(db.get_draft_sync(did)["qoda_force_at"], time.time() + 4 * 3600)
+        self.assertEqual(cog._announce.call_args.args[1], "draft_qoda_extended")
+
+
 if __name__ == "__main__":
     unittest.main()
