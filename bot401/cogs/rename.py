@@ -198,6 +198,24 @@ class AdmiralButton(discord.ui.DynamicItem[discord.ui.Button],
                                                                      self.user_id)
 
 
+class ApplyRenameButton(discord.ui.DynamicItem[discord.ui.Button], template=r"b401:rename:apply:(?P<sid>\d+)"):
+    """X19 [N]: Umbenennung bei Schalter 2 aus von Hand übernehmen - nur bei gleicher Führung (sonst wie Paket 5)."""
+
+    def __init__(self, stfc_id: int, label: str = ""):
+        super().__init__(discord.ui.Button(label=(label or t("btn_apply_rename"))[:80], emoji="✏️",
+                                           style=discord.ButtonStyle.primary,
+                                           custom_id=f"b401:rename:apply:{stfc_id}"))
+        self.stfc_id = stfc_id
+
+    @classmethod
+    async def from_custom_id(cls, interaction: discord.Interaction, item: discord.ui.Button, match):
+        return cls(int(match["sid"]))
+
+    @guarded
+    async def callback(self, interaction: discord.Interaction):
+        await interaction.client.get_cog("RenameCog").apply_rename_click(interaction, self.stfc_id)
+
+
 class RemoveLeaderButton(discord.ui.DynamicItem[discord.ui.Button],
                          template=r"b401:sheetrm:(?P<tag>[^:]{1,6}):(?P<uid>\d+)"):
     def __init__(self, tag: str, user_id: int):
@@ -227,7 +245,7 @@ class RenameCog(commands.Cog):
     async def cog_load(self):
         HANDLERS["name"] = self.open_form
         HANDLERS["name:pronouns"] = self.open_pronouns
-        self.bot.add_dynamic_items(AdmiralButton, RemoveLeaderButton)
+        self.bot.add_dynamic_items(AdmiralButton, RemoveLeaderButton, ApplyRenameButton)
         self.daily.start()
 
     async def cog_unload(self):
@@ -366,7 +384,8 @@ class RenameCog(commands.Cog):
         except discord.HTTPException as exc:
             log.warning("Admin-Log für Rename-Konflikt nicht beschreibbar: %s", exc)
 
-    async def _report_once(self, guild: discord.Guild, key: str, sig: str, title_key: str, text_key: str, **kw):
+    async def _report_once(self, guild: discord.Guild, key: str, sig: str, title_key: str, text_key: str,
+                           view: Optional[discord.ui.View] = None, **kw):
         """Meldung bei ausgeschaltetem Schalter 2: genau einmal je Signatur ins Admin-Log (kein täglicher Spam)."""
         state = await db.get_state()
         if state.get(key) == sig:
@@ -376,8 +395,9 @@ class RenameCog(commands.Cog):
         if channel is None:
             return
         card = logs.embed(t(title_key), logs.ORANGE, [], description=t(text_key, **kw))
+        extra = {"view": view} if view is not None else {}
         try:
-            await channel.send(embed=card, allowed_mentions=NONE_MENTIONS)
+            await channel.send(embed=card, allowed_mentions=NONE_MENTIONS, **extra)
         except discord.HTTPException as exc:
             log.warning("Admin-Log (Schalter 2) nicht beschreibbar: %s", exc)
 
@@ -459,6 +479,67 @@ class RenameCog(commands.Cog):
                     log.warning("Admin-Log für Allianz-Umbenennung nicht beschreibbar: %s", exc)
         return True
 
+    async def apply_rename_now(self, guild: discord.Guild, stfc_id: int, now: Optional[float] = None) -> dict:
+        """X19 [N]: eine gemeldete Umbenennung (Schalter 2 aus) sofort botweit übernehmen - wie der automatische Weg
+        mit reason „rename“, aber nur bei gleicher Führung (Admiral gleich, kein Führungswechsel in 30 Tagen); sonst
+        bleibt es beim Melden (Paket 5). -> {"key": Textschlüssel, "old": ..., "new": ...}."""
+        now = now if now is not None else time.time()
+        live = await self.pro.alliances(stale_ok=False)
+        if live is None:
+            return {"key": "rename_now_down"}
+        live_by_id = {i.alliance_id: i for i in live.values() if i.alliance_id}
+        info = live_by_id.get(stfc_id)
+        stored = {row["stfc_id"]: row for row in await db.all_alliance_identities()}
+        prev = stored.get(stfc_id)
+        if info is None or prev is None:
+            return {"key": "rename_now_gone"}
+        old_tag = prev.get("applied_tag") or prev["tag"]
+        old_name = prev.get("applied_name") or prev["name"]
+        res = {"old": old_tag, "new": info.tag}
+        if info.tag == old_tag and (not info.name or info.name == old_name):
+            return dict(res, key="rename_now_same")
+        players = await self.pro.players(stfc_id, max_age=3600, stale_ok=False)
+        if players is None:
+            return dict(res, key="rename_now_down")
+        admiral = next((p for p in players.values() if p.rank.casefold() == "admiral"), None)
+        same_leader = (prev.get("admiral_player_id") is None or admiral is None
+                       or prev["admiral_player_id"] == admiral.player_id)
+        last_lc = prev.get("last_leader_change_at")
+        if not same_leader or (last_lc is not None and now - last_lc < ROE_LOOPHOLE_DAYS * 86400):
+            return dict(res, key="rename_now_leader")
+        ring_swap = any(oid != stfc_id and (o.get("applied_tag") or o["tag"]) == info.tag
+                        and oid in live_by_id and live_by_id[oid].tag != info.tag for oid, o in stored.items())
+        ok = await self.rename_alliance(guild, stfc_id, old_tag, info.tag, info.name, reason="rename",
+                                        ring_swap=ring_swap)
+        if ok:
+            draft_cog = self.bot.get_cog("DraftCog")       # Y7b: angehaltener Start prüft das Kürzel erneut
+            if draft_cog is not None:
+                await draft_cog.recheck_tag_conflicts(guild)
+        return dict(res, key="rename_now_done" if ok else "rename_now_failed")
+
+    async def apply_rename_click(self, interaction: discord.Interaction, stfc_id: int):
+        if not is_admin(interaction.user, await db.get_config(interaction.guild_id)):
+            await interaction.response.send_message(t("admin_only"), ephemeral=True)
+            return
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        res = await self.apply_rename_now(interaction.guild, stfc_id)
+        await interaction.followup.send(t(res["key"], old=res.get("old", "?"), new=res.get("new", "?")),
+                                        ephemeral=True)
+        if res["key"] in ("rename_now_done", "rename_now_same") and interaction.message is not None:
+            try:
+                await interaction.message.edit(view=None)
+            except discord.HTTPException:
+                pass
+        if res["key"] == "rename_now_done":
+            channel = admin_channel(interaction.guild, await db.get_config(interaction.guild_id))
+            if channel is not None:
+                try:
+                    await channel.send(embed=logs.embed(t("rename_alliance_t"), logs.BLUE, [], description=t(
+                        "rename_now_log", user=interaction.user.mention, old=res["old"], new=res["new"])),
+                        allowed_mentions=NONE_MENTIONS)
+                except discord.HTTPException as exc:
+                    log.warning("Admin-Log (Apply rename now) nicht beschreibbar: %s", exc)
+
     async def _tracked_tags(self, guild: discord.Guild, sheet_tags: set) -> set:
         """Alle Kürzel, für die der Bot zuständig ist: Sheet, verknüpfte Mitglieder, RoE, Rollenvergaben, laufender Draft."""
         tracked = set(sheet_tags)
@@ -503,9 +584,12 @@ class RenameCog(commands.Cog):
                 continue
             if not AUTO_ALLIANCE_ACTIONS:
                 if info.tag != applied_tag or (info.name and info.name != applied_name and applied_tag in sheet_tags):
+                    view = discord.ui.View(timeout=None)              # X19 [N]: von Hand übernehmen
+                    view.add_item(ApplyRenameButton(stfc_id))
                     await self._report_once(guild, f"rename_seen:{stfc_id}", f"{info.tag}|{info.name}",
-                                            "rename_seen_t", "rename_seen_log", old=applied_tag, new=info.tag,
-                                            name=info.name or info.tag, old_name=applied_name or applied_tag)
+                                            "rename_seen_t", "rename_seen_log", view=view, old=applied_tag,
+                                            new=info.tag, name=info.name or info.tag,
+                                            old_name=applied_name or applied_tag)
                 continue
             if info.tag == applied_tag:
                 if info.name and info.name != applied_name and applied_tag in sheet_tags:

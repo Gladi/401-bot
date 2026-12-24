@@ -503,6 +503,23 @@ class MergeNewButton(discord.ui.DynamicItem[discord.ui.Button],
         await interaction.client.get_cog("DraftCog").merge_new_click(interaction, self.card_id, self.act)
 
 
+class TagConflictButton(discord.ui.DynamicItem[discord.ui.Button], template=r"b401:card:dup:start:(?P<cid>\d+)"):
+    """Y7b [N]: doppeltes Kürzel vor dem Start - Admins starten trotzdem (die Umbenennung bleibt offen)."""
+
+    def __init__(self, card_id: int):
+        super().__init__(discord.ui.Button(label=t("rank_btn_dup_start"), style=discord.ButtonStyle.danger,
+                                           custom_id=f"b401:card:dup:start:{card_id}"))
+        self.card_id = card_id
+
+    @classmethod
+    async def from_custom_id(cls, interaction: discord.Interaction, item: discord.ui.Button, match):
+        return cls(int(match["cid"]))
+
+    @guarded
+    async def callback(self, interaction: discord.Interaction):
+        await interaction.client.get_cog("DraftCog").tag_conflict_click(interaction, self.card_id)
+
+
 class LateStartButton(discord.ui.DynamicItem[discord.ui.Button], template=r"b401:card:late:start:(?P<cid>\d+)"):
     """Review R13 M1 [A-auto, Z45]: Start erst nach dem Season-Start fällig - nur nach Admin-Klick."""
 
@@ -1003,6 +1020,27 @@ def plan_start_merges(ranking: dict, entries: List[dict], merges: List[dict]
                                     "applied": [ev for ev in apply if ev["kind"] == "into_draft"]}
 
 
+def tag_conflicts(entries: List[dict], found: Dict[str, "stfc.AllianceInfo"],
+                  applied: Optional[Dict[int, str]] = None) -> List[dict]:
+    """Y7b [N]: Kürzel des Rankings, das auf stfc.pro jetzt eine ANDERE Allianz trägt - unsere hat sich umbenannt, die
+    Umbenennung ist noch nicht übernommen (Schalter 2 aus). Pings, Rechte und Wahlen hängen am Kürzel, also könnte die
+    falsche Allianz handeln. applied: stfc-ID -> im Bot geltendes Kürzel (bot_tags; None = Schalter an, es gilt das
+    stfc.pro-Kürzel). -> [{"tag", "stfc_id", "now_tag", "other_id"}]."""
+    by_id = {a.alliance_id: a for a in found.values() if isinstance(getattr(a, "alliance_id", None), int)}
+    out = []
+    for e in entries:
+        sid = e.get("stfc_id")
+        if not isinstance(sid, int):
+            continue
+        mine = by_id.get(sid)
+        tag = applied.get(sid, e["tag"]) if applied is not None else (mine.tag if mine else e["tag"])
+        oid = getattr(found.get(tag), "alliance_id", None)
+        if not isinstance(oid, int) or oid == sid:
+            continue
+        out.append({"tag": tag, "stfc_id": sid, "now_tag": mine.tag if mine else None, "other_id": oid})
+    return out
+
+
 def merge_card_deadline(now: float) -> float:
     """F12 [N]: Frist der Karte „Z gets the higher place / Drop both“ - 18:00 UTC des Tages, mindestens 6 h (wie das
     Warten auf stfc.pro beim Start, WAIT_MIN_WINDOW)."""
@@ -1178,7 +1216,7 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
     async def cog_load(self):
         self.bot.add_dynamic_items(SubmitButton, SuggestButton, QodaButton, AmendButton, MergeChoiceButton,
                                    RankQodaButton, RankCacheButton, UncheckedButton,
-                                   LateStartButton, MergeNewButton, RankKeepButton)
+                                   LateStartButton, MergeNewButton, RankKeepButton, TagConflictButton)
         stfc.SERVER_HOOK = self.save_server_page          # X12: Serverseite mit Abrufzeit speichern
         self.deadlines.start()
         if self.map is None:
@@ -2217,7 +2255,7 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
     # ---------- Kartenregister (Stufe 2) ----------
     # kind -> Name der Methode, die eine Karte (neu) postet: (guild, card) -> msg
     CARD_POSTERS: Dict[str, str] = {"start_unchecked": "_post_unchecked_card", "start_late": "_post_late_card",
-                                    "merge_new": "_post_merge_new_card"}
+                                    "merge_new": "_post_merge_new_card", "tag_conflict": "_post_tag_conflict_card"}
 
     async def close_all_cards(self, guild: discord.Guild, draft_id: int, reason: str):
         """cancel/restart/finish: alle offenen Register-Karten des Drafts schließen und ihre Knöpfe entfernen; die
@@ -3077,6 +3115,9 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
         if ranking is not None and not unchecked and not await db.draft_slots(draft["id"]) and \
                 await self.wait_for_stfc(guild, draft):
             return
+        if ranking is not None and not await db.draft_slots(draft["id"]) and \
+                await self.tag_conflict_held(guild, draft, ranking):
+            return
         async with self.start_lock:
             if not await db.update_draft(draft["id"], only_if={"status": "scheduled"}, status="launching"):
                 return
@@ -3158,6 +3199,93 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
                                        a=tag_of.get(ranking.get("qoda_a_id")) or "–",
                                        b=tag_of.get(ranking.get("qoda_b_id")) or "–"))
         return False
+
+    async def tag_conflict_held(self, guild: discord.Guild, draft: dict, ranking: dict) -> bool:
+        """Y7b [N]: ein Kürzel des Rankings trägt auf stfc.pro jetzt eine andere Allianz - der Start hält an (Karte mit
+        Ping: „Apply rename now“ je Allianz, X19, oder „Start anyway“); ohne Entscheidung kein Start. Ohne stfc.pro
+        keine Prüfung (dafür gibt es das Warten bzw. „Start unchecked“). True = angehalten."""
+        if await db.card_closed_with(draft["id"], "tag_conflict", "start"):
+            return False                                    # Admins: trotzdem starten
+        pro = getattr(self.bot.get_cog("RenameCog"), "pro", None) if self.bot is not None else None
+        if pro is None:
+            return False
+        try:
+            found = await pro.alliances(stale_ok=False)
+        except Exception:                                   # noqa: BLE001
+            found = None
+        cards = await db.open_cards(guild.id, draft["id"], "tag_conflict")
+        conflicts = tag_conflicts(self.frozen(ranking)[0], found, await self.bot_tags()) if found else []
+        if found and not conflicts:
+            for card in cards:                              # inzwischen gelöst (z. B. von Hand übernommen)
+                if await db.close_card(card["id"], "resolved"):
+                    await self._strip_card(guild, card)
+            return False
+        if not conflicts:
+            return bool(cards)                              # stfc.pro gerade weg: eine offene Karte hält weiter
+        card_id = await db.hold_for_card(draft["id"], guild.id, "tag_conflict",
+                                         data={"season": draft["season"], "conflicts": conflicts})
+        card = await db.get_card(card_id) if card_id else None
+        if card is not None and not card.get("message_id"):
+            await self.post_registered_card(guild, card)
+            await self._admin(guild, t("rank_log_dup_held", season=draft["season"],
+                                       tags=", ".join(f"[{c['tag']}]" for c in conflicts)))
+        return True
+
+    async def recheck_tag_conflicts(self, guild: discord.Guild) -> bool:
+        """Y7b: nach „Apply rename now“ - ein wegen doppelten Kürzels angehaltener Start läuft weiter, sobald kein
+        Konflikt mehr besteht (Karte zu, Start gleich fällig). True = fortgesetzt."""
+        draft = await db.current_draft(guild.id)
+        cards = await db.open_cards(guild.id, draft["id"], "tag_conflict") if draft is not None else []
+        if draft is None or draft["status"] != "scheduled" or not draft.get("ranking_id") or not cards:
+            return False
+        ranking = await db.get_ranking(draft["ranking_id"])
+        pro = getattr(self.bot.get_cog("RenameCog"), "pro", None)
+        found = await pro.alliances(stale_ok=True) if pro is not None else None
+        if ranking is None or not found or tag_conflicts(self.frozen(ranking)[0], found, await self.bot_tags()):
+            return False
+        closed = await db.release_hold(draft["id"], "tag_conflict", "resolved", time.time(), None)
+        if closed is None:
+            return False
+        for card in cards:
+            if card["id"] in closed:
+                await self._strip_card(guild, card)
+        await self._admin(guild, t("rank_log_dup_resolved", season=draft["season"]))
+        return True
+
+    async def _post_tag_conflict_card(self, guild: discord.Guild, card: dict) -> Optional[discord.Message]:
+        from bot401.cogs.rename import ApplyRenameButton     # rename importiert draft nicht, aber spät = sicher
+        channel = admin_channel(guild, await db.get_config(guild.id))
+        if channel is None:
+            return None
+        data = card["data"] if isinstance(card["data"], dict) else _json_of(card["data"], {})
+        lines = [t("rank_dup_line", tag=c["tag"], sid=c["stfc_id"], now=c.get("now_tag") or "?", other=c["other_id"])
+                 for c in data.get("conflicts") or ()]
+        view = discord.ui.View(timeout=None)
+        for c in (data.get("conflicts") or ())[:4]:
+            if c.get("now_tag"):
+                view.add_item(ApplyRenameButton(c["stfc_id"], t("btn_apply_rename_to", old=c["tag"], new=c["now_tag"])))
+        view.add_item(TagConflictButton(card["id"]))
+        role = _role(guild, await db.get_config(guild.id), "admin")
+        return await channel.send(content=role.mention if role else None,
+                                  embed=logs.embed(t("rank_dup_t"), logs.ORANGE, [], description=t(
+                                      "rank_dup_card", season=data.get("season", "?"), lines="\n".join(lines))),
+                                  view=view, allowed_mentions=discord.AllowedMentions(roles=True))
+
+    async def tag_conflict_click(self, interaction: discord.Interaction, card_id: int):
+        """Y7b: „Start anyway“ - doppeltes Kürzel bewusst hinnehmen, Start gleich."""
+        if not is_admin(interaction.user, await db.get_config(interaction.guild_id)):
+            await interaction.response.send_message(t("admin_only"), ephemeral=True)
+            return
+        card = await db.get_card(card_id)
+        reason = await self.card_still_valid(card_id, card and card["draft_id"], statuses=("scheduled",))
+        if reason or not await db.close_card(card_id, "start"):
+            await interaction.response.send_message(t(reason or "card_closed"), ephemeral=True)
+            return
+        await interaction.response.edit_message(view=None)
+        draft = await db.get_draft(card["draft_id"])
+        await self._admin(interaction.guild, t("rank_log_dup_start", season=draft["season"],
+                                               user=interaction.user.mention), ping=True)
+        await self.launch(interaction.guild, draft)
 
     async def hold_for_merge_new(self, guild: discord.Guild, draft: dict, ranking: dict, plan: dict,
                                  now: Optional[float] = None) -> bool:

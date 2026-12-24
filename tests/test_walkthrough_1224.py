@@ -695,5 +695,128 @@ class MergeNewCardTests(Base):
         self.assertEqual(len(db.open_cards_sync(25003, None, "merge_new")), 1)
 
 
+class ApplyRenameTests(Base):
+    """X19: Knopf „Apply rename now“ in der Umbenennungs-Meldung (Schalter 2 aus), nur bei gleicher Führung."""
+
+    def setUp(self):
+        super().setUp()
+        with db._conn() as conn:
+            for tbl in ("alliances", "members", "roe_pending", "pending_admiral_links"):
+                conn.execute(f"DELETE FROM {tbl}")
+            conn.execute("DELETE FROM sheet_state WHERE key LIKE 'rename_seen:%'")
+
+    def rename_cog(self, gid, players):
+        from bot401 import sheets, stfc
+        from bot401.cogs import rename
+        bot = MagicMock()
+        c = rename.RenameCog(bot)
+        sheet = MagicMock()
+        sheet.alliances = {"ALP": sheets.Alliance("Alpha Prime", "ALP", "AdmOne", 101)}
+        bot.get_cog = MagicMock(side_effect=lambda n: sheet if n == "SheetCog" else None)
+        c.pro.alliances = AsyncMock(return_value={"ALP2": stfc.AllianceInfo(1010, "ALP2", "Alpha Two", 401)})
+        c.pro.players = AsyncMock(return_value=players)
+        guild = MagicMock(id=gid, forums=[])
+        guild.get_member = MagicMock(return_value=None)
+        guild.get_channel = MagicMock(return_value=None)
+        db.upsert_alliance_identities_sync([(1010, "ALP", "Alpha Prime")])
+        db.save_alliances_sync([("ALP", "Alpha Prime", "AdmOne", 101, "", None)])
+        db.save_member_sync(gid, 101, 401, "ALP", "AdmOne", 1101)
+        return c, guild
+
+    def test_report_has_the_button_and_the_rename_applies(self):
+        from unittest.mock import patch
+        from bot401.cogs import rename
+        c, guild = self.rename_cog(25101, {})
+        admin_ch = MagicMock(send=AsyncMock())
+        with patch.object(rename, "admin_channel", return_value=admin_ch), patch.object(rename, "PAUSE_SECONDS", 0):
+            asyncio.run(c.check_alliance_changes(guild))
+            view = admin_ch.send.await_args.kwargs["view"]
+            self.assertEqual([b.custom_id for b in view.children], ["b401:rename:apply:1010"])
+            self.assertIn("Apply rename now", admin_ch.send.await_args.kwargs["embed"].description)
+            res = asyncio.run(c.apply_rename_now(guild, 1010))
+        self.assertEqual(res["key"], "rename_now_done")
+        self.assertEqual(db.get_alliance_identity_sync(1010)["applied_tag"], "ALP2")
+        self.assertEqual(db.get_member_sync(25101, 101)["tag"], "ALP2")
+
+    def test_a_new_admiral_is_not_applied(self):
+        from types import SimpleNamespace
+        c, guild = self.rename_cog(25102, {6: SimpleNamespace(rank="Admiral", player_id=6)})
+        with db._conn() as conn:
+            conn.execute("UPDATE alliance_identities SET admiral_player_id = 5 WHERE stfc_id = 1010")
+        self.assertEqual(asyncio.run(c.apply_rename_now(guild, 1010))["key"], "rename_now_leader")
+        self.assertEqual(db.get_alliance_identity_sync(1010)["applied_tag"], "ALP")
+
+
+def dup_live():
+    """A3 (603) heißt auf stfc.pro jetzt A3X, eine neue Allianz (699) trägt das alte Kürzel A3."""
+    from types import SimpleNamespace
+    page = live()
+    page.pop("A3")
+    page["A3X"] = SimpleNamespace(alliance_id=603, tag="A3X", name="Alliance 3", power=897, players=30)
+    page["A3"] = SimpleNamespace(alliance_id=699, tag="A3", name="Newcomer", power=10, players=30)
+    return page
+
+
+class DuplicateTagTests(Base):
+    """Y7b: ein Kürzel des Rankings trägt auf stfc.pro jetzt eine andere Allianz - Start hält an, Admin-Karte."""
+
+    def held(self, gid):
+        c = cog(live())
+        rid = frozen_ranking(gid, c)
+        c.bot.get_cog("RenameCog").pro.alliances = AsyncMock(return_value=dup_live())
+        did = db.create_draft_sync(gid, "15", "202701212000", [], begin_at=time.time() - 60, ranking_id=rid)
+        c.kickoff, c.reset_channels = AsyncMock(), AsyncMock(return_value=[])
+        c.load_map = AsyncMock(return_value=MagicMock())
+        c.post_registered_card = AsyncMock(return_value=True)
+        asyncio.run(c.launch(MagicMock(id=gid), db.get_draft_sync(did)))
+        return c, rid, did
+
+    def test_start_stops_and_goes_on_once_the_rename_is_applied(self):
+        c, _rid, did = self.held(25201)
+        d = db.get_draft_sync(did)
+        self.assertEqual((d["status"], d["begin_at"]), ("scheduled", None))
+        cards = db.open_cards_sync(25201, did, "tag_conflict")
+        self.assertEqual(len(cards), 1)
+        import json
+        self.assertEqual(json.loads(cards[0]["data"])["conflicts"],
+                         [{"tag": "A3", "stfc_id": 603, "now_tag": "A3X", "other_id": 699}])
+        c.kickoff.assert_not_awaited()
+        self.assertTrue(any("is now used by another alliance" in x.args[1] for x in c._admin.await_args_list))
+        asyncio.run(c.launch(MagicMock(id=25201), db.get_draft_sync(did)))    # weiter angehalten
+        self.assertEqual(len(db.open_cards_sync(25201, did, "tag_conflict")), 1)
+        with db._conn() as conn:                                            # „Apply rename now“ (X19)
+            conn.execute("UPDATE alliance_identities SET applied_tag = 'A3X' WHERE stfc_id = 603")
+        self.assertTrue(asyncio.run(c.recheck_tag_conflicts(MagicMock(id=25201))))
+        self.assertEqual(db.get_card_sync(cards[0]["id"])["closed_reason"], "resolved")
+        self.assertIsNotNone(db.get_draft_sync(did)["begin_at"])
+        asyncio.run(c.launch(MagicMock(id=25201), db.get_draft_sync(did)))
+        c.kickoff.assert_awaited_once()
+        self.assertIn("A3X", [s["tag"] for s in db.draft_slots_sync(did)])
+
+    def test_start_anyway(self):
+        from unittest.mock import patch
+        c, _rid, did = self.held(25202)
+        card = db.open_cards_sync(25202, did, "tag_conflict")[0]
+        i = inter(25202)
+        i.guild_id = 25202
+        i.response.edit_message = AsyncMock()
+        with patch.object(draft_mod, "is_admin", return_value=True):
+            asyncio.run(c.tag_conflict_click(i, card["id"]))
+        c.kickoff.assert_awaited_once()
+        self.assertTrue(any("despite the tag conflict" in x.args[1] and x.kwargs.get("ping")
+                            for x in c._admin.await_args_list))
+
+    def test_check_report_names_it_with_the_apply_button(self):
+        c = cog(live())
+        rid = frozen_ranking(25203, c)
+        db.create_draft_sync(25203, "15", "202701212000", [], begin_at=time.time() + 1800, ranking_id=rid)
+        c.bot.get_cog("RenameCog").pro.alliances = AsyncMock(return_value=dup_live())
+        asyncio.run(c.monitor_rankings(MagicMock(id=25203)))
+        call = c._admin.await_args
+        self.assertIn("our alliance (stfc.pro ID 603) is now called [A3X]", call.args[1])
+        self.assertTrue(call.kwargs.get("ping"))
+        self.assertIn("b401:rename:apply:603", [b.custom_id for b in call.kwargs["view"].children])
+
+
 if __name__ == "__main__":
     unittest.main()

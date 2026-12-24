@@ -560,11 +560,21 @@ class RankingMixin:
                 else:
                     lines.append(t("rank_monitor_merge_new", src=", ".join(f"[{x[1]}]" for x in ev["sources"]),
                                    dst=ev["target_tag"]))
+            conflicts = result.get("conflicts") or []
+            lines += [t("rank_dup_line", tag=c["tag"], sid=c["stfc_id"], now=c.get("now_tag") or "?",
+                        other=c["other_id"]) for c in conflicts]
             lines.append(t("rank_monitor_footer"))
             view = keep_view(r["id"], result["merges"])
             if view is not None:
                 lines.append(t("rank_monitor_keep_hint"))
-            await self._admin(guild, "\n".join(lines), ping=bool(holders), view=view)
+            if conflicts:                                      # Y7b [N]: Start hält sonst an - jetzt übernehmen?
+                from bot401.cogs.rename import ApplyRenameButton
+                lines.append(t("rank_monitor_dup_hint"))
+                view = view or discord.ui.View(timeout=None)
+                for c in [c for c in conflicts if c.get("now_tag")][:4]:
+                    view.add_item(ApplyRenameButton(c["stfc_id"], t("btn_apply_rename_to", old=c["tag"],
+                                                                     new=c["now_tag"])))
+            await self._admin(guild, "\n".join(lines), ping=bool(holders) or bool(conflicts), view=view)
             if holders:
                 a, b = result["next_pair"]
                 await self.post_qoda_card(guild, await db.get_ranking(r["id"]), reason="rank_card_superseded",
@@ -637,6 +647,8 @@ class RankingMixin:
         tag_by_id = _draft.holder_tags(after, {e["stfc_id"]: e["tag"] for e in after if e.get("stfc_id") is not None},
                                        ranking)        # wie beim Start (4.3, V3)
         a, b = _draft.start_qoda_pair(ranking, kept, tag_by_id, values["qoda_top"], await self.qoda_history())
+        conflicts = _draft.tag_conflicts(entries, found, await self.bot_tags())    # Y7b [N]
+        keys |= {f"dup:{c['tag']}" for c in conflicts}
         return {"gone": gone, "merges": merges, "lost": lost, "keys": keys, "holders": holders,
-                "next_pair": (a, b)}
+                "next_pair": (a, b), "conflicts": conflicts}
 

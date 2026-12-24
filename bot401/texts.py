@@ -749,6 +749,20 @@ T = {
                                 "**{season}** (rule 4.3).",
     "rank_log_merge_kept_start": "🔀 Start of season **{season}**: kept in the ranking despite a merge (admin "
                                  "decision): {pairs}.",
+    "rank_dup_t": "Same Tag on Two Alliances - Start Stopped",
+    "rank_dup_card": "⚠️ Season **{season}**: a tag of the ranking is now used on stfc.pro by another alliance. Pings, "
+                     "rights and picks follow the tag, so the wrong alliance could act. The territory selection does "
+                     "not start before you decide:\n{lines}\nApply the rename (only if the Admiral stayed the same), "
+                     "or start anyway.",
+    "rank_dup_line": "• [{tag}]: our alliance (stfc.pro ID {sid}) is now called [{now}]; [{tag}] belongs to another "
+                     "alliance (ID {other}).",
+    "rank_btn_dup_start": "Start anyway",
+    "rank_log_dup_held": "⏸️ The territory selection of season **{season}** is stopped: {tags} is now used by another "
+                         "alliance on stfc.pro (card above).",
+    "rank_log_dup_resolved": "✅ The tag conflict for season **{season}** is solved - the territory selection starts.",
+    "rank_log_dup_start": "⚠️ {user} started the territory selection of season **{season}** despite the tag conflict.",
+    "rank_monitor_dup_hint": "Until this is solved, the start stops and asks you. Apply the rename now with the button "
+                             "below (only if the Admiral stayed the same).",
     "rank_merge_new_t": "Merge Into a New Alliance - Decide",
     "rank_merge_new_card": "⚠️ Season **{season}**: {sources} seem to have merged into the new alliance **[{target}]**, "
                            "which is not in the ranking. The territory selection does not start before you decide "
@@ -1337,7 +1351,16 @@ T = {
     "leader_auto_log": "The Admiral of **[{tag}]** changed stably (≥ 48 h) on stfc.pro from **{old}** to **{new}** ({discord}).\nAlliance roles updated; RoE confirmation remains valid.",
     "leader_unlinked_t": "New Admiral Not Linked",
     "rename_seen_t": "Alliance change seen (report only)",
-    "rename_seen_log": "stfc.pro now shows **[{old}]** ({old_name}) as **[{new}]** ({name}). Automatic renaming is switched off for now - nothing was changed. The bot keeps using **[{old}]** everywhere (sheet, RoE forum, roles, nicknames, ranking and draft) until automatic renaming is switched on, then it renames everything at once. Please do not rename by hand - a partial rename would break the link between sheet, forum and draft.",
+    "rename_seen_log": "stfc.pro now shows **[{old}]** ({old_name}) as **[{new}]** ({name}). Automatic renaming is switched off for now - nothing was changed. The bot keeps using **[{old}]** everywhere (sheet, RoE forum, roles, nicknames, ranking and draft) until automatic renaming is switched on, then it renames everything at once. Please do not rename by hand (a partial rename would break the link between sheet, forum and draft) - use **Apply rename now** below to rename everything at once now, as long as the Admiral stayed the same.",
+    "btn_apply_rename": "Apply rename now",
+    "btn_apply_rename_to": "Apply rename [{old}] → [{new}]",
+    "rename_now_done": "✅ Renamed [{old}] → [{new}] everywhere (sheet, RoE forum, roles, nicknames, ranking).",
+    "rename_now_same": "ℹ️ Nothing to do - the bot already uses [{new}].",
+    "rename_now_leader": "⚠️ Not applied: the Admiral of [{old}] changed (now or within the last 30 days). This rename needs the full process with a new RoE confirmation - it comes with automatic renaming.",
+    "rename_now_down": "⚠️ stfc.pro does not answer right now - please try again later.",
+    "rename_now_gone": "⚠️ This alliance is no longer listed on stfc.pro - nothing was changed.",
+    "rename_now_failed": "⚠️ The rename [{old}] → [{new}] could not be applied - see the admin log (for example, the tag is still in use).",
+    "rename_now_log": "✏️ {user} applied the rename [{old}] → [{new}] by hand (Apply rename now).",
     "leader_seen_t": "Admiral change seen (report only)",
     "leader_seen_log": "The Admiral of **[{tag}]** on stfc.pro changed stably (≥ 48 h) to **{name}**. Automatic handover is switched off for now - nothing was changed. Please update the sheet and roles by hand if needed.",
     "leader_unlinked_log": "The Admiral of **[{tag}]** changed stably (≥ 48 h) on stfc.pro to **{name}**, who is not linked on Discord yet.\nPlease ask **{name}** to link their Discord account — the Admiral role will be granted automatically once linked.",
