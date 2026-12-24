@@ -133,8 +133,9 @@ class DbTests(unittest.TestCase):
         db.update_slot_sync(did, 1, misses=1)
         db.swap_slots_sync(did, 1, 2)
         s = db.draft_slots_sync(did)
-        self.assertEqual([(x["rank"], x["tag"], x["count"], x["misses"]) for x in s[:2]],
-                         [(1, "BRV", 5, 0), (2, "ALP", 5, 1)])          # Anzahl bleibt am Rang
+        self.assertEqual([(x["position"], x["tag"], x["count"], x["misses"]) for x in s[:2]],
+                         [(1, "BRV", 5, 0), (2, "ALP", 5, 1)])          # Anzahl bleibt an der Position
+        self.assertEqual([x["rank"] for x in s[:2]], [2, 1])             # Paket 4: die Zeilen bleiben fest
         self.assertTrue(db.update_draft_sync(did, only_if={"status": "qoda", "a_choice": "pending"}, a_choice="keep"))
         self.assertFalse(db.update_draft_sync(did, only_if={"status": "qoda", "a_choice": "pending"},
                                               a_choice="pass"))     # zweiter Klick ändert nichts mehr

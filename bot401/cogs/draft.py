@@ -99,6 +99,11 @@ def test_server() -> bool:
     return bool(os.getenv("BOT401_DEV_GUILD")) and not os.getenv("BOT401_GUILD")
 
 
+def pos(slot: dict) -> int:
+    """Wirksamer Rang eines Platzes (Paket 4: `position`; `rank` ist nur noch die feste Zeile)."""
+    return slot.get("position") or slot["rank"]
+
+
 def picks_of(slot: dict) -> List[str]:
     return json.loads(slot["picks"] or "[]")
 
@@ -226,9 +231,9 @@ def correction(m: tt.TerritoryMap, entries: Dict[str, List[str]], slots: List[di
         tids = new.get(slot["tag"], [])
         if not tids or set(tids) == set(picks_of(slot)):
             continue
-        limit = band_count(bands, slot["rank"])
+        limit = band_count(bands, pos(slot))
         if len(tids) > limit:
-            errors.append(t("draft_correct_count", tag=slot["tag"], n=len(tids), rank=slot["rank"], count=limit))
+            errors.append(t("draft_correct_count", tag=slot["tag"], n=len(tids), rank=pos(slot), count=limit))
         others = set(seen) - set(tids)
         qoda_check = None if allow_qoda_drop else slot["qoda"]
         problems = m.validate(tids, len(tids), others, qoda_check, qoda_a, strict=False, min_tier=min_tier)[0]
@@ -285,7 +290,7 @@ def upcoming(draft: dict, slots: List[dict], rank: int, bands: Optional[List[Lis
         nxt = next_slot(draft, rest)
         if nxt is None:
             return out
-        out.append(band_count(bands, nxt["rank"]))
+        out.append(band_count(bands, pos(nxt)))
         nxt["status"] = "done"
 
 
@@ -1403,10 +1408,10 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
             log.warning("Namenspositionen nicht berechenbar: %s", exc)
 
     def owners(self, slots: List[dict]) -> Dict[str, Tuple[str, int]]:
-        return {tid: (s["tag"], s["rank"] - 1) for s in slots if s["status"] == "done" for tid in picks_of(s)}
+        return {tid: (s["tag"], pos(s) - 1) for s in slots if s["status"] == "done" for tid in picks_of(s)}
 
     def link(self, draft: dict, slots: List[dict], extra: Optional[Tuple[str, int, List[str]]] = None) -> str:
-        entries = [(s["tag"], s["rank"] - 1, picks_of(s) if s["status"] == "done" else []) for s in slots]
+        entries = [(s["tag"], pos(s) - 1, picks_of(s) if s["status"] == "done" else []) for s in slots]
         if extra:
             entries = [(tag, color, extra[2] if tag == extra[0] else tids) for tag, color, tids in entries]
         return self.map.encode_link(entries, stfc.HOME_SERVER, draft["start_date"])
@@ -3844,8 +3849,8 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
         def build(lang):
             groups = []
             for low, high, count in bands:
-                tags = [f"{s['rank']}. **[{s['tag']}]**" + (" (RoE pending)" if s["tag"] in pending_roe else "")
-                        for s in slots if low <= s["rank"] <= high]
+                tags = [f"{pos(s)}. **[{s['tag']}]**" + (" (RoE pending)" if s["tag"] in pending_roe else "")
+                        for s in slots if low <= pos(s) <= high]
                 if tags:
                     groups.append(tl(lang, "draft_ranking_group", low=low, high=high, count=count,
                                      tags=" · ".join(tags)))
@@ -3961,7 +3966,7 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
                     role = qoda_role(draft, slot["tag"])
                     values = await self.draft_values(draft)
                     min_tier = int(values["min_tier"])
-                    rank_count = band_count(values["bands"], slot["rank"])
+                    rank_count = band_count(values["bands"], pos(slot))
                     q_taken = [tid for s in slots if s["qoda"] == "A" and s["status"] == "done" for tid in picks_of(s)]
                     roles = {"qoda": role, "qoda_taken": q_taken}       # Review R14 M2: mit den Qoda-Vorgaben
                     possible = self.map.max_possible(rank_count, taken_by(slots),
@@ -3995,13 +4000,13 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
                                            possible < rank_count, unavoidable and bool(possible)))
             kind, payload = action
             for broken in full_breaks_42 if kind in ("maybe_auto", "turn") else ():
-                await self._admin(guild, t("draft_log_full_breaks_42", tag=broken["tag"], rank=broken["rank"]))
+                await self._admin(guild, t("draft_log_full_breaks_42", tag=broken["tag"], rank=pos(broken)))
             if kind == "finish":
                 await self.finish(guild, draft_id)
                 return
             if kind == "no_t1":
-                await self.say(guild, "draft_no_pick", tag=payload["tag"], rank=payload["rank"])
-                await self._admin(guild, t("draft_log_no_pick", tag=payload["tag"], rank=payload["rank"]))
+                await self.say(guild, "draft_no_pick", tag=payload["tag"], rank=pos(payload))
+                await self._admin(guild, t("draft_log_no_pick", tag=payload["tag"], rank=pos(payload)))
                 await self.write_sheet(draft_id)
                 continue
             if kind == "maybe_auto":
@@ -4075,12 +4080,12 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
                 return False
             slots = await db.draft_slots(draft["id"])
         names = self.map.names(picks)
-        await self._admin(guild, t("draft_log_auto", tag=slot["tag"], rank=slot["rank"], names=names))
+        await self._admin(guild, t("draft_log_auto", tag=slot["tag"], rank=pos(slot), names=names))
         try:                          # Review R16 M6 (Sonnet): Postfehler wie bei einer Wahl nachholen (Z50)
             await self.post_auto(guild, draft, slots, slot, picks)
         except Exception:  # noqa: BLE001
             log.exception("Automatische Zuteilung für [%s] nicht öffentlich gepostet", slot["tag"])
-            await self._admin(guild, t("draft_log_post_failed", tag=slot["tag"], rank=slot["rank"]))
+            await self._admin(guild, t("draft_log_post_failed", tag=slot["tag"], rank=pos(slot)))
             await self.queue_announcement(guild, draft["id"], "auto", rank=slot["rank"])
         await self.write_sheet(draft["id"])
         return True
@@ -4094,7 +4099,7 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
             lines = [tl(lang, "draft_auto_text", names=names), tl(lang, "draft_map_link", url=self.link(draft, slots))]
             if late:
                 lines.append(tl(lang, "draft_posted_late"))
-            embed = discord.Embed(title=tl(lang, "draft_auto_title", tag=slot["tag"], rank=slot["rank"]),
+            embed = discord.Embed(title=tl(lang, "draft_auto_title", tag=slot["tag"], rank=pos(slot)),
                                   description="\n".join(lines), color=discord.Color.green())
             embed.set_image(url="attachment://map.png")
             return None, embed
@@ -4131,7 +4136,7 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
             if restart_vote:
                 lines.insert(0, tl(lang, "draft_turn_restart_vote", link=restart_vote[1]))
             if reduced:
-                lines.append(tl(lang, "draft_turn_reduced" + ("_one" if slot["count"] == 1 else ""), count=slot["count"], rank=slot["rank"]))
+                lines.append(tl(lang, "draft_turn_reduced" + ("_one" if slot["count"] == 1 else ""), count=slot["count"], rank=pos(slot)))
             least = 2 if role in ("A", "B") else 1      # Qoda A/B: Qoda bzw. Nujord + eins der beiden (3.5)
             if slot["count"] > least:
                 lines.append(tl(lang, "draft_turn_fewer", min=least))
@@ -4142,7 +4147,7 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
             elif role == "solo" or slot["tag"] in holders(draft):
                 lines.append(tl(lang, "draft_turn_qoda_first"))
             lines.append(tl(lang, "draft_map_link", url=self.link(draft, slots)))
-            title = tl(lang, "draft_turn_title", tag=slot["tag"], rank=slot["rank"])
+            title = tl(lang, "draft_turn_title", tag=slot["tag"], rank=pos(slot))
             if roe_pending:
                 title += " (RoE pending)"
             embed = discord.Embed(title=title, description="\n".join(lines), color=discord.Color.blurple())
@@ -4284,7 +4289,7 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
             embed.add_field(name=tu(interaction, "draft_hints"), value=fit_lines([f"💡 {tt.tr_msg(h, lang_of(interaction.locale))}" for h in hints], 1024),
                             inline=False)
         embed.set_image(url="attachment://map.png")
-        file = await self.image(slots, picks, extra=(slot["tag"], slot["rank"] - 1, picks))
+        file = await self.image(slots, picks, extra=(slot["tag"], pos(slot) - 1, picks))
         await interaction.followup.send(embed=embed, file=file, ephemeral=True,
                                         view=ConfirmView(self, interaction.user.id, draft_id, rank, picks,
                                                          lonely + stranded, short, fewer))
@@ -4343,7 +4348,7 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
     async def post_pick(self, guild: discord.Guild, draft: dict, slots: List[dict], slot: dict, picks: List[str],
                         user: str, isolates=(), short_ok: bool = False, late: bool = False):
         """Öffentliche Meldung einer Wahl (Draft-Kanal + Hinweis in den Diskussionskanälen). late: Nachholung (Z50)."""
-        rank = slot["rank"]
+        rank = pos(slot)
 
         def build(lang):
             lines = [tl(lang, "draft_picked_text", names=self.map.names(picks), user=user)]
@@ -4609,14 +4614,14 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
         fresh = next((s for s in await db.draft_slots(draft["id"]) if s["rank"] == slot["rank"]), None)
         if fresh is not None and fresh["turn_message_id"]:
             fails.pop(key, None)
-            await self._admin(guild, t("draft_log_turn_reposted", tag=slot["tag"], rank=slot["rank"]))
+            await self._admin(guild, t("draft_log_turn_reposted", tag=slot["tag"], rank=pos(slot)))
             return
         count += 1
         wait = min(REPOST_MAX_WAIT, STALL_AFTER * 2 ** count)
         loud = now - told_at >= REPOST_TELL_EVERY
         fails[key] = (count, now + wait, now if loud else told_at)
         if loud:
-            await self._admin(guild, t("draft_log_turn_repost_failed", tag=slot["tag"], rank=slot["rank"], n=count,
+            await self._admin(guild, t("draft_log_turn_repost_failed", tag=slot["tag"], rank=pos(slot), n=count,
                                        error=type(error).__name__ if error else t("draft_repost_no_channel"),
                                        when=f"<t:{int(now + wait)}:t>"), ping=True)
 
@@ -4711,7 +4716,7 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
                 await self._admin(guild, t("draft_log_missed_qoda", tag=slot["tag"]))
                 await self.refresh_qoda_history(guild, await db.get_draft(draft["id"]))
             else:
-                below = next((s for s in slots if s["rank"] > slot["rank"] and s["status"] == "waiting"
+                below = next((s for s in slots if pos(s) > pos(slot) and s["status"] == "waiting"
                               and s["tag"] not in holders(draft)), None)
                 if below is None:                                   # letzte Allianz: bleibt, neue Frist
                     deadline = time.time() + await self.turn_hours(draft) * HOUR
@@ -4720,18 +4725,19 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
                     slots = await db.draft_slots(draft["id"])
                     fresh = next(s for s in slots if s["rank"] == slot["rank"])
                     await self.post_turn(guild, draft, fresh, slots,
-                                         note=("draft_missed_last", {"tag": slot["tag"], "rank": slot["rank"]}))
-                    await self._admin(guild, t("draft_log_missed_last", tag=slot["tag"], rank=slot["rank"]))
+                                         note=("draft_missed_last", {"tag": slot["tag"], "rank": pos(slot)}))
+                    await self._admin(guild, t("draft_log_missed_last", tag=slot["tag"], rank=pos(slot)))
                     await self.write_sheet(draft["id"])
                     return
                 bands = (await self.draft_values(draft))["bands"]
                 await db.update_slot(draft["id"], slot["rank"], status="waiting", deadline=None,
-                                     misses=slot["misses"] + 1, count=band_count(bands, slot["rank"]))
+                                     misses=slot["misses"] + 1, count=band_count(bands, pos(slot)))
+                await db.update_slot(draft["id"], below["rank"], count=band_count(bands, pos(below)))
                 await db.swap_slots(draft["id"], slot["rank"], below["rank"])
-                await self.say(guild, "draft_missed", tag=slot["tag"], down=below["rank"],
-                               down_count=band_count(bands, below["rank"]), up=below["tag"],
-                               up_rank=slot["rank"], up_count=band_count(bands, slot["rank"]))
-                await self._admin(guild, t("draft_log_missed", tag=slot["tag"], down=below["rank"], up=below["tag"]))
+                await self.say(guild, "draft_missed", tag=slot["tag"], down=pos(below),
+                               down_count=band_count(bands, pos(below)), up=below["tag"],
+                               up_rank=pos(slot), up_count=band_count(bands, pos(slot)))
+                await self._admin(guild, t("draft_log_missed", tag=slot["tag"], down=pos(below), up=below["tag"]))
         await self.next_turn(guild, draft["id"])
 
     # ---------- Admin-Befehle ----------
@@ -4978,12 +4984,12 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
             bands = (await self.draft_values(draft))["bands"]
             if active:
                 await db.update_slot(draft["id"], active["rank"], status="waiting", deadline=None,
-                                     count=band_count(bands, active["rank"]))
+                                     count=band_count(bands, pos(active)))
             await db.update_slot(draft["id"], last["rank"], status="waiting", picks="[]", picked_at=None, picked_by=None,
-                                 count=band_count(bands, last["rank"]))
+                                 count=band_count(bands, pos(last)))
             for s in slots:                                 # ohne T1 übersprungene bekommen ihren Zug zurück
                 if s["status"] == NO_T1:
-                    await db.update_slot(draft["id"], s["rank"], status="waiting", count=band_count(bands, s["rank"]))
+                    await db.update_slot(draft["id"], s["rank"], status="waiting", count=band_count(bands, pos(s)))
             closed_amends = await self._cancel_pending_amends(draft["id"])
         if reopen:
             await self._mark_reopened(interaction.guild, draft)
@@ -5254,7 +5260,7 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
         """Blatt Territory Draft = aktueller Stand (Rang, Anzahl, Allianz, Gebiete, Status)."""
         if not (self.sheet and self.sheet.client and self.map):
             return
-        rows = [[str(s["rank"]), str(s["count"]), s["tag"], self.map.names(picks_of(s)), s["status"]]
+        rows = [[str(pos(s)), str(s["count"]), s["tag"], self.map.names(picks_of(s)), s["status"]]
                 for s in await db.draft_slots(draft_id)]
         try:
             await self.sheet.client.replace(sheets.TERRITORY, rows)
@@ -5267,7 +5273,7 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
         if self.map is None:
             return False
         bands = (await self.draft_values(await db.get_draft(slots[0]["draft_id"])))["bands"] if slots else None
-        sizes = [band_count(bands, s["rank"]) for s in slots if s["status"] in ("active", "waiting")]
+        sizes = [band_count(bands, pos(s)) for s in slots if s["status"] in ("active", "waiting")]
         if not sizes:
             return False
         old_taken = taken_by(slots)

@@ -43,8 +43,8 @@ class SenateRestartExecR47Tests(unittest.TestCase):
         ])
         did = setup_running_draft(781, [(1, "ALP", 5), (2, "BRV", 5), (3, "CRN", 5), (4, "DLT", 4), (5, "ECH", 4)])
         # 2a: CRN (Rang 3) verpasst zweimal die Frist und rutscht in draft_slots auf Rang 5 ab!
-        db.swap_slots_sync(did, 3, 4)
-        db.swap_slots_sync(did, 4, 5)
+        db.swap_slots_sync(did, 3, 4)               # Paket 4: feste Zeilen - CRN (Zeile 3) tauscht zweimal die Position
+        db.swap_slots_sync(did, 3, 5)
         self.assertEqual([s["tag"] for s in db.draft_slots_sync(did)], ["ALP", "BRV", "DLT", "ECH", "CRN"])
 
         # 2b: BRV (ID 1002) benennt sich in BRV2 um; DLT (ID 1004) löst sich auf!

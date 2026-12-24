@@ -259,7 +259,8 @@ MIGRATIONS = {                                           # neue Spalten in vorha
                "restart_stfc_since": "REAL",                # Z42: Neustart wartet seit hier auf stfc.pro (max. 2 h)
                "restart_stfc_next": "REAL"},                # Z42: nächster stfc.pro-Versuch für den Neustart
     "draft_slots": {"remind_at": "REAL",                   # Erinnerung des Zugs (Territory, Admiral, Vize)
-                    "revision": "INTEGER NOT NULL DEFAULT 0"},   # Stufe 2: Revision des Platzes
+                    "revision": "INTEGER NOT NULL DEFAULT 0",    # Stufe 2: Revision des Platzes
+                    "position": "INTEGER"},       # Paket 4: wirksamer Rang (leer = rank); rank bleibt die feste Zeile
     "draft_slot_identities": {"prev_status": "TEXT", "prev_picks": "TEXT",  # Sicherung für /draft restore (b3)
                               "action_applied_at": "REAL",                  # Trennung Erkennung vs. Ausführung (2a)
                               "merge_event_json": "TEXT",                   # gemerktes Fusions-Event bei paused (2a)
@@ -757,10 +758,10 @@ DRAFT_FIELDS = {"qoda_force_at", "paused_force", "frozen_values", "wait_until", 
                 "restart_new_draft_id", "initial_ranking", "restart_stfc_since", "restart_stfc_next"}
 # Stufe 2 Revisionen: nur fachliche Änderungen zählen (nicht turn_message_id, remind_at, deadline u. Ä.)
 DRAFT_REV_FIELDS = {"status", "qoda_a", "qoda_b", "a_choice", "b_choice"}
-SLOT_REV_FIELDS = {"tag", "count", "status", "picks", "qoda"}
+SLOT_REV_FIELDS = {"tag", "count", "status", "picks", "qoda", "position"}
 PAUSE_REASONS = ("manual", "help", "unknown_check")   # bekannte Gründe; weitere kommen mit ihren Karten
 SLOT_FIELDS = {"tag", "count", "status", "picks", "qoda", "deadline", "picked_at", "picked_by", "misses",
-               "turn_message_id", "remind_at"}
+               "turn_message_id", "remind_at", "position"}
 SLOT_ID_FIELDS = {"missing_since", "missing_obs", "dissolve_alerted_at", "merge_alerted_tag",
                   "prev_status", "prev_picks", "action_applied_at", "merge_event_json", "tag", "stfc_id",
                   "present_since", "present_obs", "restore_hint_at"}
@@ -1544,9 +1545,43 @@ def apply_amend_sync(amend_id: int, draft_id: int, agreed: Dict[str, int],
 
 
 def draft_slots_sync(draft_id: int) -> List[dict]:
+    """Plätze in der Reihenfolge des wirksamen Rangs (Paket 4: `position`, leer = rank). `rank` ist die feste Zeile
+    (Knöpfe, Karten, update_slot), `position` bestimmt Reihenfolge, Anzeige und Gebietszahl."""
     with _conn() as conn:
-        return [dict(r) for r in _row(conn).execute("SELECT * FROM draft_slots WHERE draft_id = ? ORDER BY rank",
-                                                    (draft_id,))]
+        rows = [dict(r) for r in _row(conn).execute(
+            "SELECT * FROM draft_slots WHERE draft_id = ? ORDER BY COALESCE(position, rank), rank", (draft_id,))]
+    for row in rows:
+        row["position"] = row.get("position") or row["rank"]
+    return rows
+
+
+def shift_up_sync(draft_id: int, gone_rank: int, counts: Optional[Dict[int, int]] = None) -> List[int]:
+    """Paket 4 (4.1/4.3): Platz `gone_rank` entfällt - alle Plätze dahinter rücken eine Position auf. counts: neue
+    Gebietszahl je Position (nur für Plätze, die noch nicht gewählt haben; wer gewählt hat, behält seine Zahl).
+    Rückgabe: feste Zeilen (rank), deren Zahl sich geändert hat."""
+    changed: List[int] = []
+    with _conn() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        gone = conn.execute("SELECT COALESCE(position, rank) FROM draft_slots WHERE draft_id = ? AND rank = ?",
+                            (draft_id, gone_rank)).fetchone()
+        if gone is None:
+            return changed
+        moved = []
+        for rank, pos, status, count in conn.execute(
+                "SELECT rank, COALESCE(position, rank), status, count FROM draft_slots WHERE draft_id = ? AND rank != ? "
+                "AND COALESCE(position, rank) > ? AND status NOT IN ('dissolved', 'merged')",
+                (draft_id, gone_rank, gone[0])).fetchall():
+            new_count = count
+            if counts is not None and status in ("waiting", "active") and pos - 1 in counts:
+                new_count = counts[pos - 1]
+            conn.execute("UPDATE draft_slots SET position = ?, count = ? WHERE draft_id = ? AND rank = ?",
+                         (pos - 1, new_count, draft_id, rank))
+            moved.append(rank)
+            if new_count != count:
+                changed.append(rank)
+        rev = _bump(conn, draft_id, *moved)
+        _event(conn, draft_id, "slot:shift", gone_rank, rev)
+    return changed
 
 
 def update_slot_sync(draft_id: int, rank: int, only_if: Optional[dict] = None, **fields) -> bool:
@@ -1566,13 +1601,15 @@ def update_slot_sync(draft_id: int, rank: int, only_if: Optional[dict] = None, *
 
 
 def swap_slots_sync(draft_id: int, rank_a: int, rank_b: int):
-    """Allianzen zweier Ränge tauschen (Regel 4.4) - Anzahl bleibt am Rang, Versäumnisse wandern mit der Allianz."""
+    """Positionen zweier Plätze tauschen (Regel 4.4) - die Anzahl bleibt an der Position, die Zeilen (Allianz,
+    Versäumnisse, Knöpfe) bleiben fest (Paket 4: Knöpfe zeigen auf die Zeile, nicht auf die Position)."""
     with _conn() as conn:
         rows = {r["rank"]: dict(r) for r in _row(conn).execute(
-            "SELECT * FROM draft_slots WHERE draft_id = ? AND rank IN (?, ?)", (draft_id, rank_a, rank_b))}
+            "SELECT rank, COALESCE(position, rank) AS pos, count FROM draft_slots WHERE draft_id = ? AND rank IN (?, ?)",
+            (draft_id, rank_a, rank_b))}
         for mine, other in ((rank_a, rank_b), (rank_b, rank_a)):
-            conn.execute("UPDATE draft_slots SET tag = ?, misses = ?, qoda = ? WHERE draft_id = ? AND rank = ?",
-                         (rows[other]["tag"], rows[other]["misses"], rows[other]["qoda"], draft_id, mine))
+            conn.execute("UPDATE draft_slots SET position = ?, count = ? WHERE draft_id = ? AND rank = ?",
+                         (rows[other]["pos"], rows[other]["count"], draft_id, mine))
         rev = _bump(conn, draft_id, rank_a, rank_b)
         _event(conn, draft_id, "slot:swap", rank_a, rev)
 
@@ -1742,6 +1779,7 @@ update_amend = _async(update_amend_sync)
 apply_amend = _async(apply_amend_sync)
 update_slot = _async(update_slot_sync)
 swap_slots = _async(swap_slots_sync)
+shift_up = _async(shift_up_sync)
 save_draft_snapshot = _async(save_draft_snapshot_sync)
 draft_snapshot = _async(draft_snapshot_sync)
 update_slot_identity = _async(update_slot_identity_sync)
