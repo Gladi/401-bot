@@ -5,8 +5,9 @@ RUN sed -i 's|^mozilla/emSign_ECC_Root_CA_-_G3\.crt$|!&|' /etc/ca-certificates.c
     && update-ca-certificates --fresh > /dev/null \
     && test ! -e /etc/ssl/certs/emSign_ECC_Root_CA_-_G3.pem
 
-# Schrift für das Kartenbild der Gebietswahl (Allianzkürzel wie KØRN)
-RUN apt-get update && apt-get install -y --no-install-recommends fonts-dejavu-core && rm -rf /var/lib/apt/lists/*
+# Schrift für das Kartenbild der Gebietswahl (Allianzkürzel wie KØRN); Chromium für den stfc.pro-Screenshot zum Ranking
+RUN apt-get update && apt-get install -y --no-install-recommends fonts-dejavu-core chromium \
+    && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
 

@@ -31,8 +31,8 @@ import discord
 from discord import app_commands
 from discord.ext import commands, tasks
 
-from bot401 import access, db, locks, logs, ranking as rk, reminders, rule_values as rv, sheets, stfc, suggest, \
-    territory as tt
+from bot401 import access, db, locks, logs, ranking as rk, reminders, rule_values as rv, sheets, snapshot, stfc, \
+    suggest, territory as tt
 from bot401.cogs.draft_ranking import RankCacheButton, RankingMixin, RankKeepButton, RankQodaButton
 from bot401.cogs.setup import _channel, _role, admin_channel
 from bot401.cogs.verify import is_admin
@@ -1411,8 +1411,12 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
             return None
         content, embed = build("en")
         extra = {"view": view} if view is not None else {}
-        extra |= {"file": image} if image is not None else {}
-        msg = await channel.send(content or None, embed=embed, **extra,
+        if isinstance(image, list):                       # mehrere Bilder (Karte + stfc.pro-Screenshot)
+            extra["files"] = image
+        elif image is not None:
+            extra["file"] = image
+        extra |= {"embeds": embed} if isinstance(embed, list) else {"embed": embed}
+        msg = await channel.send(content or None, **extra,
                                  allowed_mentions=discord.AllowedMentions(
                                      everyone=False, roles=False, users=[discord.Object(u) for u in ping]))
         await self.notify_discussion(guild, build, msg.jump_url, config)
@@ -1430,6 +1434,8 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
             seen.add(target.id)
             try:
                 content, embed = build(lang)
+                if isinstance(embed, list):
+                    embed = embed[0] if embed else None
                 if embed is not None:
                     first = (embed.description or "").strip().splitlines()[:1]
                     parts = ([f"**{embed.title}**"] if embed.title else []) + first
@@ -3740,10 +3746,26 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
                             inline=False)
             embed.set_footer(text=tl(lang, "draft_footer", season=draft["season"]))
             embed.set_image(url="attachment://map.png")
-            return None, embed
+            if not shot:
+                return None, embed
+            pic = discord.Embed(title=tl(lang, "draft_ranking_shot_title"), color=discord.Color.blurple(),
+                                description=tl(lang, "rank_public_source", when=when))
+            pic.set_image(url=f"attachment://{snapshot.FILENAME}")
+            return None, [embed, pic]
 
-        await self.post(guild, build, image=await self.image(slots, title=f"Season {draft['season']} - resources",
-                                                             resources=True))
+        # Nutzer 2026-12-24: der stfc.pro-Screenshot vom Einfrieren gehört auch zur Rangliste beim Start
+        ranking = await db.get_ranking(draft["ranking_id"]) if draft.get("ranking_id") else None
+        shot = snapshot.stored(ranking["id"]) if ranking else None
+        when = f"<t:{int(ranking['taken_at'])}:F>" if ranking and ranking.get("taken_at") else "?"
+        image = await self.image(slots, title=f"Season {draft['season']} - resources", resources=True)
+        if not shot:
+            await self.post(guild, build, image=image)
+            return
+        pic = discord.File(shot, filename=snapshot.FILENAME)
+        try:
+            await self.post(guild, build, image=[image, pic])
+        finally:                                                # ohne Senden bleibt die Datei sonst offen
+            pic.close()
 
     # ---------- Qoda ----------
     async def ask_qoda(self, guild: discord.Guild, config, draft: dict):

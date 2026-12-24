@@ -13,7 +13,7 @@ from typing import Dict, List, Optional, Tuple
 
 import discord
 
-from bot401 import db, logs, ranking as rk, rule_values as rv, sheets, stfc
+from bot401 import db, logs, ranking as rk, rule_values as rv, sheets, snapshot, stfc
 from bot401.cogs.setup import admin_channel, forum_map
 from bot401.cogs.verify import is_admin
 from bot401.texts import t, tl
@@ -30,6 +30,7 @@ MONITOR_EVERY = 24 * 3600    # W2: zwischen Ranking und Start einmal täglich ..
 MONITOR_BEFORE = 3600        # ... und zusätzlich 1 h vor dem Start
 MONITOR_RETRY = 600          # stfc.pro nicht erreichbar bei der Prüfung vor dem Start: nach 10 Minuten erneut
 SNAPSHOT_EVERY = 600            # gespeicherte Serverseite höchstens alle 10 Minuten erneuern
+LIVE_SOURCES = ("auto", "manual", "late")   # eingefroren mit frischem stfc.pro-Abruf -> Screenshot
 CACHE_AUTO_AFTER_WAIT = 48 * 3600   # F2: nach „Keep waiting“ neue Karte nach 24 h, ohne Antwort darauf 24 h später Rückfall
 
 
@@ -414,16 +415,23 @@ class RankingMixin:
         if now > planned + LATE_GRACE:
             lines.append(t("rank_log_late"))
         lines += notes
+        shot = None
+        if not force and source in LIVE_SOURCES:            # Screenshot nur, wenn stfc.pro gerade abgefragt wurde
+            shot, why = await snapshot.take(fresh["id"])
+            if shot is None:
+                lines.append(t("rank_log_shot_failed", reason=why))
         await self._admin(guild, "\n".join(lines), ping=history_failed)
         if not force:                                       # nach dem Start keine Karte „Change Qoda“ (gilt bis zum Start)
             await self.post_qoda_card(guild, fresh, hint=hint)
-            await self.post_frozen_ranking(guild, fresh)    # P1 [N]: Rangliste gleich öffentlich (2.2.3)
+            await self.post_frozen_ranking(guild, fresh, shot)   # P1 [N]: Rangliste gleich öffentlich (2.2.3)
         return fresh
 
-    async def post_frozen_ranking(self, guild: discord.Guild, ranking: dict):
-        """P1 [N] (Regel 2.2.3): beim Einfrieren die Rangliste mit Gebietszahlen und Qoda-Vorschlag im Territory-Kanal
-        posten (das Sheet „Territory Draft“ bekommt sie schon über _show_ranking_in_sheet). Beim Draft-Start leert der
-        Bot den Kanal und postet die Rangliste erneut. Ein Fehler hier hält das Einfrieren nicht auf."""
+    async def post_frozen_ranking(self, guild: discord.Guild, ranking: dict, shot: Optional[str] = None):
+        """P1 [N] (Regel 2.2.3): beim Einfrieren die Rangliste als Tabelle (Rang, Platz auf dem Server, Kürzel, Name,
+        Power, Gebiete) mit Qoda-Vorschlag und dem stfc.pro-Screenshot im Territory-Kanal posten - wie die Admins bisher
+        von Hand (Nutzer 2026-12-24). Das Sheet „Territory Draft“ bekommt sie schon über _show_ranking_in_sheet. Beim
+        Draft-Start leert der Bot den Kanal und postet die Rangliste mit demselben Bild erneut. Ein Fehler hier hält das
+        Einfrieren nicht auf."""
         try:
             entries, _r, values = self.frozen(ranking)
             bands = values.get("bands") or []
@@ -431,24 +439,30 @@ class RankingMixin:
             a, b = tag_of.get(ranking.get("qoda_a_id")), tag_of.get(ranking.get("qoda_b_id"))
             when = f"<t:{int(ranking['taken_at'])}:F>" if ranking.get("taken_at") else "?"
             start = f"<t:{int(ranking['draft_at'])}:F>" if ranking.get("draft_at") else "?"
+            saved = ranking.get("source") in ("cache", "cache_auto")
 
             def build(lang):
-                groups = []
-                for low, high, count in bands:
-                    tags = [f"{e['rank']}. **[{e['tag']}]**" for e in entries if low <= int(e["rank"]) <= high]
-                    if tags:
-                        groups.append(tl(lang, "draft_ranking_group", low=low, high=high, count=count,
-                                         tags=" · ".join(tags)))
+                grid = snapshot.table(entries, bands, alliance=tl(lang, "rank_table_alliance"),
+                                      power_head=tl(lang, "rank_table_power"))
+                head = tl(lang, "rank_public_saved" if saved else "rank_public_source", when=when)
                 embed = discord.Embed(title=tl(lang, "rank_public_title", season=ranking["season"]),
                                       color=discord.Color.blurple(),
-                                      description="\n".join(groups)[:3800] or "–")
+                                      description=f"{head}\n```\n{grid[:3600]}\n```")
                 if a or b:
                     embed.add_field(name="👑 Qoda", value=tl(lang, "rank_public_qoda", a=a or "–", b=b or "–"),
                                     inline=False)
                 embed.add_field(name=tl(lang, "draft_ranking_how_title"),
                                 value=tl(lang, "rank_public_note", when=when, start=start), inline=False)
+                if shot:
+                    embed.set_image(url=f"attachment://{snapshot.FILENAME}")
+                    embed.set_footer(text=tl(lang, "rank_public_shot"))
                 return None, embed
-            await self.post(guild, build)
+            image = discord.File(shot, filename=snapshot.FILENAME) if shot else None
+            try:
+                await self.post(guild, build, image=image)
+            finally:                                        # ohne Senden (kein Kanal, Fehler) bleibt sie sonst offen
+                if image is not None:
+                    image.close()
         except Exception:                                   # noqa: BLE001 - Anzeige, der Datensatz zählt
             log.warning("Rangliste nicht im Territory-Kanal gepostet", exc_info=True)
 

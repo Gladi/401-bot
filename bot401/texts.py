@@ -629,6 +629,16 @@ T = {
     "rank_public_qoda": "Proposal: Alliance A **[{a}]** · Alliance B **[{b}]** (rule 3).",
     "rank_public_note": "Snapshot of the rankings from stfc.pro, {when} (rule 2.2.2). The territory selection starts "
                         "{start}; alliances that are gone by then are left out and the next ones move up.",
+    "rank_public_source": "Retrieved {when} · Source: [stfc.pro](<https://stfc.pro/servers/401>) · alliances that "
+                          "follow the RoE · **Srv** = rank among all alliances on server 401 · B = billion · "
+                          "**TT** = territories",
+    "rank_public_saved": "From the saved stfc.pro data of {when} (stfc.pro was not reachable, so no screenshot) · "
+                         "**Srv** = rank among all alliances on server 401 · B = billion · **TT** = territories",
+    "rank_public_shot": "The screenshot shows the top 25 of the full server ranking on stfc.pro.",
+    "rank_table_alliance": "Alliance",
+    "rank_table_power": "Power",
+    "draft_ranking_shot_title": "📸 stfc.pro ranking snapshot (rule 2.2.2)",
+    "rank_log_shot_failed": "📸 No stfc.pro screenshot ({reason}) - the public ranking is posted without it.",
     "draft_log_partial_page": "⚠️ Season **{season}**: stfc.pro showed only {seen} of {total} alliances of the ranking "
                               "and nobody checks this again (start unchecked or saved data) - so nobody was left out. "
                               "Not found: {tags}. Please check by hand and use /draft amend if needed.",

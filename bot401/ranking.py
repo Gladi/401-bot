@@ -65,7 +65,8 @@ def build_entries(alliances: Iterable, eligible: Iterable[str], applied: Optiona
             continue
         out.append({"rank": len(out) + 1, "tag": tag, "stfc_id": sid if isinstance(sid, int) else None,
                     "name": getattr(info, "name", "") or tag, "power": int(getattr(info, "power", 0) or 0),
-                    "players": getattr(info, "players", None)})
+                    "players": getattr(info, "players", None),
+                    "server_rank": getattr(info, "rank", None) or None})   # Platz unter allen Allianzen (Tabelle)
         if len(out) >= limit:
             break
     return out

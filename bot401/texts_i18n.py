@@ -1257,6 +1257,16 @@ TR_MIRROR = {
         "rank_public_qoda": "Vorschlag: Allianz A **[{a}]** · Allianz B **[{b}]** (Regel 3).",
         "rank_public_note": "Stand der Rangliste von stfc.pro, {when} (Regel 2.2.2). Die Gebietswahl beginnt {start}; "
                             "Allianzen, die es dann nicht mehr gibt, fallen weg, die nächsten rücken auf.",
+        "rank_public_source": "Abgerufen {when} · Quelle: [stfc.pro](<https://stfc.pro/servers/401>) · Allianzen, die "
+                              "sich an die RoE halten · **Srv** = Platz unter allen Allianzen auf Server 401 · "
+                              "B = Milliarden · **TT** = Gebiete",
+        "rank_public_saved": "Aus dem gespeicherten stfc.pro-Stand vom {when} (stfc.pro war nicht erreichbar, daher kein "
+                             "Screenshot) · **Srv** = Platz unter allen Allianzen auf Server 401 · B = Milliarden · "
+                             "**TT** = Gebiete",
+        "rank_public_shot": "Der Screenshot zeigt die Top 25 der vollständigen Server-Rangliste auf stfc.pro.",
+        "rank_table_alliance": "Allianz",
+        "rank_table_power": "Macht",
+        "draft_ranking_shot_title": "📸 stfc.pro-Rangliste beim Einfrieren (Regel 2.2.2)",
         "draft_ranking_title": "📋 Gebietswahl – Saison {season}",
         "draft_ranking_group": "**Ränge {low}-{high} · {count} Gebiete:** {tags}",
         "draft_ranking_qoda": "Allianz A: **[{a}]** · Allianz B: **[{b}]** – sie werden zuerst gefragt und wählen vor "

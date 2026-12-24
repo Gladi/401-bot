@@ -25,9 +25,12 @@ def logs(c):
 def freeze(c, gid, force=False):
     c.post_qoda_card = AsyncMock()
     c.post = AsyncMock()
+    c._shot = patch.object(draft_ranking.snapshot, "take", AsyncMock(return_value=(None, "test")))
+    c._shot.start()
     rid = db.create_ranking_sync(gid, "15", time.time() + 10 * DAY, time.time() - DAY, time.time() + 4 * DAY, 9)
     with patch.object(draft_ranking, "forum_map", return_value={f"A{i}": 1 for i in range(10)}):
         asyncio.run(c.freeze_season(MagicMock(id=gid), db.get_ranking_sync(rid), "auto", force=force))
+    c._shot.stop()
     return rid
 
 
@@ -41,7 +44,7 @@ class PublicRankingTests(Base):
         build = c.post.await_args.args[1]
         _content, embed = build("en")
         self.assertEqual(embed.title, "📋 Ranking - Season 15")
-        self.assertIn("1. **[A0]**", embed.description)
+        self.assertIn(" 1    –  A0   Alliance 0", embed.description)
         self.assertIn("Proposal: Alliance A", embed.fields[0].value)
         self.assertIn("The territory selection starts <t:", embed.fields[1].value)
         self.assertEqual(build("de")[1].title, "📋 Ranking – Saison 15")
