@@ -818,5 +818,63 @@ class DuplicateTagTests(Base):
         self.assertIn("b401:rename:apply:603", [b.custom_id for b in call.kwargs["view"].children])
 
 
+class QodaAfterPassTests(Base):
+    """G2: haben beide Halter gepasst und nimmt einer Qoda im normalen Zug, zählt das als Qoda-Besitz (3.1.1);
+    nimmt eine andere Allianz Qoda, zählt das nicht."""
+
+    def both_passed(self, gid, picks):
+        import json
+        did = db.create_draft_sync(gid, "15", "202701212000", [(1, "ALP", 5), (2, "BRV", 5), (3, "CRN", 5)],
+                                   "BRV", "CRN")
+        db.update_draft_sync(did, status="running", a_choice="pass", b_choice="pass")
+        for rank, ids in picks.items():
+            db.update_slot_sync(did, rank, status="done", picks=json.dumps(ids), picked_at=1.0)
+        return did
+
+    def test_holder_taking_qoda_counts_as_held(self):
+        from bot401 import territory as tt
+        did = self.both_passed(25301, {1: ["10"], 2: [tt.QODA_ID, "11"], 3: ["12"]})
+        d, slots = db.get_draft_sync(did), db.draft_slots_sync(did)
+        self.assertEqual(draft_mod.qoda_passed(d, slots), ["CRN"])
+        self.assertEqual(draft_mod.qoda_passed(d), ["BRV", "CRN"])                # ohne Wahlen: nur die Antworten
+        self.assertEqual(draft_mod.qoda_rows([], d, slots)[0][3], ["CRN"])
+        self.assertIn("[CRN] (passed)", draft_mod.qoda_history_lines([], d, slots)[0])
+        self.assertNotIn("[BRV] (passed)", draft_mod.qoda_history_lines([], d, slots)[0])
+
+    def test_other_alliance_taking_qoda_does_not_count(self):
+        from bot401 import territory as tt
+        did = self.both_passed(25302, {1: [tt.QODA_ID], 2: ["11"], 3: ["12"]})
+        d, slots = db.get_draft_sync(did), db.draft_slots_sync(did)
+        self.assertEqual(draft_mod.qoda_passed(d, slots), ["BRV", "CRN"])
+
+    def test_only_after_both_passed(self):
+        from bot401 import territory as tt
+        did = self.both_passed(25303, {1: ["10"], 2: ["11"], 3: [tt.QODA_ID]})
+        db.update_draft_sync(did, b_choice="keep")                               # CRN hält Qoda ohnehin
+        d, slots = db.get_draft_sync(did), db.draft_slots_sync(did)
+        self.assertEqual(draft_mod.qoda_passed(d, slots), ["BRV"])
+
+    def test_finish_writes_the_row_and_tells_the_admins(self):
+        from unittest.mock import PropertyMock, patch
+        from _draftcog import make_cog
+        from bot401 import sheets, territory as tt
+        did = self.both_passed(25304, {1: ["10"], 2: ["11"], 3: [tt.QODA_ID, "12"]})
+        c = make_cog(post_final=AsyncMock(), refresh_qoda_history=AsyncMock(), write_sheet=AsyncMock(),
+                     _admin=AsyncMock())
+        sheet = MagicMock(queue=AsyncMock())
+        with patch.object(draft_mod.DraftCog, "sheet", new_callable=PropertyMock, return_value=sheet):
+            asyncio.run(c.finish(MagicMock(id=25304), did))
+        tab, row = sheet.queue.await_args.args
+        self.assertEqual(tab, sheets.QODA)
+        self.assertEqual(row[:4], ["15", "BRV", "CRN", "BRV"])
+        self.assertIn("[CRN] took Qoda in its regular turn", row[4])
+        self.assertTrue(any("[CRN] passed on Qoda, but took Qoda in its regular turn" in x.args[1]
+                            for x in c._admin.await_args_list))
+
+    def test_rules_card_explains_it(self):
+        from bot401.texts import T
+        self.assertIn("that counts as holding Qoda (3.1.1)", T["qoda_rules_text"])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -337,6 +337,9 @@ T = {
                                  "Treat all open answers as **pass** (like a missed answer, rule 3.4.3) and continue now?",
     "draft_resume_qoda_wait": "⏳ The territory selection is waiting for the Qoda answers. Open answers can be "
                               "treated as pass from {when} on (one turn after the question, pauses not counted).",
+    "draft_log_qoda_took_after_pass": "👑 Season **{season}**: [{tag}] passed on Qoda, but took Qoda in its regular "
+                                      "turn (both holders had passed) - Qoda History counts this as holding Qoda "
+                                      "(rule 3.1.1).",
     "draft_log_qoda_forced_pass": "⚠️ {user} treated the open Qoda answers as pass (side {sides}) and continued.",
     "draft_log_qoda_solo_hint": "ℹ️ **[{tag}]** kept its claim and now holds Qoda alone: it must take Qoda (rule "
                                 "8.2). The bot does not enforce this yet (role „solo“ comes with package 4) - please "
@@ -892,7 +895,9 @@ T = {
                        "**or** Duportas (3.5.2), B takes Nujord + the other one (3.5.3).\n"
                        "· One passes → the other picks first without 3.5/3.6 (3.4.1, 3.4.4); the passing alliance "
                        "picks at its regular rank.\n"
-                       "· Both pass → everyone picks by rank (3.4.2).\n"
+                       "· Both pass → everyone picks by rank (3.4.2). Either of the two may still take Qoda in "
+                       "its regular turn - that counts as holding Qoda (3.1.1); another alliance taking it does "
+                       "not.\n"
                        "Admins check the proposal before the start and can change it.",
     "qoda_rules_state": "Current rotation",
     "qoda_rules_state_text": "Based on the Season {season} ranking - top 6: {top6}\n"

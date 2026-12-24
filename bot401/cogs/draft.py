@@ -134,26 +134,38 @@ def next_slot(draft: dict, slots: List[dict]) -> Optional[dict]:
     return waiting[0] if waiting else None
 
 
-def qoda_rows(history: List[Tuple[str, str, str, List[str]]], draft: Optional[dict] = None):
+def qoda_passed(draft: dict, slots: Optional[List[dict]] = None) -> List[str]:
+    """Wer auf Qoda gepasst hat (3.4.3). G2 [N]: haben beide Halter gepasst und nimmt einer der beiden Qoda danach im
+    normalen Zug, zählt das als Qoda-Besitz für die Rotation (3.1.1) - er gilt dann nicht als gepasst. Nimmt eine
+    andere Allianz Qoda, zählt das nicht. slots: Plätze des Drafts (Wahlen), sonst nur die Antworten."""
+    pairs = ((draft["qoda_a"], draft["a_choice"]), (draft["qoda_b"], draft["b_choice"]))
+    passed = [tag for tag, c in pairs if tag and c != "keep"]
+    if slots and draft["qoda_a"] and draft["qoda_b"] and len(passed) == 2:
+        took = {s["tag"] for s in slots if tt.QODA_ID in picks_of(s)}
+        passed = [x for x in passed if x not in took]
+    return passed
+
+
+def qoda_rows(history: List[Tuple[str, str, str, List[str]]], draft: Optional[dict] = None,
+              slots: Optional[List[dict]] = None):
     """Blatt Qoda History plus die laufende Entscheidung, sobald A und B geantwortet haben (bis sie im Sheet steht)."""
     rows = list(history)
     if draft and (draft["qoda_a"] or draft["qoda_b"]) and draft["status"] != "cancelled" \
             and "pending" not in (draft["a_choice"], draft["b_choice"]) \
             and draft["season"] not in {season for season, *_ in rows}:
-        passed = [tag for tag, c in ((draft["qoda_a"], draft["a_choice"]), (draft["qoda_b"], draft["b_choice"]))
-                  if tag and c != "keep"]
-        rows.append((draft["season"], draft["qoda_a"] or "", draft["qoda_b"] or "", passed))
+        rows.append((draft["season"], draft["qoda_a"] or "", draft["qoda_b"] or "", qoda_passed(draft, slots)))
     return rows
 
 
-def qoda_history_lines(history: List[Tuple[str, str, str, List[str]]], draft: Optional[dict] = None) -> List[str]:
+def qoda_history_lines(history: List[Tuple[str, str, str, List[str]]], draft: Optional[dict] = None,
+                       slots: Optional[List[dict]] = None) -> List[str]:
     """Qoda-Entscheidungen je Saison als Zeilen der Karte "Qoda history"."""
     def side(tag: str, passed: List[str]) -> str:
         if not tag:
             return "–"
         return t("qoda_history_passed", tag=f"[{tag}]") if tag in passed else f"**[{tag}]**"
     return [t("qoda_history_line", season=season, a=side(a, passed), b=side(b, passed))
-            for season, a, b, passed in qoda_rows(history, draft)]
+            for season, a, b, passed in qoda_rows(history, draft, slots)]
 
 
 def correction(m: tt.TerritoryMap, entries: Dict[str, List[str]], slots: List[dict],
@@ -3505,7 +3517,9 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
         except Exception as exc:  # noqa: BLE001 - lieber alte Karten stehen lassen als leere posten
             log.warning("Qoda History nicht lesbar: %s", exc)
             return
-        cards = [await self._qoda_rules_card(guild, history, draft), self._qoda_history_card(history, draft)]
+        slots = await db.draft_slots(draft["id"]) if draft else None      # G2: Qoda im normalen Zug
+        cards = [await self._qoda_rules_card(guild, history, draft, slots),
+                 self._qoda_history_card(history, draft, slots)]
         ids = [int(config.get(key) or 0) for key in QODA_CARDS]
         if all(ids):
             try:
@@ -3527,13 +3541,14 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
             new[key] = str((await channel.send(embed=embed, allowed_mentions=NONE_MENTIONS)).id)
         await db.set_config(guild.id, new)
 
-    async def _qoda_rules_card(self, guild: discord.Guild, history, draft: Optional[dict]) -> discord.Embed:
+    async def _qoda_rules_card(self, guild: discord.Guild, history, draft: Optional[dict],
+                               slots: Optional[List[dict]] = None) -> discord.Embed:
         embed = discord.Embed(title=t("qoda_rules_title"), description=t("qoda_rules_text"),
                               color=discord.Color.dark_gold())
         base = draft or await db.latest_draft(guild.id)
         if base:
             ranking = [s["tag"] for s in sorted(await db.draft_slots(base["id"]), key=lambda s: s["rank"])]
-            done, held, start = sheets.qoda_rotation(qoda_rows(history, draft), ranking)
+            done, held, start = sheets.qoda_rotation(qoda_rows(history, draft, slots), ranking)
             tags = lambda xs: " · ".join(f"[{x}]" for x in xs) or "–"        # noqa: E731
             embed.add_field(name=t("qoda_rules_state"), inline=False, value=t(
                 "qoda_rules_state_text", season=base["season"], top6=tags(ranking[:6]),
@@ -3541,8 +3556,8 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
         return embed
 
     @staticmethod
-    def _qoda_history_card(history, draft: Optional[dict]) -> discord.Embed:
-        lines = qoda_history_lines(history, draft)
+    def _qoda_history_card(history, draft: Optional[dict], slots: Optional[List[dict]] = None) -> discord.Embed:
+        lines = qoda_history_lines(history, draft, slots)
         text = "\n".join(lines[-40:]) or t("qoda_history_empty")
         embed = discord.Embed(title=t("qoda_history_title"), description=text[:4000], color=discord.Color.gold())
         embed.set_footer(text=t("qoda_history_footer"))
@@ -4722,12 +4737,17 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
         await self._close_merge_cards(guild, closed_merges)
         await self.close_all_cards(guild, draft_id, "finish")
         first = before["finished_at"] is None   # nach /draft undo: Qoda-Zeile nicht doppelt
-        await self.post_final(guild, draft, await db.draft_slots(draft_id))
+        slots = await db.draft_slots(draft_id)
+        await self.post_final(guild, draft, slots)
         if first and (draft["qoda_a"] or draft["qoda_b"]):
-            passed = [tag for tag, c in ((draft["qoda_a"], draft["a_choice"]), (draft["qoda_b"], draft["b_choice"]))
-                      if tag and c != "keep"]
+            passed = qoda_passed(draft, slots)
+            took = [tag for tag, c in ((draft["qoda_a"], draft["a_choice"]), (draft["qoda_b"], draft["b_choice"]))
+                    if tag and c != "keep" and tag not in passed]          # G2 [N]: nach beidseitigem Pass genommen
+            note = "added by the bot" + "".join(f"; [{x}] took Qoda in its regular turn" for x in took)
             await self.sheet.queue(sheets.QODA, [draft["season"], draft["qoda_a"] or "", draft["qoda_b"] or "",
-                                                 ", ".join(passed), "added by the bot"])
+                                                 ", ".join(passed), note])
+            for tag in took:
+                await self._admin(guild, t("draft_log_qoda_took_after_pass", season=draft["season"], tag=tag))
             await self.refresh_qoda_history(guild, draft)
         await self.write_sheet(draft_id)
         await self._admin(guild, t("draft_log_done", season=draft["season"]))
