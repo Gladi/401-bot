@@ -57,6 +57,7 @@ MERGE_SHRINK_MAX = 5             # fehlend oder <= 5 Spieler -> Fusionskandidat
 # Schalter 1 (b3/b4): aus = Auflösungen und Fusionen nur erkennen und melden, nie automatisch ausführen (auch nicht
 # über Flush oder /draft resume). Geht mit Paket 4 an; aufgestaute Ereignisse werden dann vor der Ausführung frisch geprüft.
 AUTO_HEALTH_ACTIONS = False
+OUTBOX_RETRY = (300, 900, 1800, 3600, 3600, 3600)   # Z50: Abstände der Nachholversuche (s), danach aufgeben
 STALL_AFTER = 180                 # Review R15 H1/M1: so lange muss ein Zug ohne Karte bzw. ohne Zug bestehen
 # Review R11 M2 [A-auto, Z36]: X + Y -> neue Allianz Z vor dem Start erst mit V2 (Paket 4, Ansprechpartner beider
 # Quellen am Platz) automatisch übernehmen - bis dahin nur melden, die Quellen behalten ihre Plätze.
@@ -526,6 +527,35 @@ class EarlyRankingView(SafeView):
         await self.cog.freeze_now(interaction, row, early=row["status"] == "planned")
 
     @discord.ui.button(label="Keep the date", style=discord.ButtonStyle.secondary)
+    async def keep(self, interaction: discord.Interaction, button: discord.ui.Button):
+        self.stop()
+        await interaction.response.edit_message(content="👍", view=None)
+
+
+class LateStartConfirmView(SafeView):
+    """F10 [N]: /draft start nach dem Season-Start - doppelte Rückfrage, dann plant der Bot den Start mit dem
+    eingefrorenen Datensatz der Season; gestartet wird über die Admin-Karte „Start now (late)“."""
+
+    def __init__(self, cog: "DraftCog", user_id: int, ranking_id: int, step: int = 1):
+        super().__init__(timeout=900)
+        self.cog, self.user_id, self.ranking_id, self.step = cog, user_id, ranking_id, step
+        if step == 2:
+            self.go.label = "Yes, prepare the late start"
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        return await still_admin(interaction, self.user_id)
+
+    @discord.ui.button(label="Use the frozen ranking", style=discord.ButtonStyle.danger)
+    async def go(self, interaction: discord.Interaction, button: discord.ui.Button):
+        self.stop()
+        if self.step == 1:
+            await interaction.response.edit_message(content=t("rank_late_confirm2"),
+                                                    view=LateStartConfirmView(self.cog, self.user_id, self.ranking_id, 2))
+            return
+        await interaction.response.edit_message(view=None)
+        await self.cog.plan_late_start(interaction, self.ranking_id)
+
+    @discord.ui.button(label="Cancel", style=discord.ButtonStyle.secondary)
     async def keep(self, interaction: discord.Interaction, button: discord.ui.Button):
         self.stop()
         await interaction.response.edit_message(content="👍", view=None)
@@ -1408,7 +1438,7 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
             return
         now = time.time()
         if dates["season_at"] <= now:
-            await interaction.followup.send(t("rank_season_past"), ephemeral=True)
+            await self.offer_late_start(interaction, dates["season_at"], season)
             return
         name = season.strip() or await self.season_name_for(gid, dates["season_at"])
         plan = dict(dates, season=name, when=rk.when_of(dates["season_at"]), ranking_id=None,
@@ -1450,6 +1480,45 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
                 return
             row = frozen
         await self.after_freeze(interaction, plan, row)
+
+    async def offer_late_start(self, interaction: discord.Interaction, season_at: float, season: str):
+        """F10 [N]: Season-Start vorbei (später Start gescheitert, abgebrochen oder Datensatz schon „used“) - mit dem
+        eingefrorenen Datensatz dieser Season und doppelter Rückfrage; ohne Datensatz bleibt es beim Fehler."""
+        gid = interaction.guild_id
+        name = season.strip()
+        if not name:                                       # Season zum Datum: eingefrorene Datensätze am selben Tag
+            day = rk.when_of(season_at)[:8]
+            rows = [r for r in await db.rankings_of(gid) if r["status"] in ("frozen", "used")
+                    and rk.when_of(r["season_start"])[:8] == day]
+            name = rows[-1]["season"] if rows else ""
+        row = await db.frozen_season_ranking(gid, name) if name else None
+        if row is None or rk.when_of(row["season_start"])[:8] != rk.when_of(season_at)[:8]:
+            await interaction.followup.send(t("rank_season_past"), ephemeral=True)
+            return
+        await interaction.followup.send(
+            t("rank_late_confirm1", season=row["season"], start=f"<t:{int(row['season_start'])}:F>",
+              taken=f"<t:{int(row['taken_at'])}:F>" if row.get("taken_at") else "?"),
+            view=LateStartConfirmView(self, interaction.user.id, row["id"]), ephemeral=True)
+
+    async def plan_late_start(self, interaction: discord.Interaction, ranking_id: int):
+        """F10 [N]: nach der doppelten Rückfrage - Draft „scheduled“ mit dem Datensatz anlegen; launch hält ihn nach
+        dem Season-Start an der Karte „Start now (late)“ an (Z45), erst deren Klick startet."""
+        guild, user = interaction.guild, interaction.user
+        async with self.start_lock:
+            if busy := await db.current_draft(guild.id):
+                await interaction.followup.send(self.busy_text(busy), ephemeral=True)
+                return
+            row = await db.get_ranking(ranking_id)
+            if row is None or row["status"] not in ("frozen", "used"):
+                await interaction.followup.send(t("card_closed"), ephemeral=True)
+                return
+            did = await db.create_draft(guild.id, row["season"], rk.when_of(row["season_start"]), [], None, None,
+                                        begin_at=time.time(), ranking_id=row["id"])
+        await self._admin(guild, t("rank_log_late_planned", user=user.mention, season=row["season"],
+                                   start=f"<t:{int(row['season_start'])}:F>",
+                                   taken=f"<t:{int(row['taken_at'])}:F>" if row.get("taken_at") else "?"))
+        await interaction.followup.send(t("rank_late_planned"), ephemeral=True)
+        await self.launch(guild, await db.get_draft(did))
 
     async def after_freeze(self, interaction: discord.Interaction, plan: dict, row: dict):
         """Nach dem (nachgezogenen) Einfrieren: Plan-Vorschau, oder Start-Vorschau, wenn der Draftstart zurückliegt."""
@@ -2813,6 +2882,9 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
                     if ranking is None:
                         raise RuntimeError("no frozen ranking for this season")
                     ranking = await self.close_qoda_card(guild, ranking, "rank_card_started")   # zuerst schließen
+                    if unchecked and await self.stfc_reachable():
+                        # F15 [N]: „Start unchecked“ gleicht trotzdem ab, wenn stfc.pro (wieder) antwortet - Admin-Info
+                        await self._admin(guild, t("draft_log_unchecked_reachable", season=draft["season"]))
                     plan = await self.start_plan_from(guild, ranking)
                     if not unchecked and await self.recheck_missing(guild, draft, ranking, plan):
                         return
@@ -3086,11 +3158,17 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
             if "pending" not in (draft["a_choice"], draft["b_choice"]) and \
                     await db.update_draft(draft_id, only_if={"status": "qoda"}, status="running"):
                 started = True
+        key = "draft_qoda_answer_keep" if act == "keep" else "draft_qoda_answer_pass"
         try:                          # Review R15 M1 (Opus): ein Postfehler hält die Runde nicht an
-            await interaction.channel.send(t("draft_qoda_answer_keep" if act == "keep" else "draft_qoda_answer_pass",
-                                             tag=tag, user=interaction.user.mention), allowed_mentions=NONE_MENTIONS)
-        except discord.HTTPException:
+            await interaction.channel.send(t(key, tag=tag, user=interaction.user.mention),
+                                           allowed_mentions=NONE_MENTIONS)
+        except (discord.HTTPException, AttributeError):
             log.exception("Qoda-Antwort nicht öffentlich gepostet")
+            await self._admin(interaction.guild, t("draft_log_qoda_post_failed", tag=tag))   # Z50 [N]
+            await self.queue_announcement(interaction.guild, draft_id, "qoda", key=key, tag=tag,
+                                          user=interaction.user.mention,
+                                          channel_id=cid if isinstance(cid := getattr(interaction.channel, "id", None),
+                                                                       int) else None)
         if started:
             try:
                 await interaction.message.edit(view=None)
@@ -3474,25 +3552,85 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
             await self._admin(guild, t("draft_log_fewer", tag=slot["tag"], n=len(picks), count=slot["count"],
                                        user=interaction.user.mention))
 
+        try:                          # Review R15 M1 (Opus): ein Postfehler hält den Draft nicht an
+            await self.post_pick(guild, draft, slots, slot, picks, interaction.user.mention, isolates, short_ok)
+        except Exception:  # noqa: BLE001
+            log.exception("Wahl von [%s] nicht öffentlich gepostet", slot["tag"])
+            await self._admin(guild, t("draft_log_post_failed", tag=slot["tag"], rank=rank))
+            await self.queue_announcement(guild, draft_id, "pick", rank=rank, user=interaction.user.mention,
+                                          isolates=list(isolates or ()), short=bool(short_ok))
+        await self.write_sheet(draft_id)
+        await self.next_turn(guild, draft_id)
+
+    async def post_pick(self, guild: discord.Guild, draft: dict, slots: List[dict], slot: dict, picks: List[str],
+                        user: str, isolates=(), short_ok: bool = False, late: bool = False):
+        """Öffentliche Meldung einer Wahl (Draft-Kanal + Hinweis in den Diskussionskanälen). late: Nachholung (Z50)."""
+        rank = slot["rank"]
+
         def build(lang):
-            lines = [tl(lang, "draft_picked_text", names=self.map.names(picks), user=interaction.user.mention)]
+            lines = [tl(lang, "draft_picked_text", names=self.map.names(picks), user=user)]
             if isolates:
                 lines.append(tl(lang, "draft_isolates_public", names=self.map.names(isolates)))
             if short_ok:
                 lines.append(tl(lang, "draft_short_public"))
             lines.append(tl(lang, "draft_map_link", url=self.link(draft, slots)))
+            if late:
+                lines.append(tl(lang, "draft_posted_late"))
             embed = discord.Embed(title=tl(lang, "draft_picked_title", tag=slot["tag"], rank=rank),
                                   description="\n".join(lines), color=discord.Color.green())
             embed.set_image(url="attachment://map.png")
             return None, embed
 
-        try:                          # Review R15 M1 (Opus): ein Postfehler hält den Draft nicht an
-            await self.post(guild, build, image=await self.image(slots, picks, f"Season {draft['season']}"))
-        except Exception:  # noqa: BLE001
-            log.exception("Wahl von [%s] nicht öffentlich gepostet", slot["tag"])
-            await self._admin(guild, t("draft_log_post_failed", tag=slot["tag"], rank=rank))
-        await self.write_sheet(draft_id)
-        await self.next_turn(guild, draft_id)
+        await self.post(guild, build, image=await self.image(slots, picks, f"Season {draft['season']}"))
+
+    async def queue_announcement(self, guild: discord.Guild, draft_id: int, kind: str, **data):
+        """Z50 [N]: gescheiterte öffentliche Ankündigung später erneut posten (übersteht einen Neustart)."""
+        try:
+            await db.queue_announcement(guild.id, draft_id, kind, data, time.time() + OUTBOX_RETRY[0])
+        except Exception:  # noqa: BLE001 - die Wahl selbst ist gespeichert, nur die Nachholung fehlt
+            log.exception("Ankündigung nicht zum Nachholen vorgemerkt")
+
+    async def retry_announcements(self, guild: discord.Guild, now: Optional[float] = None):
+        """Z50 [N]: vorgemerkte Ankündigungen erneut posten - mit Hinweis „nachgeholt“; ist die Wahl inzwischen
+        zurückgenommen, entfällt sie. Nach OUTBOX_RETRY-Versuchen aufgeben (Admin-Log)."""
+        now = time.time() if now is None else now
+        for row in await db.due_announcements(guild.id, now):
+            data = json.loads(row["data"] or "{}")
+            draft = await db.get_draft(row["draft_id"])
+            what = data.get("tag") or "?"
+            try:
+                if draft is None or draft["status"] in ("cancelled", "failed"):
+                    await db.drop_announcement(row["id"])
+                    continue
+                if row["kind"] == "pick":
+                    slots = await db.draft_slots(draft["id"])
+                    slot = next((x for x in slots if x["rank"] == data.get("rank")), None)
+                    what = f"[{slot['tag']}]" if slot else "?"
+                    if slot is None or slot["status"] != "done" or not picks_of(slot) or self.map is None:
+                        await db.drop_announcement(row["id"])          # zurückgenommen oder ohne Karte: entfällt
+                        continue
+                    await self.post_pick(guild, draft, slots, slot, picks_of(slot), data.get("user") or "?",
+                                         data.get("isolates") or (), data.get("short"), late=True)
+                else:                                                   # Qoda-Antwort
+                    channel = guild.get_channel(int(data.get("channel_id") or 0)) or _channel(
+                        guild, await db.get_config(guild.id), "qoda") or _channel(
+                        guild, await db.get_config(guild.id), "territory")
+                    what = f"[{data.get('tag')}]"
+                    if channel is None:
+                        raise LookupError("no channel")
+                    await channel.send(t(data["key"], tag=data.get("tag"), user=data.get("user") or "?") + "\n" +
+                                       t("draft_posted_late"), allowed_mentions=NONE_MENTIONS)
+            except Exception as exc:  # noqa: BLE001 - nächster Versuch später
+                tries = row["tries"] + 1
+                if tries >= len(OUTBOX_RETRY):
+                    if await db.drop_announcement(row["id"]):
+                        await self._admin(guild, t("draft_log_post_gave_up", what=what, n=tries,
+                                                   reason=f"{type(exc).__name__}"[:80]))
+                else:
+                    await db.announcement_failed(row["id"], tries, now + OUTBOX_RETRY[tries])
+                continue
+            if await db.drop_announcement(row["id"]):
+                await self._admin(guild, t("draft_log_post_retried", what=what))
 
     async def _close_turn_message(self, guild: discord.Guild, slot: dict):
         channel = _channel(guild, await db.get_config(guild.id), "territory")
@@ -3542,6 +3680,10 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
                     await self.post_registered_card(guild, card)
             except Exception:  # noqa: BLE001 - nächste Minute erneut
                 log.exception("Register-Karte nicht nachgepostet")
+            try:
+                await self.retry_announcements(guild)              # Z50: gescheiterte Ankündigungen
+            except Exception:  # noqa: BLE001 - nächste Minute erneut
+                log.exception("Ankündigungen nicht nachgeholt")
             try:
                 await self.stfc_back_while_card_open(guild)
             except Exception:  # noqa: BLE001 - nächste Minute erneut
@@ -3911,8 +4053,12 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
             await interaction.response.edit_message(content=t("card_state_changed"), view=None)
             return
         await interaction.response.edit_message(content="✅", view=None)
-        await self._admin(interaction.guild, t("draft_log_qoda_forced_pass", user=interaction.user.mention,
-                                               sides=", ".join(k[0].upper() for k in fields) or "–"))
+        text = t("draft_log_qoda_forced_pass", user=interaction.user.mention,
+                 sides=", ".join(k[0].upper() for k in fields) or "–")
+        solo = [draft[f"qoda_{x}"] for x in ("a", "b") if draft[f"{x}_choice"] == "keep" and draft.get(f"qoda_{x}")]
+        if fields and solo:                            # F14 [N]: Notausstieg macht die Rolle „solo“ (8.2) erreichbar
+            text += "\n" + t("draft_log_qoda_solo_hint", tag=solo[0])
+        await self._admin(interaction.guild, text)
         tags = [draft[f"qoda_{k[0]}"] for k in fields if draft.get(f"qoda_{k[0]}")]
         if tags:                                       # Review R12 M3 (Sonnet): öffentlich wie eine verpasste Frist
             await self.say(interaction.guild, "draft_qoda_timeout_pass", tags=", ".join(f"[{x}]" for x in tags))

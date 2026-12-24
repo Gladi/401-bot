@@ -186,6 +186,9 @@ CREATE TABLE IF NOT EXISTS reminders (
     status TEXT NOT NULL DEFAULT 'open', data TEXT NOT NULL DEFAULT '{}', messages TEXT NOT NULL DEFAULT '[]',
     created_at REAL NOT NULL);
 CREATE INDEX IF NOT EXISTS reminders_due ON reminders (next_at) WHERE status = 'open';
+CREATE TABLE IF NOT EXISTS draft_outbox (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, guild_id INTEGER NOT NULL, draft_id INTEGER NOT NULL, kind TEXT NOT NULL,
+    data TEXT NOT NULL DEFAULT '{}', tries INTEGER NOT NULL DEFAULT 0, next_at REAL NOT NULL, created_at REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS draft_events (
     draft_id INTEGER NOT NULL, seq INTEGER NOT NULL, kind TEXT NOT NULL, slot INTEGER, revision INTEGER NOT NULL,
     feasible INTEGER, created_at REAL NOT NULL,
@@ -1831,6 +1834,31 @@ def orphaned_hold_sync(guild_id: int, older_than: float) -> Optional[dict]:
         return dict(row) if row else None
 
 
+def queue_announcement_sync(guild_id: int, draft_id: int, kind: str, data: dict, next_at: float) -> int:
+    """Z50 [N]: öffentliche Ankündigung (Wahl, Qoda-Antwort), deren Posten scheiterte - später erneut versuchen."""
+    with _conn() as conn:
+        return conn.execute("INSERT INTO draft_outbox (guild_id, draft_id, kind, data, next_at, created_at) "
+                            "VALUES (?, ?, ?, ?, ?, ?)", (guild_id, draft_id, kind, json.dumps(data), next_at,
+                                                          time.time())).lastrowid
+
+
+def due_announcements_sync(guild_id: int, now: float) -> List[dict]:
+    with _conn() as conn:
+        return [dict(r) for r in _row(conn).execute(
+            "SELECT * FROM draft_outbox WHERE guild_id = ? AND next_at <= ? ORDER BY id", (guild_id, now))]
+
+
+def announcement_failed_sync(outbox_id: int, tries: int, next_at: float):
+    with _conn() as conn:
+        conn.execute("UPDATE draft_outbox SET tries = ?, next_at = ? WHERE id = ?", (tries, next_at, outbox_id))
+
+
+def drop_announcement_sync(outbox_id: int) -> bool:
+    """Gepostet oder aufgegeben; False = schon von einem anderen Lauf erledigt."""
+    with _conn() as conn:
+        return conn.execute("DELETE FROM draft_outbox WHERE id = ?", (outbox_id,)).rowcount > 0
+
+
 def unposted_cards_sync(guild_id: int, older_than: float) -> List[dict]:
     """Offene Register-Karten ohne Nachricht (Posten gescheitert) - der Takt postet sie nach."""
     with _conn() as conn:
@@ -2020,6 +2048,10 @@ due_reminders = _async(due_reminders_sync)
 claim_reminder = _async(claim_reminder_sync)
 hold_for_card = _async(hold_for_card_sync)
 unposted_cards = _async(unposted_cards_sync)
+queue_announcement = _async(queue_announcement_sync)
+due_announcements = _async(due_announcements_sync)
+announcement_failed = _async(announcement_failed_sync)
+drop_announcement = _async(drop_announcement_sync)
 orphaned_hold = _async(orphaned_hold_sync)
 card_closed_with = _async(card_closed_with_sync)
 release_hold = _async(release_hold_sync)
@@ -2422,6 +2454,21 @@ def season_ranking_sync(guild_id: int, season: str) -> Optional[dict]:
         return dict(row) if row else None
 
 
+def frozen_season_ranking_sync(guild_id: int, season: str) -> Optional[dict]:
+    """F10: eingefrorener Datensatz einer Season auch nach dem Season-Start (frozen oder schon used), neuester zuerst."""
+    with _conn() as conn:
+        row = _row(conn).execute("SELECT * FROM rankings WHERE guild_id = ? AND season = ? AND status IN "
+                                 "('frozen', 'used') ORDER BY id DESC LIMIT 1", (guild_id, season)).fetchone()
+        return dict(row) if row else None
+
+
+def rankings_of_sync(guild_id: int) -> List[dict]:
+    """Alle Datensätze eines Servers, älteste zuerst (F10: Season zu einem vergangenen Season-Start finden)."""
+    with _conn() as conn:
+        return [dict(r) for r in _row(conn).execute("SELECT * FROM rankings WHERE guild_id = ? ORDER BY id",
+                                                    (guild_id,))]
+
+
 def open_rankings_sync(guild_id: Optional[int] = None) -> List[dict]:
     with _conn() as conn:
         sql, args = "SELECT * FROM rankings WHERE status IN ('planned', 'frozen')", []
@@ -2528,6 +2575,8 @@ create_ranking = _async(create_ranking_sync)
 get_ranking = _async(get_ranking_sync)
 close_past_rankings = _async(close_past_rankings_sync)
 season_ranking = _async(season_ranking_sync)
+frozen_season_ranking = _async(frozen_season_ranking_sync)
+rankings_of = _async(rankings_of_sync)
 open_rankings = _async(open_rankings_sync)
 update_ranking = _async(update_ranking_sync)
 freeze_ranking = _async(freeze_ranking_sync)

@@ -1306,6 +1306,7 @@ TR_MIRROR = {
                                   "kann (Regel 4.2 ist nicht mehr einzuhalten). Ihr könnt trotzdem wählen – der Bot "
                                   "fragt nach einer Bestätigung.",
         "draft_map_link": "🗺️ [Aktuelle Karte auf territory.lol öffnen]({url})",
+        "draft_posted_late": "ℹ️ Verspätet gepostet – der erste Versuch war fehlgeschlagen.",
         "draft_picked_title": "✅ [{tag}] hat gewählt (Rang {rank})",
         "draft_isolates_public": "⚠️ Dadurch bleibt **{names}** ohne freien Nachbarn – bewusst bestätigt.",
         "draft_short_public": "⚠️ Seit dieser Wahl kann nicht mehr jede folgende Allianz ihre volle Zahl an Gebieten bekommen – bewusst zweimal bestätigt.",

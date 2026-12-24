@@ -277,9 +277,10 @@ T = {
                                "ranks should still get their full count.",
     "draft_suggest_isogenite": "⛏️ **Suggestion (isogenite):** full count, every isogenite grade if possible "
                                "(1⇴ T1, 2⇴ T2, 3⇴ T3), then the higher grades.",
-    "draft_suggest_none": "ℹ️ The bot finds no valid selection - please enter your territories yourself.", "draft_btn_keep": "[{tag}] keeps the Qoda claim",
+    "draft_suggest_none": "ℹ️ The bot finds no valid selection - please enter your territories yourself.", "draft_btn_keep": "[{tag}] claims = takes Qoda",
     "draft_btn_pass": "[{tag}] passes on Qoda", "draft_map": "Map",
     "draft_map_link": "🗺️ [Open the current map on territory.lol]({url})",
+    "draft_posted_late": "ℹ️ Posted late - the first attempt to post this had failed.",
     "draft_modal_title": "Territories for [{tag}]", "draft_modal_label": "Up to {count} territories",
     "draft_modal_hint": "Names (e.g. Perim, Tefkari, Hoobishan) or your territory.lol link",
     "draft_modal_placeholder": "Perim, Tefkari, Hoobishan  - or -  https://territory.lol/?d=…",
@@ -307,10 +308,13 @@ T = {
     "rank_late_t": "Season already started – territory selection not started",
     "rank_late_card": "The territory selection of season **{season}** would start now, but the season started on "
                       "{start}. The bot does not start it by itself after the season start. **Start now (late)** "
-                      "starts it (with the usual checks); to drop it use /draft cancel (after the season start it cannot be "
-                      "planned again by command).",
+                      "starts it (with the usual checks); to drop it use /draft cancel (after the season start "
+                      "/draft start can plan it again only with the frozen ranking and a double confirmation).",
     "rank_btn_late_start": "Start now (late)",
     "draft_log_late_start": "⚠️ {user} started the territory selection of season **{season}** after the season start.",
+    "draft_log_unchecked_reachable": "ℹ️ Season **{season}**: stfc.pro answers (again) at the unchecked start - the "
+                                     "frozen ranking is still compared with stfc.pro as usual (renames are applied, "
+                                     "missing alliances skipped; see the next message).",
     "rank_unchecked_t": "stfc.pro unreachable – territory selection not started",
     "rank_unchecked_card": "The territory selection of season **{season}** is due, but stfc.pro has not answered since "
                            "the planned start (tried every 30 minutes). **Start unchecked** uses the frozen ranking "
@@ -334,6 +338,9 @@ T = {
     "draft_resume_qoda_wait": "⏳ The territory selection is waiting for the Qoda answers. Open answers can be "
                               "treated as pass from {when} on (one turn after the question, pauses not counted).",
     "draft_log_qoda_forced_pass": "⚠️ {user} treated the open Qoda answers as pass (side {sides}) and continued.",
+    "draft_log_qoda_solo_hint": "ℹ️ **[{tag}]** kept its claim and now holds Qoda alone: it must take Qoda (rule "
+                                "8.2). The bot does not enforce this yet (role „solo“ comes with package 4) - please "
+                                "check its pick by hand.",
     "draft_resume_new_reason": "ℹ️ Still paused - a new reason came in meanwhile: {reasons}. Check it and run "
                                "/draft resume again.",
     "rank_log_hand_replaced": "⚠️ Season {season}: the hand-picked Qoda holder is no longer in the top - the start "
@@ -376,8 +383,9 @@ T = {
     "draft_failed": "⚠️ The territory selection could not start - see the bot log channel. Fix the cause, then use "
                     "/draft cancel and /draft start again.",
     "draft_qoda_question": "## 👑 Qoda - Season {season}\nAlliance A: **[{a}]** · Alliance B: **[{b}]**\n{ping} "
-                           "do you keep your Qoda claim or pass (rule 3.4)? A picks first, then B - the other "
-                           "alliances follow by rank.",
+                           "do you keep your Qoda claim or pass (rule 3.4)? **Claim = you take Qoda** (A picks "
+                           "first, then B). Pass = you give up the claim (rule 3.4.3). The other alliances follow by "
+                           "rank.",
     "draft_qoda_done": "ℹ️ This was already answered.",
     "draft_qoda_answer_keep": "👑 **[{tag}]** keeps the Qoda claim ({user}).",
     "draft_qoda_timeout_pass": "⏳ No Qoda answer from **{tags}** within one turn - counted as pass (rule 3.4.3).",
@@ -597,7 +605,16 @@ T = {
     "rank_need_start": "No season is planned yet - please give the season start (`season_start`).",
     "rank_lead_days": "The setting \"draft_lead_days\" must be between 1 and 13 days (the ranking is taken 14 days "
                       "before the season start).",
-    "rank_season_past": "This season start is already over.",
+    "rank_season_past": "This season start is already over and there is no frozen ranking of that season - "
+                        "nothing to start.",
+    "rank_late_confirm1": "⚠️ Season **{season}** already started on {start}. Start the territory selection late "
+                          "with the frozen ranking of this season (taken {taken})? Rule 1.3.4 is not met. (Step 1 of 2)",
+    "rank_late_confirm2": "⚠️ **Really?** The selection then runs during the season. Next, the admin card "
+                          "**Start now (late)** is posted in the admin channel - the selection starts only with a click "
+                          "there (with the usual checks). (Step 2 of 2)",
+    "rank_late_planned": "✅ Late start prepared - click **Start now (late)** on the card in the admin channel.",
+    "rank_log_late_planned": "⚠️ {user} prepared a late territory selection of season **{season}** after the season "
+                             "start ({start}) with the frozen ranking taken {taken} - waits for **Start now (late)**.",
     "rank_name_taken": "Season **{season}** already has a ranking - please choose another name.",
     "rank_plan": "**Season {season}** starts {start}.\n📊 {ranking}\n🗺️ Territory selection starts {draft} "
                  "({days} days before, rule 1.3.4).\nNothing is created until you click \"Plan\".",
@@ -753,7 +770,12 @@ T = {
     "draft_log_turn_reposted": "♻️ [{tag}] (rank {rank}): the turn card was missing - posted again, deadline "
                                "unchanged.",
     "draft_log_post_failed": "⚠️ [{tag}] (rank {rank}): the selection is saved, but the public message could not be "
-                             "posted. The selection goes on.",
+                             "posted. The selection goes on; the bot posts the message again later.",
+    "draft_log_qoda_post_failed": "⚠️ [{tag}]: the Qoda answer is saved, but the public message could not be "
+                                  "posted. The bot posts it again later.",
+    "draft_log_post_retried": "ℹ️ The public message for {what} was posted late (an earlier attempt had failed).",
+    "draft_log_post_gave_up": "⚠️ The public message for {what} could not be posted after {n} attempts ({reason}) - "
+                              "the bot gives up; please post the information by hand.",
     "rank_log_merge_new_start": "ℹ️ Season {season}: {sources} merged into the new alliance [{target}] before the "
                                 "start. Not applied automatically - the sources are handled like missing alliances "
                                 "(use /draft amend after the start if needed).",
