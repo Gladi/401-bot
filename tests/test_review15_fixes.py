@@ -105,6 +105,8 @@ class OpusRound15Tests(unittest.TestCase):
     def test_a_missing_turn_card_is_posted_again_after_two_ticks(self):
         did = self.running(15201)
         c = self.heal_cog()
+        c.post_turn = AsyncMock(side_effect=lambda g, d, s, ss: db.update_slot_sync(d["id"], s["rank"],
+                                                                                  turn_message_id=777))  # R16 M5
         g = MagicMock(id=15201)
         slot = next(s for s in db.draft_slots_sync(did) if s["rank"] == 1)
         asyncio.run(c.heal_stalled(g, db.get_draft_sync(did), slot))

@@ -760,6 +760,22 @@ T = {
     "rank_dup_line": "• [{tag}]: our alliance (stfc.pro ID {sid}) is now called [{now}]; [{tag}] belongs to another "
                      "alliance (ID {other}).",
     "rank_btn_dup_start": "Start anyway",
+    "rank_log_merge_choices_reset": "ℹ️ Earlier admin decisions on merges (keep [Y] in the ranking, new alliance "
+                                    "Z) were made for the old ranking and no longer apply.",
+    "rank_log_qoda_history_unreadable": "⚠️ The Qoda History sheet could not be read - the Qoda proposal above "
+                                        "ignores the rotation (rule 3.1.1). Please check A/B on the card and change "
+                                        "them if needed.",
+    "rank_card_history_unreadable": "⚠️ The Qoda History could not be read - this proposal ignores the rotation "
+                                    "(3.1.1). Check it and change it if needed.",
+    "draft_ranking_dup": "\n⚠️ Tag conflict - a tag below is now used on stfc.pro by another alliance; pings, rights "
+                         "and picks follow the tag:\n{lines}\nApply the rename first (buttons below, only if the Admiral "
+                         "stayed the same) - or start anyway.",
+    "draft_rename_changed_preview": "⚠️ A rename was applied while this preview was open - please run `/draft start` "
+                                    "again.",
+    "draft_log_restart_dup": "⚠️ Season **{season}** restarted, but a tag of the ranking is now used on stfc.pro by "
+                             "another alliance - pings, rights and picks follow the tag:\n{lines}\nThe restart does not "
+                             "stop for this. Apply the rename now with the buttons below (only if the Admiral stayed "
+                             "the same).",
     "rank_log_dup_held": "⏸️ The territory selection of season **{season}** is stopped: {tags} is now used by another "
                          "alliance on stfc.pro (card above).",
     "rank_log_dup_resolved": "✅ The tag conflict for season **{season}** is solved - the territory selection starts.",
@@ -864,6 +880,10 @@ T = {
                                  "wait for their message.",
     "draft_log_turn_reposted": "♻️ [{tag}] (rank {rank}): the turn card was missing - posted again, deadline "
                                "unchanged.",
+    "draft_log_turn_repost_failed": "⚠️ The turn card for [{tag}] (rank {rank}) could not be posted ({error}), "
+                                    "attempt {n}. Please check the territory channel and the bot's rights there. Next "
+                                    "try: {when}.",
+    "draft_repost_no_channel": "no message - territory channel missing or not allowed",
     "draft_log_post_failed": "⚠️ [{tag}] (rank {rank}): the selection is saved, but the public message could not be "
                              "posted. The selection goes on; the bot posts the message again later.",
     "draft_log_qoda_post_failed": "⚠️ [{tag}]: the Qoda answer is saved, but the public message could not be "

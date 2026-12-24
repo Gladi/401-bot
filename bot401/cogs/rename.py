@@ -198,6 +198,14 @@ class AdmiralButton(discord.ui.DynamicItem[discord.ui.Button],
                                                                      self.user_id)
 
 
+def _button_count(message) -> int:
+    """Anzahl der Knöpfe/Komponenten einer Nachricht (Review R16 M1)."""
+    try:
+        return sum(len(getattr(row, "children", None) or ()) for row in message.components or ())
+    except TypeError:
+        return 0
+
+
 class ApplyRenameButton(discord.ui.DynamicItem[discord.ui.Button], template=r"b401:rename:apply:(?P<sid>\d+)"):
     """X19 [N]: Umbenennung bei Schalter 2 aus von Hand übernehmen - nur bei gleicher Führung (sonst wie Paket 5)."""
 
@@ -497,6 +505,9 @@ class RenameCog(commands.Cog):
         old_name = prev.get("applied_name") or prev["name"]
         res = {"old": old_tag, "new": info.tag}
         if info.tag == old_tag and (not info.name or info.name == old_name):
+            draft_cog = self.bot.get_cog("DraftCog")       # schon übernommen (z. B. über die Meldung): Karte prüfen
+            if draft_cog is not None:
+                await draft_cog.recheck_tag_conflicts(guild)
             return dict(res, key="rename_now_same")
         players = await self.pro.players(stfc_id, max_age=3600, stale_ok=False)
         if players is None:
@@ -525,7 +536,10 @@ class RenameCog(commands.Cog):
         res = await self.apply_rename_now(interaction.guild, stfc_id)
         await interaction.followup.send(t(res["key"], old=res.get("old", "?"), new=res.get("new", "?")),
                                         ephemeral=True)
-        if res["key"] in ("rename_now_done", "rename_now_same") and interaction.message is not None:
+        # Review R16 M1 (Sonnet): nur eine Meldung mit genau diesem Knopf verliert ihn - Konflikt-Karte und
+        # Überwachungsmeldung behalten ihre übrigen Knöpfe (die Karte schließt recheck_tag_conflicts)
+        if res["key"] in ("rename_now_done", "rename_now_same") and interaction.message is not None \
+                and _button_count(interaction.message) <= 1:
             try:
                 await interaction.message.edit(view=None)
             except discord.HTTPException:

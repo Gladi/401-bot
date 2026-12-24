@@ -59,6 +59,8 @@ MERGE_SHRINK_MAX = 5             # fehlend oder <= 5 Spieler -> Fusionskandidat
 AUTO_HEALTH_ACTIONS = False
 OUTBOX_RETRY = (300, 900, 1800, 3600, 3600, 3600)   # Z50: Abstände der Nachholversuche (s), danach aufgeben
 STALL_AFTER = 180                 # Review R15 H1/M1: so lange muss ein Zug ohne Karte bzw. ohne Zug bestehen
+REPOST_MAX_WAIT = 3600            # Review R16 M5: Nachposten der Zugkarte nach Fehlschlag 6, 12, 24 … Min, höchstens 1 h
+REPOST_TELL_EVERY = 3600          # … und höchstens einmal je Stunde eine laute Admin-Meldung
 # Review R11 M2 [A-auto, Z36]: X + Y -> neue Allianz Z vor dem Start erst mit V2 (Paket 4, Ansprechpartner beider
 # Quellen am Platz) automatisch übernehmen - bis dahin nur melden, die Quellen behalten ihre Plätze.
 MERGE_NEW_AT_START = False
@@ -1718,6 +1720,9 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
         for ev in [ev for ev in merged.get("merge_applied") or () if ev.get("src_listed")
                    and isinstance(ev.get("src_id"), int)][:5]:          # U9 [N]: Y trotz Fusion im Ranking lassen
             view.add_item(RankKeepButton(row["id"], ev["src_id"], ev["src_tag"]))
+        from bot401.cogs.rename import ApplyRenameButton     # Review R16 M3: Y7b/X19 direkt aus der Vorschau
+        for c in [c for c in merged.get("conflicts") or () if c.get("now_tag")][:4]:
+            view.add_item(ApplyRenameButton(c["stfc_id"], t("btn_apply_rename_to", old=c["tag"], new=c["now_tag"])))
         await interaction.followup.send(messages[-1], view=view, ephemeral=True)
 
     async def offer_merge_new_cards(self, guild: discord.Guild, ranking: dict, events: List[dict]):
@@ -1847,8 +1852,11 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
         die IDs; die Fusionsprüfung braucht frische Mitgliederlisten und entfällt dann wie bei einem Ausfall."""
         entries, _rosters, values = self.frozen(ranking)
         entries, merged, merge_new, merge_info = await self.merge_before_start(ranking, entries)
+        if found is None:                                  # Review R16 M3: dieselbe Seite auch für den Kürzel-Konflikt
+            found = await self.live_alliances()
         slots, dropped, renamed, initial = await self.check_ranking_live(
             [(e["tag"], e.get("stfc_id")) for e in entries], bands=values["bands"], found=found)
+        conflicts = tag_conflicts(entries, found, await self.bot_tags()) if found else []    # Y7b
         kept = [tag for _r, tag, _c in slots]
         tag_by_id = holder_tags(entries, {i["stfc_id"]: i["tag"] for i in initial if i.get("stfc_id") is not None},
                                 ranking)               # Z bzw. bleibende Allianz übernimmt Qoda-Rollen (4.3, V3)
@@ -1860,7 +1868,7 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
         return {"slots": slots, "dropped": dropped, "renamed": renamed, "initial_ranking": initial, "a": a, "b": b,
                 "merged": merged, "qoda_top": values["qoda_top"], "hand_replaced": replaced, "merge_new": merge_new,
                 "merge_kept": merge_info["kept"], "merge_dropped": merge_info["dropped"],
-                "merge_applied": merge_info["applied"]}
+                "merge_applied": merge_info["applied"], "conflicts": conflicts}
 
     async def merge_before_start(self, ranking: dict, entries: List[dict]
                                  ) -> Tuple[List[dict], List[Tuple[str, str]], List[dict], dict]:
@@ -2830,6 +2838,10 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
             notes += t("draft_ranking_merge_kept", pairs=", ".join(f"[{y}] (→ [{x}])" for y, x in plan["merge_kept"]))
         if plan.get("merge_dropped"):
             notes += t("draft_ranking_merge_dropped", tags=", ".join(f"[{x}]" for x in plan["merge_dropped"]))
+        if plan.get("conflicts"):                   # Review R16 M3 (Sonnet): Y7b auch beim Start von Hand
+            notes += t("draft_ranking_dup", lines="\n".join(
+                t("rank_dup_line", tag=c["tag"], sid=c["stfc_id"], now=c.get("now_tag") or "?", other=c["other_id"])
+                for c in plan["conflicts"]))
         lines = notes.strip("\n") + "\n\n" + lines if notes else lines
         head = t("draft_preview_head", season=plan["season"], start=f"<t:{int(plan['season_at'])}:F>",
                  map=self.map.season if self.map else "?", hours=plan.get("hours") or self.hours())
@@ -2895,6 +2907,12 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
                     await self.post_qoda_card(guild, row, reason="rank_card_superseded")
                     await interaction.followup.send(t("draft_qoda_changed_on_card"), ephemeral=True)
                     return
+            if plan.get("conflicts"):                     # Review R16 M3: Umbenennung aus der Vorschau übernommen
+                applied = await self.bot_tags()
+                if applied is not None and any(applied.get(c["stfc_id"], c["tag"]) != c["tag"]
+                                               for c in plan["conflicts"]):
+                    await interaction.followup.send(t("draft_rename_changed_preview"), ephemeral=True)
+                    return
             if plan["begin_at"]:
                 did = await db.create_draft(guild.id, plan["season"], plan["when"], plan["slots"], plan["a"], plan["b"],
                                             begin_at=plan["begin_at"], initial_ranking=plan.get("initial_ranking"),
@@ -2931,6 +2949,16 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
         finally:
             self.launching.discard(did)
         await interaction.followup.send(t("draft_started"), ephemeral=True)
+
+    async def live_alliances(self) -> Optional[dict]:
+        """stfc.pro-Serverseite frisch (bzw. aus dem 15-Min-Zwischenspeicher), None bei Ausfall oder ohne Client."""
+        pro = getattr(self.bot.get_cog("RenameCog"), "pro", None) if self.bot is not None else None
+        if pro is None:
+            return None
+        try:
+            return await pro.alliances(stale_ok=False) or None
+        except Exception:  # noqa: BLE001
+            return None
 
     async def stfc_reachable(self) -> bool:
         """Antwortet stfc.pro gerade (Serverseite, frisch)? Ohne Client (Tests) gilt es als erreichbar."""
@@ -3117,12 +3145,15 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
         if not unchecked and draft["status"] == "scheduled" and \
                 await db.card_closed_with(draft["id"], "start_unchecked", "start"):
             unchecked = True
+        admin_unchecked = unchecked
         # F2 [N]: ohne Admin-Antwort mit dem gespeicherten Stand eingefroren - Start ohne Warten auf stfc.pro und ohne
         # Karte „Start unchecked“ (antwortet stfc.pro doch, gleicht der Start trotzdem ab, F15)
         if not unchecked and ranking is not None and ranking.get("source") == "cache_auto":
             unchecked = True
-        # Review R14 M1 (Sonnet): „Start unchecked“ ist schon eine Admin-Entscheidung - keine zweite Karte
-        if not unchecked and not await db.draft_slots(draft["id"]) and await self.late_start_held(guild, draft, ranking):
+        # Review R14 M1 (Sonnet): „Start unchecked“ ist schon eine Admin-Entscheidung - keine zweite Karte; der
+        # automatische Rückfall (cache_auto) ist keine - nach dem Season-Start auch dort die Karte (Review R16 L1, Z45)
+        if not admin_unchecked and not await db.draft_slots(draft["id"]) and \
+                await self.late_start_held(guild, draft, ranking):
             return
         if ranking is not None and not unchecked and not await db.draft_slots(draft["id"]) and \
                 await self.wait_for_stfc(guild, draft):
@@ -3152,7 +3183,7 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
                             return
                         ranking = await db.get_ranking(ranking["id"]) or ranking       # Frist vorbei: Z oben
                         plan = await self.start_plan_from(guild, ranking)
-                    await self.close_merge_new_cards(guild, draft["id"], "started")
+                    await self.close_merge_new_cards(guild, draft["id"], "started", ranking_id=ranking["id"])
                     if not unchecked and await self.recheck_missing(guild, draft, ranking, plan):
                         return
                     if not plan["slots"] or not await db.fill_draft_slots(
@@ -3243,16 +3274,27 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
                                        tags=", ".join(f"[{c['tag']}]" for c in conflicts)))
         return True
 
-    async def recheck_tag_conflicts(self, guild: discord.Guild) -> bool:
+    async def recheck_tag_conflicts(self, guild: discord.Guild, now: Optional[float] = None,
+                                    periodic: bool = False) -> bool:
         """Y7b: nach „Apply rename now“ - ein wegen doppelten Kürzels angehaltener Start läuft weiter, sobald kein
-        Konflikt mehr besteht (Karte zu, Start gleich fällig). True = fortgesetzt."""
+        Konflikt mehr besteht (Karte zu, Start gleich fällig). Review R16 M2 (Sonnet): auch im Minutentakt (periodic,
+        alle 30 Min, nur frische Daten) - z. B. wenn die andere Allianz ihr Kürzel wieder ändert. True = fortgesetzt."""
         draft = await db.current_draft(guild.id)
         cards = await db.open_cards(guild.id, draft["id"], "tag_conflict") if draft is not None else []
         if draft is None or draft["status"] != "scheduled" or not draft.get("ranking_id") or not cards:
             return False
+        if periodic:
+            now = time.time() if now is None else now
+            last = self.__dict__.setdefault("_dup_recheck_at", {})
+            if now - last.get(draft["id"], 0.0) < STFC_RETRY:
+                return False
+            last[draft["id"]] = now
         ranking = await db.get_ranking(draft["ranking_id"])
         pro = getattr(self.bot.get_cog("RenameCog"), "pro", None)
-        found = await pro.alliances(stale_ok=True) if pro is not None else None
+        try:
+            found = await pro.alliances(stale_ok=not periodic) if pro is not None else None
+        except Exception:  # noqa: BLE001 - stfc.pro weg: Karte bleibt
+            found = None
         if ranking is None or not found or tag_conflicts(self.frozen(ranking)[0], found, await self.bot_tags()):
             return False
         closed = await db.release_hold(draft["id"], "tag_conflict", "resolved", time.time(), None)
@@ -3273,7 +3315,7 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
         lines = [t("rank_dup_line", tag=c["tag"], sid=c["stfc_id"], now=c.get("now_tag") or "?", other=c["other_id"])
                  for c in data.get("conflicts") or ()]
         view = discord.ui.View(timeout=None)
-        for c in (data.get("conflicts") or ())[:4]:
+        for c in [c for c in data.get("conflicts") or () if c.get("now_tag")][:20]:   # Review R16 L4: bis 20
             if c.get("now_tag"):
                 view.add_item(ApplyRenameButton(c["stfc_id"], t("btn_apply_rename_to", old=c["tag"], new=c["now_tag"])))
         view.add_item(TagConflictButton(card["id"]))
@@ -3306,7 +3348,7 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
         höheren Platz. True = Start angehalten (zurück auf „scheduled“, Start zur Frist erneut, Qoda-Karte wieder
         offen); False = alle Fristen vorbei, Vorgaben gespeichert - der Plan ist neu zu rechnen."""
         now = time.time() if now is None else now
-        cards = {c["ref"]: c for c in await db.open_cards(guild.id, draft["id"], "merge_new")}
+        cards = {c["ref"]: c for c in await self.merge_new_cards(guild, draft["id"], ranking["id"])}
         until, new_cards, timed_out = None, [], []
         for ev in plan["merge_new"]:
             card = cards.get(str(ev["target_id"]))
@@ -3331,6 +3373,9 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
             return False
         if not await db.update_draft(draft["id"], only_if={"status": "launching"}, status="scheduled", begin_at=until):
             return True
+        for card in cards.values():                         # Review R16 L3: Vorschau-Karte gehört jetzt zum Draft
+            if card["draft_id"] is None:                    # (Klick startet ihn dann wie bei einer eigenen Karte)
+                await db.update_card(card["id"], draft_id=draft["id"])
         for ev, due in new_cards:
             cid = await db.open_card(guild.id, draft["id"], "merge_new", ref=str(ev["target_id"]), data={
                 "season": draft["season"], "ranking_id": ranking["id"], "target_id": ev["target_id"],
@@ -3345,9 +3390,20 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
             await self.post_qoda_card(guild, fresh)
         return True
 
-    async def close_merge_new_cards(self, guild: discord.Guild, draft_id: int, reason: str):
+    async def merge_new_cards(self, guild: discord.Guild, draft_id: int, ranking_id: Optional[int]) -> List[dict]:
+        """Offene F12-Karten des Drafts und - Review R16 L3 (Sonnet) - die aus der Vorschau (noch ohne Draft) für
+        denselben Ranking-Datensatz."""
+        out = []
+        for card in await db.open_cards(guild.id, None, "merge_new"):
+            if card["draft_id"] == draft_id or (card["draft_id"] is None and ranking_id is not None
+                                                 and _json_of(card["data"], {}).get("ranking_id") == ranking_id):
+                out.append(card)
+        return out
+
+    async def close_merge_new_cards(self, guild: discord.Guild, draft_id: int, reason: str,
+                                    ranking_id: Optional[int] = None):
         """F12: offene Karten „Z gets the higher place / Drop both“ schließen (Start läuft, Fusion nicht mehr da)."""
-        for card in await db.open_cards(guild.id, draft_id, "merge_new"):
+        for card in await self.merge_new_cards(guild, draft_id, ranking_id):
             if await db.close_card(card["id"], reason):
                 await self._strip_card(guild, card)
 
@@ -3795,17 +3851,31 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
             slots = await db.draft_slots(draft["id"])
         names = self.map.names(picks)
         await self._admin(guild, t("draft_log_auto", tag=slot["tag"], rank=slot["rank"], names=names))
+        try:                          # Review R16 M6 (Sonnet): Postfehler wie bei einer Wahl nachholen (Z50)
+            await self.post_auto(guild, draft, slots, slot, picks)
+        except Exception:  # noqa: BLE001
+            log.exception("Automatische Zuteilung für [%s] nicht öffentlich gepostet", slot["tag"])
+            await self._admin(guild, t("draft_log_post_failed", tag=slot["tag"], rank=slot["rank"]))
+            await self.queue_announcement(guild, draft["id"], "auto", rank=slot["rank"])
+        await self.write_sheet(draft["id"])
+        return True
+
+    async def post_auto(self, guild: discord.Guild, draft: dict, slots: List[dict], slot: dict, picks: List[str],
+                        late: bool = False):
+        """Öffentliche Meldung einer automatischen Zuteilung (letzter Rang). late: Nachholung (Z50)."""
+        names = self.map.names(picks)
 
         def build(lang):
             lines = [tl(lang, "draft_auto_text", names=names), tl(lang, "draft_map_link", url=self.link(draft, slots))]
+            if late:
+                lines.append(tl(lang, "draft_posted_late"))
             embed = discord.Embed(title=tl(lang, "draft_auto_title", tag=slot["tag"], rank=slot["rank"]),
                                   description="\n".join(lines), color=discord.Color.green())
             embed.set_image(url="attachment://map.png")
             return None, embed
 
-        await self.post(guild, build, image=await self.image(slots, picks, f"Season {draft['season']}"))
-        await self.write_sheet(draft["id"])
-        return True
+        if await self.post(guild, build, image=await self.image(slots, picks, f"Season {draft['season']}")) is None:
+            raise LookupError("territory channel missing")
 
     async def active_restart_vote(self, guild: discord.Guild, draft: dict) -> Optional[Tuple[int, str]]:
         """Liefert (vote_id, link), solange eine Neustart-Abstimmung für diesen Draft noch läuft; sonst None."""
@@ -4061,7 +4131,8 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
             embed.set_image(url="attachment://map.png")
             return None, embed
 
-        await self.post(guild, build, image=await self.image(slots, picks, f"Season {draft['season']}"))
+        if await self.post(guild, build, image=await self.image(slots, picks, f"Season {draft['season']}")) is None:
+            raise LookupError("territory channel missing")      # Review R16 M6 (Sonnet): wie ein Postfehler
 
     async def queue_announcement(self, guild: discord.Guild, draft_id: int, kind: str, **data):
         """Z50 [N]: gescheiterte öffentliche Ankündigung später erneut posten (übersteht einen Neustart)."""
@@ -4082,15 +4153,18 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
                 if draft is None or draft["status"] in ("cancelled", "failed"):
                     await db.drop_announcement(row["id"])
                     continue
-                if row["kind"] == "pick":
+                if row["kind"] in ("pick", "auto"):
                     slots = await db.draft_slots(draft["id"])
                     slot = next((x for x in slots if x["rank"] == data.get("rank")), None)
                     what = f"[{slot['tag']}]" if slot else "?"
                     if slot is None or slot["status"] != "done" or not picks_of(slot) or self.map is None:
                         await db.drop_announcement(row["id"])          # zurückgenommen oder ohne Karte: entfällt
                         continue
-                    await self.post_pick(guild, draft, slots, slot, picks_of(slot), data.get("user") or "?",
-                                         data.get("isolates") or (), data.get("short"), late=True)
+                    if row["kind"] == "auto":                          # Review R16 M6: automatische Zuteilung
+                        await self.post_auto(guild, draft, slots, slot, picks_of(slot), late=True)
+                    else:
+                        await self.post_pick(guild, draft, slots, slot, picks_of(slot), data.get("user") or "?",
+                                             data.get("isolates") or (), data.get("short"), late=True)
                 else:                                                   # Qoda-Antwort
                     channel = guild.get_channel(int(data.get("channel_id") or 0)) or _channel(
                         guild, await db.get_config(guild.id), "qoda") or _channel(
@@ -4172,6 +4246,10 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
                 await self.resume_orphaned_hold(guild)
             except Exception:  # noqa: BLE001 - nächste Minute erneut
                 log.exception("Angehaltenen Draft ohne Karte nicht fortgesetzt")
+            try:
+                await self.recheck_tag_conflicts(guild, periodic=True)    # Review R16 M2: Konflikt von selbst weg?
+            except Exception:  # noqa: BLE001 - in 30 Min erneut
+                log.exception("Kürzel-Konflikt nicht erneut geprüft")
         try:
             await reminders.run_due(self.bot)                     # Erinnerungshelfer 5.4 (alle Arten mit Handler)
         except Exception:  # noqa: BLE001 - nächste Minute erneut
@@ -4274,12 +4352,36 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
 
     async def repost_turn(self, guild: discord.Guild, draft: dict, slot: dict, slots: List[dict]):
         """Review R15 H1 (Opus): aktiver Zug ohne Zugkarte (Absturz oder Postfehler) - Karte nachposten, Frist bleibt.
-        Nicht, wenn dieser Prozess den Zug gerade erst geöffnet hat (dann läuft sein Post noch)."""
-        if time.time() - self._turn_opened.get((draft["id"], slot["rank"]), 0.0) < STALL_AFTER:
+        Nicht, wenn dieser Prozess den Zug gerade erst geöffnet hat (dann läuft sein Post noch).
+        Review R16 M5 (Sonnet): Meldung erst nach erfolgreichem Posten; scheitert es weiter (z. B. Rechte fehlen), immer
+        längere Abstände und höchstens einmal je Stunde eine laute Meldung mit Ursache."""
+        key, now = (draft["id"], slot["rank"]), time.time()
+        if now - self._turn_opened.get(key, 0.0) < STALL_AFTER:
             return
-        self._turn_opened[(draft["id"], slot["rank"])] = time.time()     # höchstens einmal je STALL_AFTER
-        await self._admin(guild, t("draft_log_turn_reposted", tag=slot["tag"], rank=slot["rank"]))
-        await self.post_turn(guild, draft, slot, slots)
+        fails = self.__dict__.setdefault("_repost_fail", {})
+        count, next_at, told_at = fails.get(key, (0, 0.0, 0.0))
+        if now < next_at:
+            return
+        self._turn_opened[key] = now                       # höchstens einmal je STALL_AFTER
+        error = None
+        try:
+            await self.post_turn(guild, draft, slot, slots)
+        except Exception as exc:  # noqa: BLE001 - unten gemeldet, später erneut
+            error = exc
+            log.warning("Zugkarte [%s] nicht nachgepostet: %s", slot["tag"], exc)
+        fresh = next((s for s in await db.draft_slots(draft["id"]) if s["rank"] == slot["rank"]), None)
+        if fresh is not None and fresh["turn_message_id"]:
+            fails.pop(key, None)
+            await self._admin(guild, t("draft_log_turn_reposted", tag=slot["tag"], rank=slot["rank"]))
+            return
+        count += 1
+        wait = min(REPOST_MAX_WAIT, STALL_AFTER * 2 ** count)
+        loud = now - told_at >= REPOST_TELL_EVERY
+        fails[key] = (count, now + wait, now if loud else told_at)
+        if loud:
+            await self._admin(guild, t("draft_log_turn_repost_failed", tag=slot["tag"], rank=slot["rank"], n=count,
+                                       error=type(error).__name__ if error else t("draft_repost_no_channel"),
+                                       when=f"<t:{int(now + wait)}:t>"), ping=True)
 
     async def heal_stalled(self, guild: discord.Guild, draft: dict, slot: Optional[dict]):
         """Review R15 H1/M1 (Opus): im Minuten-Takt - aktiver Zug ohne Karte oder laufender Draft ohne aktiven Zug.
@@ -5300,10 +5402,12 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
                 new_slots, dropped, renamed, new_initial = (plan["slots"], plan["dropped"], plan["renamed"],
                                                             plan["initial_ranking"])
                 plan_qoda = (plan["a"], plan["b"])
+                conflicts = plan.get("conflicts") or []
             else:
                 # 2b: ID-basierte Ranking-Prüfung (umbenannte bleiben erhalten, aufgelöste raus, Aufrücken)
                 new_slots, dropped, renamed, new_initial = await self.check_ranking_live(init_entries, found=found)
                 plan_qoda = None
+                conflicts = []
             kept_tags = [tag for _r, tag, _c in new_slots]
             rename_map = dict(renamed)
             qoda_a = rename_map.get(old["qoda_a"], old["qoda_a"]) if old["qoda_a"] else None
@@ -5336,6 +5440,14 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
         if renamed:
             await self._admin(guild, t("draft_log_restart_renamed",
                                        pairs=", ".join(f"[{o}]→[{n}]" for o, n in renamed)))
+        if conflicts:                                   # Review R16 M3 (Sonnet): Y7b - der Neustart hält (bis W9) nicht
+            from bot401.cogs.rename import ApplyRenameButton
+            view = discord.ui.View(timeout=None)
+            for c in [c for c in conflicts if c.get("now_tag")][:20]:
+                view.add_item(ApplyRenameButton(c["stfc_id"], t("btn_apply_rename_to", old=c["tag"], new=c["now_tag"])))
+            await self._admin(guild, t("draft_log_restart_dup", season=old["season"], lines="\n".join(
+                t("rank_dup_line", tag=c["tag"], sid=c["stfc_id"], now=c.get("now_tag") or "?", other=c["other_id"])
+                for c in conflicts)), ping=True, view=view if view.children else None)
         try:
             cleared = await self.reset_channels(guild, await db.get_config(guild.id))
             await self.kickoff(guild, new_did, cleared)
@@ -5489,7 +5601,7 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
             try:
                 await channel.send(content=role.mention if role is not None else None,
                                    embed=logs.embed(t("draft_log_title"), logs.ORANGE if ping else logs.BLUE, [],
-                                                    description=text),
+                                                    description=_fit(text, 4096)),   # Review R16 L6: Embed-Grenze
                                    allowed_mentions=discord.AllowedMentions(roles=True) if role is not None
                                    else NONE_MENTIONS, **extra)
             except discord.HTTPException as exc:

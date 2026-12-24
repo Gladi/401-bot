@@ -33,6 +33,14 @@ SNAPSHOT_EVERY = 600            # gespeicherte Serverseite höchstens alle 10 Mi
 CACHE_AUTO_AFTER_WAIT = 48 * 3600   # F2: nach „Keep waiting“ neue Karte nach 24 h, ohne Antwort darauf 24 h später Rückfall
 
 
+
+def _json_of_list(text) -> list:
+    try:
+        value = json.loads(text or "[]")
+    except (TypeError, ValueError):
+        return []
+    return value if isinstance(value, list) else []
+
 class RankQodaButton(discord.ui.DynamicItem[discord.ui.Button], template=r"b401:rank:qoda:(?P<rid>\d+)"):
     """Admin-Karte nach dem Einfrieren (2.3, U4): Qoda A/B des Datensatzes bis zum tatsächlichen Draftstart ändern."""
 
@@ -195,6 +203,11 @@ class RankingMixin:
         frozen = await self.freeze_season(interaction.guild, row, "cache", by=interaction.user.id,
                                           found=found) if found else None
         if frozen is None:
+            # Review R16 L2 (Sonnet): inzwischen eingefroren (z. B. automatischer Rückfall F2) - nicht noch einmal
+            now_row = await db.get_ranking(ranking_id)
+            if now_row is not None and now_row["status"] != "planned":
+                await interaction.followup.send(t("rank_card_closed"), ephemeral=True)
+                return
             await db.update_ranking(ranking_id, cache_offer_id=row["cache_offer_id"])
             await interaction.followup.send(t("rank_cache_gone"), ephemeral=True)
             return
@@ -288,12 +301,16 @@ class RankingMixin:
         return await rc.season_values(guild_id, season_start)
 
     async def qoda_history(self) -> list:
+        """Blatt Qoda History. Review R16 M4 (Sonnet): ein Lesefehler wird gemerkt (_qoda_history_failed), damit der
+        Vorschlag ohne Rotation nicht still als normaler Vorschlag erscheint. Ohne Sheet-Anbindung kein Hinweis."""
+        self.__dict__["_qoda_history_failed"] = False
         if not self.sheet or getattr(self.sheet, "client", None) is None:
             return []
         try:
             return sheets.parse_qoda_history(await self.sheet.client.values(sheets.QODA))
         except Exception:                                   # noqa: BLE001 - ohne Historie: Vorschlag nach Rang
             log.warning("Qoda-Historie nicht lesbar")
+            self.__dict__["_qoda_history_failed"] = True
             return []
 
     async def freeze_season(self, guild: discord.Guild, ranking: dict, source: str,
@@ -342,6 +359,7 @@ class RankingMixin:
             sum(1 for x in holders if tag_of.get(x) in top) == 1
         now = time.time()
         wait_until = None
+        history_failed = False
         if kept:
             qa, qb = ranking["qoda_a_id"], ranking["qoda_b_id"]
         elif partly:
@@ -350,17 +368,19 @@ class RankingMixin:
                                      await self.qoda_history())
             qa, qb = id_of.get(pa), id_of.get(pb)
             wait_until = rk.card_deadline(now)
+            history_failed = self.__dict__.get("_qoda_history_failed", False)
         else:
             a, b = sheets.qoda_proposal(await self.qoda_history(), [e["tag"] for e in entries], values["qoda_top"])
             qa, qb = id_of.get(a), id_of.get(b)
+            history_failed = self.__dict__.get("_qoda_history_failed", False)
         ok = await db.freeze_ranking(
-            ranking["id"], None, planned_only=source in ("auto", "cache_auto"), force=force, taken_at=now,
+            ranking["id"], None, planned_only=source in ("auto", "cache_auto", "cache"), force=force, taken_at=now,
             monitor_at=None, monitor_pre=0, monitor_seen="[]",           # Review R9 N5: Prüfzustand neu
             source=source, entries=json.dumps(entries),
             rosters=json.dumps({str(k): sorted(v) for k, v in rosters.items()}), missing_rosters=json.dumps(missing),
             rule_values=json.dumps(values), value_sources=json.dumps(sources), qoda_a_id=qa, qoda_b_id=qb,
             qoda_hand=1 if kept or partly else 0, qoda_by=ranking.get("qoda_by") if kept or partly else None,
-            qoda_wait_until=wait_until)
+            qoda_wait_until=wait_until, merge_keep="[]", merge_new_choice="{}")   # Review R16 L5: neue Lage
         if not ok:
             return None
         fresh = await db.get_ranking(ranking["id"])
@@ -380,6 +400,11 @@ class RankingMixin:
                            until=f"<t:{int(wait_until)}:F>"))
         elif hand and not kept:
             lines.append(t("rank_log_hand_dropped"))
+        if _json_of_list(ranking.get("merge_keep")) or (ranking.get("merge_new_choice") or "{}") not in ("{}", ""):
+            lines.append(t("rank_log_merge_choices_reset"))  # Review R16 L5 (Sonnet): galten für das alte Ranking
+        if history_failed:                                  # Review R16 M4: Vorschlag ohne Rotation - laut sagen
+            lines.append(t("rank_log_qoda_history_unreadable"))
+            hint = (hint + "\n\n" if hint else "") + t("rank_card_history_unreadable")
         if missing:
             lines.append(t("rank_log_missing_rosters", tags=", ".join(f"[{x}]" for x in missing)))
         if len(entries) < slots_wanted:                      # Review R9 M4/F7: kürzer als die Bänder - prüfen
@@ -388,7 +413,7 @@ class RankingMixin:
         if now > planned + LATE_GRACE:
             lines.append(t("rank_log_late"))
         lines += notes
-        await self._admin(guild, "\n".join(lines))
+        await self._admin(guild, "\n".join(lines), ping=history_failed)
         if not force:                                       # nach dem Start keine Karte „Change Qoda“ (gilt bis zum Start)
             await self.post_qoda_card(guild, fresh, hint=hint)
         return fresh

@@ -1752,7 +1752,7 @@ pause_reasons = _async(pause_reasons_sync)
 
 
 # ----------------- Kartenregister (Stufe 2): offene Admin-Karten -----------------
-CARD_FIELDS = {"channel_id", "message_id", "revision", "data"}
+CARD_FIELDS = {"channel_id", "message_id", "revision", "data", "draft_id"}     # draft_id: Review R16 L3
 
 
 def open_card_in(conn, guild_id: int, draft_id: Optional[int], kind: str, ref: str = "", revision: int = 0,
