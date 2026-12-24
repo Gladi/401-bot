@@ -13,6 +13,8 @@ def make_cog(**attrs) -> draft.DraftCog:
     c.search = asyncio.Semaphore(2)
     c._fill_before = {}
     c.launching = set()
+    c._stalled = {}
+    c._turn_opened = {}
     c._restart_tasks = set()
     c._restart_vote_ids = set()
     c._health_at = {}

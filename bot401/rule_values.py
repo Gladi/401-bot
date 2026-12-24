@@ -51,14 +51,16 @@ def _value(m: re.Match, name: str) -> Tuple[Optional[int], Tuple[int, int]]:
 
 
 def normalize(text: str) -> str:
-    return text.translate(_DASHES)
+    """Striche vereinheitlichen; Review R15 M5 (Opus): Discord-Fett (**) und das Escape \\* längengleich entschärfen,
+    damit "**1*** or higher" und "1\\* or higher" wie "1* or higher" gelesen werden (Fundstellen bleiben gültig)."""
+    return text.translate(_DASHES).replace("\\*", " *").replace("**", "  ")
 
 
 BAND_RE = re.compile(rf"Ranks?\s+(?P<lo>\d+)(?:\s*-\s*(?P<hi>\d+))?\s*[:*\s]*\s*{_num('n')}\s+territor", re.I)
 # Stufe nur mit Kennzeichen: "T2", "tier 2", "2*" oder "2 stars" - nicht jede Zahl vor "or higher" (Review R8)
 TIER_RE = re.compile(r"(?:\bT(?P<t1>\d)\b|\btier\s*(?P<t2>\d)\b|(?<![\d.,])(?P<t3>\d)\s*(?:\*|-?\s*stars?))"
                      r"\s*(?:or|and)\s+(?:higher|above|more)", re.I)
-HOURS_RE = re.compile(rf"\b{_num('h')}\s*(?:-\s*)?hours?\b", re.I)
+HOURS_RE = re.compile(rf"\b{_num('h')}\s*(?:-\s*)?(?:hours?|hrs?|h)\b", re.I)   # R15 M5: auch "16h", "16 hrs"
 OTHER_UNIT_RE = re.compile(rf"\b{_num('u')}\s*(?:-\s*)?(?:days?|weeks?|minutes?|mins?)\b", re.I)   # R13 N4
 DAYS_RE = re.compile(rf"\b{_num('d')}\s*days?\s+before\b", re.I)
 TOP_RE = re.compile(rf"\btop\s+{_num('n')}\b", re.I)

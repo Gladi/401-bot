@@ -328,9 +328,11 @@ class RankingMixin:
         row = await self._card_ranking(interaction, ranking_id)
         if row is None:
             return
+        entries, _r, values = self.frozen(row)
+        by_fold = {e["tag"].casefold(): e["tag"] for e in entries}   # Review R15 N1: wie QodaModal (casefold)
+        a, b = (by_fold.get(x.casefold(), x) if x else None for x in (a, b))
         if b and not a:                                     # Review R10 M3: ein einzelner Halter steht immer in A
             a, b = b, None
-        entries, _r, values = self.frozen(row)
         top = rk.top_tags(entries, values["qoda_top"])
         bad = [x for x in (a, b) if x and x not in top]
         if bad or (a and a == b):

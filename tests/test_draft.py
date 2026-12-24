@@ -500,8 +500,14 @@ class FixesDec13Tests(unittest.TestCase):
         c.next_turn.assert_awaited_once()
         db.update_slot_sync(did, 1, status="active", deadline=time.time() + 3600)
         c.next_turn.reset_mock()
+        c.post_turn = AsyncMock()                       # Review R15 H1: aktiver Zug ohne Karte -> Karte nachposten
         asyncio.run(c.recover_after_restart())
         c.next_turn.assert_not_awaited()
+        c.post_turn.assert_awaited_once()
+        db.update_slot_sync(did, 1, turn_message_id=4711)
+        c.post_turn.reset_mock()
+        asyncio.run(c.recover_after_restart())
+        c.post_turn.assert_not_awaited()
 
     def test_kickoff_sets_status_only_at_the_end(self):
         db.init()

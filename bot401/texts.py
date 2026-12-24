@@ -750,6 +750,13 @@ T = {
     "draft_log_unscheduled": "Scheduled selection for season {season} cancelled by {user}.",
     "draft_start_failed_public": "⚠️ The territory selection could not start. The admins are informed - please "
                                  "wait for their message.",
+    "draft_log_turn_reposted": "♻️ [{tag}] (rank {rank}): the turn card was missing - posted again, deadline "
+                               "unchanged.",
+    "draft_log_post_failed": "⚠️ [{tag}] (rank {rank}): the selection is saved, but the public message could not be "
+                             "posted. The selection goes on.",
+    "rank_log_merge_new_start": "ℹ️ Season {season}: {sources} merged into the new alliance [{target}] before the "
+                                "start. Not applied automatically - the sources are handled like missing alliances "
+                                "(use /draft amend after the start if needed).",
     "draft_log_start_failed": "🚨 Season {season}: the territory selection could not start ({reason}). It is stopped "
                               "and will not try again - usually a missing channel permission. Fix it, then "
                               "/draft cancel and /draft start again (before the season start; after it a new "
