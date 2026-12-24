@@ -337,6 +337,9 @@ T = {
                                  "Treat all open answers as **pass** (like a missed answer, rule 3.4.3) and continue now?",
     "draft_resume_qoda_wait": "⏳ The territory selection is waiting for the Qoda answers. Open answers can be "
                               "treated as pass from {when} on (one turn after the question, pauses not counted).",
+    "draft_log_qoda_history_fix": "⚠️ Season **{season}**: this correction changes who took Qoda in a regular turn "
+                                  "after both holders passed. The Qoda History row was written at the end of the "
+                                  "selection - please set its \"Passed\" column by hand to: {passed}.",
     "draft_log_qoda_took_after_pass": "👑 Season **{season}**: [{tag}] passed on Qoda, but took Qoda in its regular "
                                       "turn (both holders had passed) - Qoda History counts this as holding Qoda "
                                       "(rule 3.1.1).",

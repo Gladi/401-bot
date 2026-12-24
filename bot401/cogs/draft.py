@@ -4948,6 +4948,7 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
                 if set(picks_of(slot)) != set(new.get(slot["tag"], [])):
                     await db.update_slot(draft_id, slot["rank"], picks=json.dumps(new.get(slot["tag"], [])))
             await db.update_draft(draft_id, corrected_at=time.time())
+        passed_before = qoda_passed(draft, slots) if draft["qoda_a"] or draft["qoda_b"] else None
         slots = await db.draft_slots(draft_id)
         old_id = draft["final_message_id"]
         msg = await self.post_final(guild, draft, slots, corrected=(interaction.user, diff))
@@ -4959,6 +4960,12 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
         await self.write_sheet(draft_id)
         await self._admin(guild, t("draft_log_corrected", season=draft["season"], user=interaction.user.mention,
                                    changes="\n".join(diff)))
+        if passed_before is not None and qoda_passed(draft, slots) != passed_before:
+            # G2: die Zeile der Qoda History steht seit dem Abschluss im Sheet - die Korrektur ändert, wer als
+            # Qoda-Halter zählt; das Sheet nicht still umschreiben, Admins sagen, was dort stehen muss
+            passed = qoda_passed(draft, slots)
+            await self._admin(guild, t("draft_log_qoda_history_fix", season=draft["season"],
+                                       passed=", ".join(f"[{x}]" for x in passed) or "–"), ping=True)
         await interaction.followup.send(f"✅ {msg.jump_url}" if msg else "✅", ephemeral=True)
 
     async def write_sheet(self, draft_id: int):

@@ -319,5 +319,44 @@ class AdminLengthTests(Base):
         self.assertLessEqual(len(channel.send.await_args.kwargs["embed"].description), 4096)
 
 
+class CorrectionQodaHistoryTests(Base):
+    """G2 + /draft correct: ändert die Korrektur, wer nach beidseitigem Pass Qoda genommen hat, sagen es die Admins."""
+
+    def setup_done(self, gid):
+        from bot401 import territory as tt
+        did = db.create_draft_sync(gid, "15", "202701212000", [(1, "ALP", 5), (2, "BRV", 5), (3, "CRN", 5)],
+                                   "BRV", "CRN")
+        db.update_draft_sync(did, status="done", a_choice="pass", b_choice="pass", finished_at=time.time())
+        for rank, ids in {1: ["10"], 2: [tt.QODA_ID, "11"], 3: ["12"]}.items():
+            db.update_slot_sync(did, rank, status="done", picks=json.dumps(ids), picked_at=1.0)
+        return did
+
+    def correct(self, gid, did, new):
+        from _draftcog import make_cog
+        terr = {x: MagicMock(name=x) for x in ("10", "11", "12", "2088113723")}
+        for k, v in terr.items():
+            v.name = k
+        c = make_cog(map=MagicMock(territories=terr, names=lambda ids: ", ".join(ids)), post_final=AsyncMock(
+            return_value=None), write_sheet=AsyncMock(), _admin=AsyncMock())
+        c.lock = asyncio.Lock()
+        i = inter(gid)
+        asyncio.run(c.apply_correction(i, did, new))
+        return c
+
+    def test_moving_qoda_away_from_a_holder_is_reported(self):
+        from bot401 import territory as tt
+        did = self.setup_done(27201)
+        c = self.correct(27201, did, {"ALP": ["10", tt.QODA_ID], "BRV": ["11"], "CRN": ["12"]})
+        call = next(x for x in c._admin.await_args_list if "Qoda History row" in x.args[1])
+        self.assertIn('"Passed" column by hand to: [BRV], [CRN]', call.args[1])
+        self.assertTrue(call.kwargs.get("ping"))
+
+    def test_other_corrections_stay_quiet(self):
+        from bot401 import territory as tt
+        did = self.setup_done(27202)
+        c = self.correct(27202, did, {"ALP": ["11"], "BRV": [tt.QODA_ID, "10"], "CRN": ["12"]})
+        self.assertFalse(any("Qoda History row" in x.args[1] for x in c._admin.await_args_list))
+
+
 if __name__ == "__main__":
     unittest.main()
