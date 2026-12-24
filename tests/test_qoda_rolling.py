@@ -92,6 +92,42 @@ class CardTests(unittest.TestCase):
         self.assertNotIn("New rotation", embed.description)
 
 
+class FreezeCardTests(unittest.TestCase):
+    """Nutzer 2026-12-24: die Qoda-Karte schon beim Einfrieren mit den Top 6 des neuen Rankings."""
+
+    def test_card_from_the_frozen_ranking(self):
+        c = make_cog()
+        frozen = {"season": "14", "entries": json.dumps(
+            [{"rank": i + 1, "tag": t} for i, t in enumerate(["VYRE", "VLT", "FA", "ZØRN", "QUAX", "KRN", "ORB"])])}
+        latest = AsyncMock(return_value={"id": 9, "season": "13"})
+        with patch.object(draft_mod.db, "latest_draft", latest):
+            embed = asyncio.run(c._qoda_rules_card(MagicMock(id=1), HIST[:1], None, None,
+                                                   {"13": TOP13}, frozen))
+        latest.assert_not_awaited()
+        text = embed.fields[0].value
+        self.assertIn("Based on the Season 14 ranking - top 6: [VYRE] · [VLT] · [FA] · [ZØRN] · [QUAX] · [KRN]\n"
+                      "Last 3:\n  Season 13 - top 6: [VYRE] · [KRN] · [FA] · [QUAX] · [VLT] · [ZØRN]\n"
+                      "Had their turn (last 3 seasons): [VYRE] · [KRN]\n"
+                      "Blocked (held in the last 2 seasons, 3.1.1): [VYRE]", text)
+
+    def test_freeze_refreshes_the_card(self):
+        import time
+        from test_draft_ranking_schedule import cog, live
+        from test_walkthrough_1224 import Base
+        from bot401.cogs import draft_ranking
+        Base.setUp(self)
+        c = cog(live())
+        c.post_qoda_card, c.post = AsyncMock(), AsyncMock(return_value=MagicMock(id=1))
+        c.reset_channels = AsyncMock(return_value=[])
+        c.refresh_qoda_history = AsyncMock()
+        rid = db.create_ranking_sync(28421, "15", time.time() + 9e5, time.time() - 9e4, time.time() + 3e5, 9)
+        with patch.object(draft_ranking, "forum_map", return_value={f"A{i}": 1 for i in range(10)}), \
+                patch.object(draft_ranking.snapshot, "take", AsyncMock(return_value=(None, "x"))):
+            asyncio.run(c.freeze_season(MagicMock(id=28421), db.get_ranking_sync(rid), "auto"))
+        c.refresh_qoda_history.assert_awaited_once()
+        self.assertEqual(c.refresh_qoda_history.await_args.kwargs["ranking"]["id"], rid)
+
+
 class FinishRowTests(unittest.TestCase):
     def test_qoda_row_has_the_top_six(self):
         from unittest.mock import PropertyMock

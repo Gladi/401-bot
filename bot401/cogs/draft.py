@@ -3690,9 +3690,11 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
             return []
         return await self.reset_channels(guild, await db.get_config(guild.id))
 
-    async def refresh_qoda_history(self, guild: discord.Guild, draft: Optional[dict] = None):
+    async def refresh_qoda_history(self, guild: discord.Guild, draft: Optional[dict] = None,
+                                   ranking: Optional[dict] = None):
         """Zwei Karten oben im Qoda-Kanal (Regel 3.3): Auslegung der Rotation mit aktuellem Stand und die Historie.
-        Sie werden bearbeitet statt neu gepostet; fehlt eine, kommen beide neu (Reihenfolge bleibt)."""
+        Sie werden bearbeitet statt neu gepostet; fehlt eine, kommen beide neu (Reihenfolge bleibt). ranking: beim
+        Einfrieren (Nutzer 2026-12-24) - die Karte zeigt dann schon die Top 6 des neuen Rankings."""
         config = await db.get_config(guild.id)
         channel = _channel(guild, config, "qoda")
         if channel is None or not (self.sheet and self.sheet.client):
@@ -3704,7 +3706,7 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
             log.warning("Qoda History nicht lesbar: %s", exc)
             return
         slots = await db.draft_slots(draft["id"]) if draft else None      # G2: Qoda im normalen Zug
-        cards = [await self._qoda_rules_card(guild, history, draft, slots, tops),
+        cards = [await self._qoda_rules_card(guild, history, draft, slots, tops, ranking),
                  self._qoda_history_card(history, draft, slots)]
         ids = [int(config.get(key) or 0) for key in QODA_CARDS]
         if all(ids):
@@ -3729,19 +3731,34 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
 
     async def _qoda_rules_card(self, guild: discord.Guild, history, draft: Optional[dict],
                                slots: Optional[List[dict]] = None,
-                               tops: Optional[Dict[str, List[str]]] = None) -> discord.Embed:
+                               tops: Optional[Dict[str, List[str]]] = None,
+                               frozen: Optional[dict] = None) -> discord.Embed:
         """Nutzer 2026-12-24: „Last 3“ - die letzten 3 Seasons mit ihren Top 6 (Spalte „Top 6“ der Qoda History bzw.
-        der laufende Draft), „Had their turn“ laufend über dieselben 3 Seasons, „Blocked“ nach 3.1.1."""
+        der laufende Draft), „Had their turn“ laufend über dieselben 3 Seasons, „Blocked“ nach 3.1.1. frozen: gerade
+        eingefrorenes Ranking - dessen Season und Rangliste statt des letzten Drafts."""
         embed = discord.Embed(title=t("qoda_rules_title"), description=t("qoda_rules_text"),
                               color=discord.Color.dark_gold())
-        base = draft or await db.latest_draft(guild.id)
+        base = None
+        if frozen is not None:
+            try:
+                entries = sorted(json.loads(frozen.get("entries") or "[]"), key=lambda e: int(e["rank"]))
+            except (TypeError, ValueError, KeyError):
+                entries = []
+            if entries:
+                base = {"season": frozen["season"]}
+                ranking = list(dict.fromkeys(e["tag"] for e in entries))
+                draft, slots, current_top = None, None, ranking[:6]
+        if base is None:
+            base = draft or await db.latest_draft(guild.id)
+            if base:
+                base_slots = await db.draft_slots(base["id"])
+                ranking = [s["tag"] for s in sorted(base_slots, key=lambda s: s["rank"])]
+                current_top = season_top(base, base_slots)
         if base:
-            base_slots = await db.draft_slots(base["id"])
-            ranking = [s["tag"] for s in sorted(base_slots, key=lambda s: s["rank"])]
             rows = qoda_rows(history, draft, slots)
             done, held, _start = sheets.qoda_rotation(rows, ranking)
             tops = dict(tops or {})
-            tops.setdefault(str(base["season"]).casefold(), season_top(base, base_slots))
+            tops.setdefault(str(base["season"]).casefold(), current_top)
             tags = lambda xs: " · ".join(f"[{x}]" for x in xs) or "–"        # noqa: E731
             last = [t("qoda_rules_last_line", season=s, top6=tags(tops[s.casefold()])) if tops.get(s.casefold())
                     else t("qoda_rules_last_bare", season=s) for s, *_r in rows[-sheets.QODA_WINDOW:]] or ["  –"]

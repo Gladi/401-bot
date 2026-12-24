@@ -424,6 +424,10 @@ class RankingMixin:
             cleared = await self.clear_for_freeze(guild)
             if cleared:
                 lines.append(t("draft_log_cleared", channels=", ".join(cleared)))
+            try:                                            # Qoda-Karte gleich mit den Top 6 des neuen Rankings
+                await self.refresh_qoda_history(guild, ranking=fresh)
+            except Exception:                               # noqa: BLE001 - Karte ist Beiwerk
+                log.warning("Qoda-Karte beim Einfrieren nicht aktualisiert", exc_info=True)
         await self._admin(guild, "\n".join(lines), ping=history_failed)
         if not force:                                       # nach dem Start keine Karte „Change Qoda“ (gilt bis zum Start)
             await self.post_qoda_card(guild, fresh, hint=hint)
