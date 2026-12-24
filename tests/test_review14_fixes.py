@@ -63,5 +63,31 @@ class Round14Tests(unittest.TestCase):
         self.assertNotIn("until <t:", text)
 
 
+class OpusRound14Tests(unittest.TestCase):
+    def setUp(self):
+        db.init()
+
+    def test_step_zero_survives_creation(self):
+        rid = db.create_reminder_sync(14201, "r14_zero", "start", time.time(), [0])
+        rem = db.get_reminder_sync(rid)
+        self.assertEqual((rem["status"], rem["sent"]), ("open", 0))
+        self.assertEqual(db.claim_reminder_sync(rid, time.time() + 1), 0)
+
+    def test_a_clicked_unchecked_start_survives_a_crash(self):
+        c = cog(live())
+        rid = frozen_ranking(14202, c)
+        did = db.create_draft_sync(14202, "15", "202701212000", [], begin_at=time.time() + 60, ranking_id=rid)
+        cid = db.hold_for_card_sync(did, 14202, "start_unchecked", {"season": "15"})
+        db.close_card_sync(cid, "start")                              # Klick, dann Absturz
+        db.update_draft_sync(did, begin_at=time.time() - 1)           # Z44 hat ihn wieder fällig gemacht
+        c.bot.get_cog("RenameCog").pro.alliances = AsyncMock(return_value=None)   # stfc.pro weiter weg
+        c.wait_for_stfc = AsyncMock(return_value=True)
+        c.kickoff = AsyncMock()
+        c.reset_channels = AsyncMock(return_value=[])
+        c.load_map = AsyncMock(return_value=MagicMock())
+        asyncio.run(c.launch(MagicMock(id=14202), db.get_draft_sync(did)))
+        c.wait_for_stfc.assert_not_awaited()                           # kein neues Warten, keine neue Karte
+
+
 if __name__ == "__main__":
     unittest.main()

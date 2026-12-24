@@ -2786,6 +2786,10 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
                                                when=f"<t:{int(begin_at)}:t>"), ping=ping)
                 return
             ranking = None                                 # ersetzt/abgebrochen: unten scheitert der Start laut
+        # Review R14 N3 (Opus): ein schon geklicktes „Start unchecked“ gilt auch nach einem Absturz (Z44)
+        if not unchecked and draft["status"] == "scheduled" and \
+                await db.card_closed_with(draft["id"], "start_unchecked", "start"):
+            unchecked = True
         # Review R14 M1 (Sonnet): „Start unchecked“ ist schon eine Admin-Entscheidung - keine zweite Karte
         if not unchecked and not await db.draft_slots(draft["id"]) and await self.late_start_held(guild, draft, ranking):
             return
@@ -3180,7 +3184,7 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
             return True, None
         k = len(set(picks))
         least = await asyncio.to_thread(self.map.least_isolated, k, set(taken), slot["qoda"], qoda_taken, reach,
-                                        min_tier) if k else None
+                                        min_tier) if 1 <= k <= slot["count"] else None   # R14 N1: zu groß -> Zahlfehler
         return (True, None) if least == 0 else (False, least)
 
     async def auto_assign(self, guild: discord.Guild, draft: dict, slots: List[dict], slot: dict, role: Optional[str],

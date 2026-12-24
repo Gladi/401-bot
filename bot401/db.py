@@ -1880,7 +1880,7 @@ def create_reminder_sync(guild_id: int, kind: str, base: str, start_at: float, s
     from bot401 import reminders as rm
     now = time.time() if now is None else now
     all_times = rm.times(base, start_at, deadline, steps, every)
-    sent = sum(1 for x in all_times if x < now)
+    sent = sum(1 for x in all_times if x < now - REMINDER_CREATE_GRACE)   # Review R14 M2 (Opus)
     next_at = all_times[sent] if sent < len(all_times) else None
     with _conn() as conn:
         paused = None
@@ -1935,6 +1935,7 @@ def claim_reminder_sync(reminder_id: int, now: float) -> Optional[int]:
         return step
 
 
+REMINDER_CREATE_GRACE = 60    # beim Anlegen zählt ein Zeitpunkt erst nach einem Takt als vergangen (Schritt 0)
 REMINDER_RETRIES = 3          # Review R10 M1: so oft wird ein gescheiterter Schritt erneut versucht
 REMINDER_RETRY_AFTER = 300
 

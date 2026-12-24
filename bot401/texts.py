@@ -307,7 +307,8 @@ T = {
     "rank_late_t": "Season already started – territory selection not started",
     "rank_late_card": "The territory selection of season **{season}** would start now, but the season started on "
                       "{start}. The bot does not start it by itself after the season start. **Start now (late)** "
-                      "starts it (with the usual checks); to drop it use /draft cancel.",
+                      "starts it (with the usual checks); to drop it use /draft cancel (after the season start it cannot be "
+                      "planned again by command).",
     "rank_btn_late_start": "Start now (late)",
     "draft_log_late_start": "⚠️ {user} started the territory selection of season **{season}** after the season start.",
     "rank_unchecked_t": "stfc.pro unreachable – territory selection not started",
@@ -749,7 +750,8 @@ T = {
     "draft_log_unscheduled": "Scheduled selection for season {season} cancelled by {user}.",
     "draft_log_start_failed": "🚨 Season {season}: the territory selection could not start ({reason}). It is stopped "
                               "and will not try again - usually a missing channel permission. Fix it, then "
-                              "/draft cancel and /draft start again.",
+                              "/draft cancel and /draft start again (before the season start; after it a new "
+                              "start by command is not possible yet).",
     "draft_log_failed_cancelled": "Failed selection for season {season} cancelled by {user}.",
     "draft_log_early": "⚠️ Season {season}: {user} confirmed a start before the date of rule 1.3.4 ({day}).",
     "draft_log_cleared": "Channels cleared for the new season: {channels}.",
