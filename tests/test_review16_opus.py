@@ -53,6 +53,39 @@ class RestartMergeNewTests(Base):
         self.assertIn(db.get_ranking_sync(rid)["merge_new_choice"] or "{}", ("{}",))   # ein Start von Hand fragt
 
 
+class PreviewConflictStartTests(Base):
+    """M5 (Opus): Start aus der Vorschau trotz Kürzel-Konflikt - Knopf „Start anyway“ (rot) und lautes Admin-Log wie
+    auf der Konfliktkarte."""
+
+    def plan(self, gid, page):
+        c = cog(live())
+        rid = frozen_ranking(gid, c)
+        c.bot.get_cog("RenameCog").pro.alliances = AsyncMock(return_value=page)
+        c.kickoff, c.reset_channels = AsyncMock(), AsyncMock(return_value=[])
+        plan = asyncio.run(c.start_plan_from(MagicMock(id=gid), db.get_ranking_sync(rid)))
+        plan.update(begin_at=None, early=False, season="15", when="202701212000", ranking_id=rid,
+                    rule_day=time.time())
+
+        async def build():
+            return draft_mod.StartView(c, 9, plan)
+        return c, plan, asyncio.run(build())
+
+    def test_conflict_needs_start_anyway_and_is_logged_loudly(self):
+        import discord
+        c, plan, view = self.plan(27151, dup_live())
+        self.assertEqual((view.go.label, view.go.style), ("Start anyway", discord.ButtonStyle.danger))
+        asyncio.run(c.begin(inter(27151), plan))
+        c.kickoff.assert_awaited_once()
+        call = next(x for x in c._admin.await_args_list if "despite the tag conflict" in x.args[1])
+        self.assertTrue(call.kwargs.get("ping"))
+
+    def test_without_conflict_it_stays_a_plain_start(self):
+        c, plan, view = self.plan(27152, live())
+        self.assertEqual(view.go.label, "Start")
+        asyncio.run(c.begin(inter(27152), plan))
+        self.assertFalse(any("despite the tag conflict" in x for x in logs(c)))
+
+
 class FinalPostTests(Base):
     """M2: Ergebnis-Post scheitert - Qoda-Zeile und Blatt trotzdem, lauter Hinweis, Nachholen über die Warteschlange."""
 

@@ -455,12 +455,13 @@ class ConfirmView(SafeView):
 
 class StartView(SafeView):
     """Vorschau für /draft start - erst nach "Start" geht es los (Admins bestätigen Rangliste und Qoda A/B).
-    Liegt der Start vor dem Termin aus Regel 1.3.4, heißt der Knopf "Start anyway" (rot)."""
+    Liegt der Start vor dem Termin aus Regel 1.3.4 oder besteht ein Kürzel-Konflikt (Y7b, Review R16 M5 Opus), heißt
+    der Knopf "Start anyway" (rot)."""
 
     def __init__(self, cog: "DraftCog", user_id: int, plan: dict):
         super().__init__(timeout=900)
         self.cog, self.user_id, self.plan = cog, user_id, plan
-        if plan["early"]:
+        if plan["early"] or plan.get("conflicts"):
             self.go.label, self.go.style = "Start anyway", discord.ButtonStyle.danger
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
@@ -2952,6 +2953,8 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
             if plan["early"]:
                 await self._admin(guild, t("draft_log_early", season=plan["season"], user=user,
                                            day=f"<t:{int(plan['rule_day'])}:D>"))
+            if plan.get("conflicts"):     # Review R16 M5 (Opus): wie „Start anyway“ auf der Konfliktkarte - laut
+                await self._admin(guild, t("rank_log_dup_start", user=user, season=plan["season"]), ping=True)
             await self._admin(guild, t("draft_log_started", season=plan["season"], user=user))
             await self.kickoff(guild, did, cleared)
         except Exception as exc:  # noqa: BLE001
