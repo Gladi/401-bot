@@ -260,13 +260,16 @@ MIGRATIONS = {                                           # neue Spalten in vorha
                "restart_stfc_next": "REAL"},                # Z42: nächster stfc.pro-Versuch für den Neustart
     "draft_slots": {"remind_at": "REAL",                   # Erinnerung des Zugs (Territory, Admiral, Vize)
                     "revision": "INTEGER NOT NULL DEFAULT 0",    # Stufe 2: Revision des Platzes
-                    "position": "INTEGER"},       # Paket 4: wirksamer Rang (leer = rank); rank bleibt die feste Zeile
+                    "position": "INTEGER",        # Paket 4: wirksamer Rang (leer = rank); rank bleibt die feste Zeile
+                    "contacts": "TEXT"},          # 4.3 V2: Ansprechpartner beider Quellen, bis Z verifiziert ist
     "draft_slot_identities": {"prev_status": "TEXT", "prev_picks": "TEXT",  # Sicherung für /draft restore (b3)
                               "action_applied_at": "REAL",                  # Trennung Erkennung vs. Ausführung (2a)
                               "merge_event_json": "TEXT",                   # gemerktes Fusions-Event bei paused (2a)
                               "present_since": "REAL",                      # „wieder da“: erste Beobachtung
                               "present_obs": "INTEGER NOT NULL DEFAULT 0",  # „wieder da“: Zahl der Beobachtungen
-                              "restore_hint_at": "REAL"},                   # Hinweis /draft restore schon gegeben
+                              "restore_hint_at": "REAL",                    # Hinweis /draft restore schon gegeben
+                              "prev_position": "INTEGER"},                  # Paket 4: Position vor dem Wegfall (restore)
+    "draft_merge_choices": {"paused_left": "REAL"},     # Paket 4.3: Restzeit der 24-h-Karte während einer Pause
     "alliance_identities": {"applied_tag": "TEXT",                          # zuletzt im Bot/Sheet umgesetztes Kürzel (R50 2a)
                             "applied_name": "TEXT",                         # zuletzt im Bot/Sheet umgesetzter Name (R50 2a/2d)
                             "pending_admiral_id": "INTEGER",
@@ -761,11 +764,11 @@ DRAFT_REV_FIELDS = {"status", "qoda_a", "qoda_b", "a_choice", "b_choice"}
 SLOT_REV_FIELDS = {"tag", "count", "status", "picks", "qoda", "position"}
 PAUSE_REASONS = ("manual", "help", "unknown_check")   # bekannte Gründe; weitere kommen mit ihren Karten
 SLOT_FIELDS = {"tag", "count", "status", "picks", "qoda", "deadline", "picked_at", "picked_by", "misses",
-               "turn_message_id", "remind_at", "position"}
+               "turn_message_id", "remind_at", "position", "contacts"}
 SLOT_ID_FIELDS = {"missing_since", "missing_obs", "dissolve_alerted_at", "merge_alerted_tag",
                   "prev_status", "prev_picks", "action_applied_at", "merge_event_json", "tag", "stfc_id",
-                  "present_since", "present_obs", "restore_hint_at"}
-MERGE_CHOICE_FIELDS = {"message_id", "status", "decided_by", "decided_at"}
+                  "present_since", "present_obs", "restore_hint_at", "prev_position"}
+MERGE_CHOICE_FIELDS = {"message_id", "status", "decided_by", "decided_at", "paused_left"}
 
 
 def upsert_alliance_identities_sync(items: List[Tuple[int, str, str]]) -> int:
@@ -1284,7 +1287,8 @@ def pending_restart_drafts_sync() -> List[dict]:
     """Drafts mit gestarteter oder mittendrin abgebrochener (restart_handled=2) Senats-Neustart-Abstimmung."""
     with _conn() as conn:
         return [dict(r) for r in _row(conn).execute(
-            "SELECT * FROM drafts WHERE restart_vote_id IS NOT NULL AND restart_handled IN (0, 2) ORDER BY id")]
+            "SELECT * FROM drafts WHERE (restart_vote_id IS NOT NULL AND restart_handled IN (0, 2)) OR "
+            "(restart_vote_id IS NULL AND restart_handled = 2 AND restart_new_draft_id IS NULL) ORDER BY id")]
 
 
 def create_restarted_draft_sync(old_draft_id: int, guild_id: int, season: str, start_date: str,
@@ -1426,6 +1430,8 @@ def pause_draft_sync(draft_id: int, reason: str, now: Optional[float] = None) ->
                      (row["status"], json.dumps([reason]), left, remind, force, draft_id))
         conn.execute("UPDATE reminders SET paused_at = ? WHERE draft_id = ? AND status = 'open' AND paused_at IS NULL",
                      (now, draft_id))                   # 5.4: Draft-Pausen frieren nur Draft-Erinnerungen ein
+        conn.execute("UPDATE draft_merge_choices SET paused_left = MAX(0, deadline - ?) WHERE draft_id = ? AND "
+                     "status = 'pending' AND paused_left IS NULL", (now, draft_id))   # 4.3: Fusionskarte friert ein
         _event(conn, draft_id, f"pause:{reason}", None, _rev(conn, draft_id))
         return "paused"
 
@@ -1470,6 +1476,8 @@ def unpause_draft_sync(draft_id: int, reasons: Optional[List[str]] = None,
         conn.execute("UPDATE reminders SET start_at = start_at + (? - paused_at), deadline = deadline + (? - paused_at), "
                      "next_at = next_at + (? - paused_at), paused_at = NULL WHERE draft_id = ? AND paused_at IS NOT NULL",
                      (now, now, now, draft_id))         # 5.4: alles um die Pausendauer verschieben
+        conn.execute("UPDATE draft_merge_choices SET deadline = ? + paused_left, paused_left = NULL WHERE draft_id = ? "
+                     "AND paused_left IS NOT NULL", (now, draft_id))
         _event(conn, draft_id, f"draft:{target}", None, _rev(conn, draft_id))
         return {"resumed": True, "to": target, "left": [], "changed": True}
 
@@ -1600,6 +1608,40 @@ def update_slot_sync(draft_id: int, rank: int, only_if: Optional[dict] = None, *
         return cur.rowcount == 1
 
 
+def shift_down_sync(draft_id: int, back_rank: int, position: int, status: str, picks: str,
+                    counts: Optional[Dict[int, int]] = None) -> List[int]:
+    """Paket 4: Umkehr von shift_up (/draft restore) - der Platz kommt auf `position` zurück, alle ab dort rücken eine
+    Position ab (neue Zahl nur für die, die noch nicht gewählt haben). -> feste Zeilen mit geänderter Zahl."""
+    changed: List[int] = []
+    with _conn() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        moved = []
+        for rank, pos, st, count in conn.execute(
+                "SELECT rank, COALESCE(position, rank), status, count FROM draft_slots WHERE draft_id = ? AND rank != ? "
+                "AND COALESCE(position, rank) >= ? AND status NOT IN ('dissolved', 'merged')",
+                (draft_id, back_rank, position)).fetchall():
+            new_count = count
+            if counts is not None and st in ("waiting", "active") and pos + 1 in counts:
+                new_count = counts[pos + 1]
+            conn.execute("UPDATE draft_slots SET position = ?, count = ? WHERE draft_id = ? AND rank = ?",
+                         (pos + 1, new_count, draft_id, rank))
+            moved.append(rank)
+            if new_count != count:
+                changed.append(rank)
+        conn.execute("UPDATE draft_slots SET position = ?, status = ?, picks = ? WHERE draft_id = ? AND rank = ?",
+                     (position, status, picks, draft_id, back_rank))
+        rev = _bump(conn, draft_id, back_rank, *moved)
+        _event(conn, draft_id, "slot:unshift", back_rank, rev)
+    return changed
+
+
+def shift_since_sync(draft_id: int, since: float) -> bool:
+    """Paket 4: hat sich die Rangfolge (Wegfall/Rücknahme) seit `since` geändert? (Amend erneut prüfen)"""
+    with _conn() as conn:
+        return conn.execute("SELECT 1 FROM draft_events WHERE draft_id = ? AND kind IN ('slot:shift', 'slot:unshift') "
+                            "AND created_at > ? LIMIT 1", (draft_id, since)).fetchone() is not None
+
+
 def swap_slots_sync(draft_id: int, rank_a: int, rank_b: int):
     """Positionen zweier Plätze tauschen (Regel 4.4) - die Anzahl bleibt an der Position, die Zeilen (Allianz,
     Versäumnisse, Knöpfe) bleiben fest (Paket 4: Knöpfe zeigen auf die Zeile, nicht auf die Position)."""
@@ -1725,7 +1767,8 @@ def pending_merge_choices_sync(draft_id: int) -> List[dict]:
 def due_merge_choices_sync(now: float) -> List[dict]:
     with _conn() as conn:
         return [dict(r) for r in _row(conn).execute(
-            "SELECT * FROM draft_merge_choices WHERE status = 'pending' AND deadline <= ? ORDER BY id", (now,))]
+            "SELECT * FROM draft_merge_choices WHERE status = 'pending' AND paused_left IS NULL AND deadline <= ? "
+            "ORDER BY id", (now,))]
 
 
 def update_merge_choice_sync(choice_id: int, only_if: Optional[dict] = None, **fields) -> bool:
@@ -1780,6 +1823,8 @@ apply_amend = _async(apply_amend_sync)
 update_slot = _async(update_slot_sync)
 swap_slots = _async(swap_slots_sync)
 shift_up = _async(shift_up_sync)
+shift_down = _async(shift_down_sync)
+shift_since = _async(shift_since_sync)
 save_draft_snapshot = _async(save_draft_snapshot_sync)
 draft_snapshot = _async(draft_snapshot_sync)
 update_slot_identity = _async(update_slot_identity_sync)

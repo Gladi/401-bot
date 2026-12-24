@@ -125,17 +125,23 @@ class AutoMergeR49Tests(unittest.TestCase):
         cog = make_cog()
         guild = MagicMock(id=814)
 
-        # 1) apply_merge erkennt, dass ALP = Qoda A bei Choice 'Keep [BRV]' Qoda verlieren würde -> Qoda-Hook!
+        # 1) 4.3 [A]: ALP ist Qoda-Halter mit Claim - die 24-h-Karte kommt, „BRV's Satz“ ist aber gesperrt (8.2)
+        cog._post_merge_choice_card = AsyncMock()
         res = asyncio.run(cog.apply_merge(guild, did, keep_init_rank=1, drop_init_rank=2))
-        self.assertEqual(res, "skipped")
-        self.assertEqual(db.pending_merge_choices_sync(did), [])
-        cog._admin.assert_awaited()
+        self.assertEqual(res, "choice")
+        [choice] = db.pending_merge_choices_sync(did)
+        self.assertTrue(cog._merge_b_blocked(db.get_draft_sync(did), db.draft_slots_sync(did), choice))
 
         # 2) Selbst bei direktem resolve_merge_choice(..., "b") bleibt Qoda geschützt!
-        cid = db.create_merge_choice_sync(did, 1, 2, "ALP", "BRV", time.time() + 86400)
-        out = asyncio.run(cog.resolve_merge_choice(guild, cid, "b"))
+        out = asyncio.run(cog.resolve_merge_choice(guild, choice["id"], "b"))
         self.assertIsNone(out)
         self.assertIn(I["Q"], json.loads(db.draft_slots_sync(did)[0]["picks"]))
+        # Klick auf „BRV's Satz“ wird mit Hinweis abgelehnt
+        inter = MagicMock()
+        inter.response.defer, inter.followup.send = AsyncMock(), AsyncMock()
+        cog.may_act = AsyncMock(return_value=True)
+        asyncio.run(cog.merge_choice_click(inter, choice["id"], "b"))
+        self.assertIn("Qoda", inter.followup.send.call_args.args[0])
 
     def test_2a_transition_merge_detected_while_paused_executes_on_resume_and_c_and_cancel(self):
         # 2a-Übergangstest für Fusion: während 'paused' erkannt -> nach /draft resume sofort ausgeführt!

@@ -15,7 +15,7 @@ ID-Spalten beim Anlegen als Text und meldet gerundete IDs als Fehler.
 import asyncio
 import re
 from dataclasses import dataclass
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Set, Tuple
 
 ALLIANCES, ROLES, REPORTS, CONFIG = "Alliances", "Role Assignments", "RoE Reports", "Config"
 MEMBERS = "Members"
@@ -243,6 +243,20 @@ def parse_qoda_history(rows: List[List[str]]) -> List[Tuple[str, str, str, List[
             if key:
                 index[key] = len(out)
             out.append(entry)
+    return out
+
+
+LOST_NOTE = "lost (dissolved/merged)"
+
+
+def parse_qoda_lost(rows: List[List[str]]) -> Dict[str, Set[str]]:
+    """Paket 4.2 (T9): Spalte „Note“ der Qoda History -> {Saison (casefold): weggefallene Halter}. Eintrag „[TAG] lost
+    (dissolved/merged)“; im Blatt stehen sie als „passed“ (Format bleibt)."""
+    out: Dict[str, Set[str]] = {}
+    for row in rows[1:]:
+        cells = (row + [""] * 5)[:5]
+        for tag in re.findall(r"\[([^\]]+)\]\s*" + re.escape(LOST_NOTE), cells[4]):
+            out.setdefault(cells[0].strip().casefold(), set()).add(tag.strip().upper())
     return out
 
 

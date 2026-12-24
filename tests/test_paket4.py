@@ -1,0 +1,269 @@
+"""Paket 4 (SPEC 4.1-4.3): Wegfall mit Aufrücken, Qoda-Halter fällt weg, Fusion auf den höheren Platz, Rücknahme,
+Fusionskarte in der Pause, Ansprechpartner der neuen Allianz (V2). Offline, erfundene Kürzel; Testkarte aus
+test_territory (A Framtid T1, E Nujord T1, F Duportas T2, Q Qoda, ...)."""
+import asyncio
+import json
+import time
+import unittest
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import _testenv  # noqa: F401
+
+from bot401 import db  # noqa: E402
+from bot401.cogs import draft  # noqa: E402
+from test_draft_amend_hardening import make_cog, make_interaction, setup_running_draft  # noqa: E402
+from test_territory import I  # noqa: E402
+
+_SWITCH = draft.AUTO_HEALTH_ACTIONS
+
+
+def setUpModule():
+    draft.AUTO_HEALTH_ACTIONS = True
+
+
+def tearDownModule():
+    draft.AUTO_HEALTH_ACTIONS = _SWITCH
+
+
+SPEC = [(1, "ALP", 5), (2, "BRV", 5), (3, "CRN", 5), (4, "DLT", 4), (5, "ECH", 4)]
+
+
+def snapshot(did, spec=SPEC):
+    db.save_draft_snapshot_sync(did, [(r, tag, 1000 + r, r * 10, [r * 10 + 1]) for r, tag, _c in spec])
+
+
+def by_tag(did):
+    return {s["tag"]: s for s in db.draft_slots_sync(did)}
+
+
+def cog_for():
+    cog = make_cog()
+    cog.refresh_qoda_history = AsyncMock()
+    cog.post_registered_card = AsyncMock(return_value=True)
+    cog.post_turn = AsyncMock()
+    cog._strip_qoda_question = AsyncMock()
+    return cog
+
+
+class DropTests(unittest.TestCase):
+    def test_waiting_alliance_drops_and_only_unpicked_get_new_numbers(self):
+        did = setup_running_draft(4101, SPEC)
+        snapshot(did)
+        db.update_slot_sync(did, 1, status="done", picks=json.dumps([I["A"]]), picked_at=1.0)
+        db.update_slot_sync(did, 2, status="active", deadline=time.time() + 3600)
+        db.update_slot_sync(did, 4, status="done", picks=json.dumps([I["H"]]), picked_at=2.0)   # DLT schon gewählt
+        cog = cog_for()
+        with patch.object(draft, "_channel", return_value=None):
+            self.assertTrue(asyncio.run(cog.apply_dissolution(MagicMock(id=4101), did, 3)))
+        s = by_tag(did)
+        self.assertEqual(s["CRN"]["status"], "dissolved")
+        self.assertEqual((s["DLT"]["position"], s["DLT"]["count"]), (3, 4))      # gewählt: Zahl bleibt
+        self.assertEqual((s["ECH"]["position"], s["ECH"]["count"]), (4, 4))
+        self.assertEqual(s["BRV"]["position"], 2)
+        cog.next_turn.assert_not_awaited()                                       # CRN war nicht am Zug
+        cog.post_turn.assert_not_awaited()                                       # Zahl am Zug unverändert
+
+    def test_active_alliance_gets_a_new_card_when_its_number_changes(self):
+        did = setup_running_draft(4102, SPEC)
+        snapshot(did)
+        for r in (1, 2):
+            db.update_slot_sync(did, r, status="done", picks=json.dumps([I["A" if r == 1 else "H"]]), picked_at=1.0)
+        db.update_slot_sync(did, 4, status="active", deadline=time.time() + 3600)
+        cog = cog_for()
+        with patch.object(draft, "_channel", return_value=None):
+            asyncio.run(cog.apply_dissolution(MagicMock(id=4102), did, 3))
+        s = by_tag(did)
+        self.assertEqual((s["DLT"]["position"], s["DLT"]["count"]), (3, 5))      # rückt auf Rang 3 -> 5 Gebiete
+        cog.post_turn.assert_awaited_once()
+        self.assertEqual(cog.post_turn.call_args.kwargs["note"][0], "draft_turn_count_changed")
+
+    def test_restore_refused_once_an_alliance_that_moved_up_has_picked(self):
+        did = setup_running_draft(4103, SPEC)
+        snapshot(did)
+        db.update_slot_sync(did, 1, status="active", deadline=time.time() + 3600)
+        cog = cog_for()
+        with patch.object(draft, "_channel", return_value=None):
+            asyncio.run(cog.apply_dissolution(MagicMock(id=4103), did, 2))
+        db.update_slot_sync(did, 3, status="done", picks=json.dumps([I["H"]]), picked_at=time.time() + 5)
+        inter = make_interaction(4103, 900, admin=True)
+        asyncio.run(draft.DraftCog.restore.callback(cog, inter, "BRV"))
+        self.assertIn("moved up have picked", inter.followup.send.call_args.args[0])
+        self.assertEqual(by_tag(did)["BRV"]["status"], "dissolved")
+
+    def test_restore_puts_everyone_back(self):
+        did = setup_running_draft(4104, SPEC)
+        snapshot(did)
+        db.update_slot_sync(did, 1, status="active", deadline=time.time() + 3600)
+        cog = cog_for()
+        with patch.object(draft, "_channel", return_value=None):
+            asyncio.run(cog.apply_dissolution(MagicMock(id=4104), did, 2))
+            self.assertEqual(by_tag(did)["DLT"]["count"], 5)
+            asyncio.run(draft.DraftCog.restore.callback(cog, make_interaction(4104, 900, admin=True), "BRV"))
+        s = by_tag(did)
+        self.assertEqual([(t, s[t]["position"], s[t]["count"], s[t]["status"]) for t in ("BRV", "CRN", "DLT")],
+                         [("BRV", 2, 5, "waiting"), ("CRN", 3, 5, "waiting"), ("DLT", 4, 4, "waiting")])
+
+    def test_amend_rechecked_after_the_ranking_changed(self):
+        did = setup_running_draft(4105, SPEC)
+        snapshot(did)
+        draft_row = db.get_draft_sync(did)
+        amend = {"id": 1, "new": json.dumps({}), "agreed": "{}", "created_at": time.time() - 60}
+        cog = cog_for()
+        cog.amend_shortfall = AsyncMock(return_value=True)
+        db.update_slot_sync(did, 1, status="active", deadline=time.time() + 3600)
+        with patch.object(draft, "_channel", return_value=None):
+            asyncio.run(cog.apply_dissolution(MagicMock(id=4105), did, 2))
+        with patch.object(draft, "amend_check", return_value=({}, [], [])), \
+                patch.object(db, "update_amend", AsyncMock()):
+            errors = asyncio.run(cog._apply_amend(draft_row, amend))
+        self.assertEqual(errors, [draft.t("draft_amend_recheck_short")])
+
+
+class QodaLostTests(unittest.TestCase):
+    def test_lost_in_the_qoda_phase_counts_as_pass_and_starts_when_the_other_answered(self):
+        did = setup_running_draft(4201, SPEC)
+        snapshot(did)
+        db.update_draft_sync(did, status="qoda", qoda_a="ALP", qoda_b="BRV", a_choice="keep", b_choice="pending")
+        cog = cog_for()
+        with patch.object(draft, "_channel", return_value=None):
+            asyncio.run(cog.apply_dissolution(MagicMock(id=4201), did, 2))
+        d = db.get_draft_sync(did)
+        self.assertEqual((d["status"], d["b_choice"]), ("running", "lost"))
+        self.assertEqual(draft.qoda_role(d, "ALP"), "solo")                       # ALP muss Qoda nehmen
+        self.assertEqual(draft.qoda_passed(d), ["BRV"])
+        self.assertIn("BRV (passed (lost))", "\n".join(draft.qoda_history_lines([], d)).replace("[", "").replace("]", ""))
+        cog._strip_qoda_question.assert_awaited()
+        self.assertEqual(len(db.open_cards_sync(4201, did, "qoda_lost")), 1)
+
+    def test_a_lost_after_both_picked_gives_b_qoda_instead_of_nujord(self):
+        did = setup_running_draft(4202, SPEC)
+        snapshot(did)
+        db.update_draft_sync(did, qoda_a="ALP", qoda_b="BRV", a_choice="keep", b_choice="keep")
+        db.update_slot_sync(did, 1, status="done", qoda="A", picks=json.dumps([I["Q"], I["G"], I["C"], I["B"], I["A"]]),
+                            picked_at=1.0)
+        db.update_slot_sync(did, 2, status="done", qoda="B", picks=json.dumps([I["E"], I["F"], I["H"]]), picked_at=2.0)
+        cog = cog_for()
+        with patch.object(draft, "_channel", return_value=None):
+            asyncio.run(cog.apply_dissolution(MagicMock(id=4202), did, 1))
+        s = by_tag(did)
+        self.assertEqual(set(json.loads(s["BRV"]["picks"])), {I["F"], I["H"], I["Q"]})    # Nujord frei, Qoda dazu
+        self.assertEqual(s["ALP"]["status"], "dissolved")
+        [card] = db.open_cards_sync(4202, did, "qoda_lost")
+        self.assertEqual(json.loads(card["data"])["check"], 2)                    # nicht zusammenhängend -> T8
+
+    def test_repick_frees_b_and_makes_it_next(self):
+        did = setup_running_draft(4203, SPEC)
+        snapshot(did)
+        db.update_draft_sync(did, qoda_a="ALP", qoda_b="BRV", a_choice="lost", b_choice="keep")
+        db.update_slot_sync(did, 2, status="done", qoda="solo", picks=json.dumps([I["F"], I["Q"]]), picked_at=2.0)
+        db.update_slot_sync(did, 3, status="active", deadline=time.time() + 3600)
+        cog = cog_for()
+        asyncio.run(cog.qoda_repick(MagicMock(id=4203), db.get_draft_sync(did), {"check": 2}, "<@1>"))
+        s = by_tag(did)
+        self.assertEqual((s["BRV"]["status"], s["BRV"]["picks"]), ("waiting", "[]"))
+        self.assertEqual(s["CRN"]["status"], "waiting")
+        self.assertEqual(draft.next_slot(db.get_draft_sync(did), db.draft_slots_sync(did))["tag"], "BRV")
+
+    def test_a_picked_b_on_turn_becomes_solo_with_a_new_card(self):
+        did = setup_running_draft(4204, SPEC)
+        snapshot(did)
+        db.update_draft_sync(did, qoda_a="ALP", qoda_b="BRV", a_choice="keep", b_choice="keep")
+        db.update_slot_sync(did, 1, status="done", qoda="A", picks=json.dumps([I["Q"], I["G"], I["A"]]), picked_at=1.0)
+        db.update_slot_sync(did, 2, status="active", qoda="B", deadline=time.time() + 3600)
+        cog = cog_for()
+        with patch.object(draft, "_channel", return_value=None):
+            asyncio.run(cog.apply_dissolution(MagicMock(id=4204), did, 1))
+        self.assertEqual(by_tag(did)["BRV"]["qoda"], "solo")
+        notes = [c.kwargs.get("note", ("",))[0] for c in cog.post_turn.await_args_list]
+        self.assertIn("draft_turn_now_solo", notes)
+
+    def test_card_buttons(self):
+        did = setup_running_draft(4205, SPEC)
+        cid = db.open_card_sync(4205, did, "qoda_lost", data={"tag": "ALP", "side": "A", "why": "dissolved"})
+        cog = cog_for()
+        inter = make_interaction(4205, 900, admin=True)
+        inter.response.edit_message = AsyncMock()
+        asyncio.run(cog.qoda_lost_click(inter, cid, "note"))
+        self.assertEqual(db.get_card_sync(cid)["status"], "closed")
+        self.assertIn("stays as it is", cog._admin.call_args.args[1])
+        cid2 = db.open_card_sync(4205, did, "qoda_lost", data={"tag": "ALP", "side": "A", "why": "dissolved"})
+        votes = MagicMock()
+        votes.start_draft_restart_vote = AsyncMock(return_value=(77, "https://x", None))
+        cog.bot.get_cog = MagicMock(side_effect=lambda n: votes if n == "VotesCog" else None)
+        cog.active_restart_vote = AsyncMock(return_value=None)
+        asyncio.run(cog.qoda_lost_click(make_interaction(4205, 900, admin=True), cid2, "senate48"))
+        self.assertEqual(votes.start_draft_restart_vote.call_args.args[5], 48)
+        self.assertEqual(db.get_draft_sync(did)["restart_vote_id"], 77)
+
+
+class MergeTests(unittest.TestCase):
+    def test_lower_alliance_takes_the_higher_place_and_nobody_in_between_slips(self):
+        did = setup_running_draft(4301, SPEC)
+        snapshot(did)
+        db.update_slot_sync(did, 1, status="active", deadline=time.time() + 3600)
+        cog = cog_for()
+        with patch.object(draft, "_channel", return_value=None):
+            self.assertEqual(asyncio.run(cog.apply_merge(MagicMock(id=4301), did, keep_init_rank=4,
+                                                         drop_init_rank=2)), "merged")
+        s = by_tag(did)
+        self.assertEqual(s["BRV"]["status"], "merged")
+        self.assertEqual((s["DLT"]["position"], s["DLT"]["count"]), (2, 5))      # höherer Platz mit dessen Zahl
+        self.assertEqual(s["CRN"]["position"], 3)                                 # dazwischen: bleibt
+        self.assertEqual((s["ECH"]["position"], s["ECH"]["count"]), (4, 4))       # darunter: rückt auf
+
+    def test_both_holders_merge_remaining_becomes_a_and_b_counts_as_lost(self):
+        did = setup_running_draft(4302, SPEC)
+        snapshot(did)
+        db.update_draft_sync(did, qoda_a="ALP", qoda_b="CRN", a_choice="keep", b_choice="keep")
+        db.update_slot_sync(did, 1, status="done", qoda="A", picks=json.dumps([I["Q"], I["G"], I["A"]]), picked_at=1.0)
+        db.update_slot_sync(did, 3, status="done", qoda="B", picks=json.dumps([I["E"], I["F"]]), picked_at=2.0)
+        db.update_slot_sync(did, 2, status="active", deadline=time.time() + 3600)
+        cog = cog_for()
+        with patch.object(draft, "_channel", return_value=None):
+            res = asyncio.run(cog.apply_merge(MagicMock(id=4302), did, keep_init_rank=3, drop_init_rank=1))
+        self.assertEqual(res, "merged")                                           # keine 24-h-Karte (V3)
+        d = db.get_draft_sync(did)
+        self.assertEqual((d["qoda_a"], d["a_choice"], d["qoda_b"], d["b_choice"]), ("CRN", "keep", "ALP", "lost"))
+        s = by_tag(did)
+        self.assertEqual(s["CRN"]["position"], 1)
+        self.assertEqual(db.pending_merge_choices_sync(did), [])
+        self.assertEqual(len(db.open_cards_sync(4302, did, "qoda_lost")), 1)
+
+    def test_new_alliance_keeps_both_contacts_until_verified(self):
+        did = setup_running_draft(4303, SPEC)
+        snapshot(did)
+        db.update_slot_sync(did, 1, status="active", deadline=time.time() + 3600)
+        cog = cog_for()
+        sheet = MagicMock(alliances={})
+        cog.bot.get_cog = MagicMock(side_effect=lambda n: sheet if n == "SheetCog" else None)
+        groups = {"BRV": ([11], [12], []), "CRN": ([21], [], [23])}
+        cog.contact_groups = AsyncMock(side_effect=lambda g, tag: groups.get(tag, ([], [], [])))
+        with patch.object(draft, "_channel", return_value=None):
+            asyncio.run(cog.apply_merge(MagicMock(id=4303), did, keep_init_rank=2, drop_init_rank=3,
+                                        new_tag="ZED", new_stfc_id=5555))
+        s = by_tag(did)
+        self.assertEqual(json.loads(s["ZED"]["contacts"]), {"territory": [11, 21], "admiral": [12], "vice": [23]})
+        self.assertIn("not verified yet", cog._admin.call_args_list[0].args[1])
+        real = draft.DraftCog.contact_groups.__get__(cog)
+        guild = MagicMock(id=4303)
+        guild.get_member = MagicMock(return_value=MagicMock())
+        self.assertEqual(asyncio.run(real(guild, "ZED")), ([11, 21], [12], [23]))
+
+    def test_merge_card_freezes_in_a_pause(self):
+        did = setup_running_draft(4304, SPEC)
+        cid = db.create_merge_choice_sync(did, 1, 2, "ALP", "BRV", time.time() + 100)
+        db.pause_draft_sync(did, "manual", now=1000.0)
+        self.assertIsNotNone(db.get_merge_choice_sync(cid)["paused_left"])
+        self.assertEqual([c for c in db.due_merge_choices_sync(time.time() + 10 ** 6) if c["draft_id"] == did], [])
+        cog = cog_for()
+        self.assertIsNone(asyncio.run(cog.resolve_merge_choice(MagicMock(id=4304), cid, "timeout")))
+        self.assertEqual(db.get_merge_choice_sync(cid)["status"], "pending")      # nicht verworfen
+        left = db.get_merge_choice_sync(cid)["paused_left"]
+        db.unpause_draft_sync(did, now=5000.0)
+        choice = db.get_merge_choice_sync(cid)
+        self.assertIsNone(choice["paused_left"])
+        self.assertAlmostEqual(choice["deadline"], 5000.0 + left)
+
+
+if __name__ == "__main__":
+    unittest.main()

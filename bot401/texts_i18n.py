@@ -1309,6 +1309,16 @@ TR_MIRROR = {
         "draft_auto_text": "Es war nur noch eine gültige Auswahl übrig: **{names}**. Der Bot hat sie direkt zugeteilt, ohne Zug.",
         "draft_turn_qoda_a": "👑 Allianz A (Regel 3.5.2): Qoda + Framtid **oder** Duportas, danach der Rest.",
         "draft_turn_qoda_b": "👑 Allianz B (Regel 3.5.3): Nujord + das übrige von Framtid/Duportas, danach der Rest.",
+        "draft_dissolved_skipped": "💨 **[{tag}]** (Rang {rank}) hat sich auf stfc.pro aufgelöst - der Platz entfällt, alle darunter rücken einen Platz auf.",
+        "draft_dissolved_freed": "💨 **[{tag}]** (Rang {rank}) hat sich auf stfc.pro aufgelöst - ihre Gebiete ({names}) sind wieder frei, alle darunter rücken einen Platz auf.",
+        "draft_merged_freed": "🔀 **[{tag}]** ist in **[{into}]** aufgegangen - die Gebiete von [{tag}] ({names}) sind wieder frei. [{into}] behält den höheren der beiden Plätze; alle darunter rücken einen Platz auf.",
+        "draft_merged_skipped": "🔀 **[{tag}]** ist in **[{into}]** aufgegangen - [{into}] behält den höheren der beiden Plätze; alle darunter rücken einen Platz auf.",
+        "draft_dropped_counts": "Neue Gebietszahlen (nur für Allianzen, die noch nicht gewählt haben): {counts}",
+        "draft_turn_count_changed": "ℹ️ Ein Platz über euch ist weggefallen - ihr wählt jetzt bis zu {count} Gebiete. Eure Frist bleibt.",
+        "draft_turn_now_solo": "👑 [{tag}] ist weggefallen - ihr habt den Qoda-Anspruch jetzt allein, eure Wahl muss Qoda enthalten.",
+        "draft_qlost_a": "👑 Qoda-Allianz A **[{tag}]** ist weg (aufgelöst oder fusioniert) - sie zählt als Pass und verlässt die Zugfolge. Die Regeln für diesen Fall gelten sofort; die Admins sind informiert.",
+        "draft_qlost_b": "👑 Qoda-Allianz B **[{tag}]** ist weg (aufgelöst oder fusioniert) - sie zählt als Pass und verlässt die Zugfolge. Die Regeln für diesen Fall gelten sofort; die Admins sind informiert.",
+        "draft_qlost_repick": "🔁 Die Gebiete von **[{tag}]** sind wieder frei - [{tag}] wählt als Nächstes neu (Qoda-Anspruch allein, muss Qoda nehmen).",
         "draft_turn_qoda_first": "👑 Ihr habt den Qoda-Anspruch allein und wählt zuerst - eure Wahl muss Qoda "
                                  "enthalten (Anspruch = Qoda nehmen).",
         "draft_qoda_timeout_pass": "⏳ Keine Qoda-Antwort von **{tags}** innerhalb eines Zugs – zählt als Pass "
