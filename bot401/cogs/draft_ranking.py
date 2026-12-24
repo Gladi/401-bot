@@ -467,10 +467,13 @@ class RankingMixin:
             live_rosters.update(await self._fetch_rosters(rename_cog, extra))
             merges = detect_merges(snapshots, live_by_id, live_rosters)
         merged = {ev["src_tag"] for ev in merges if ev["kind"] == "into_draft"}
-        merged |= {src[1] for ev in merges if ev["kind"] == "into_new" for src in ev["sources"]}
+        from bot401.cogs import draft as _draft          # Review R11 M4: dieselbe Wirkung wie beim Start
+        if _draft.MERGE_NEW_AT_START:
+            merged |= {src[1] for ev in merges if ev["kind"] == "into_new" for src in ev["sources"]}
         gone = [e["tag"] for e in known if e["stfc_id"] not in live_by_id and e["tag"] not in merged]
         lost = set(gone) | merged
         keys = {f"gone:{x}" for x in gone} | {f"merge:{x}" for x in merged}
+        keys |= {f"new:{src[1]}" for ev in merges if ev["kind"] == "into_new" for src in ev["sources"]}   # gemeldet
         tag_of = {e["stfc_id"]: e["tag"] for e in known}
         holders = [x for x in (tag_of.get(ranking.get("qoda_a_id")), tag_of.get(ranking.get("qoda_b_id"))) if x]
         kept = [e["tag"] for e in entries if e["tag"] not in lost]

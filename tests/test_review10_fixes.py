@@ -102,10 +102,10 @@ class ResumeTests(unittest.TestCase):
         d = db.get_draft_sync(did)
         self.assertEqual((d["status"], d["a_choice"], d["b_choice"]), ("qoda", "pending", "pending"))
         c.refresh_qoda_history, c.after_resume = AsyncMock(), AsyncMock()
-        asyncio.run(c.qoda_force_keep(i, did))
+        asyncio.run(c.qoda_force_pass(i, did))
         d = db.get_draft_sync(did)
-        self.assertEqual((d["status"], d["a_choice"], d["b_choice"]), ("running", "keep", "keep"))
-        self.assertIn("treated the open Qoda answers as keep", c._admin.await_args.args[1])
+        self.assertEqual((d["status"], d["a_choice"], d["b_choice"]), ("running", "pass", "pass"))
+        self.assertIn("treated the open Qoda answers as pass", c._admin.await_args.args[1])
 
     def test_resume_anyway_keeps_a_reason_that_came_in_later(self):
         c, did, i = self.make(10302, "running")
@@ -170,6 +170,7 @@ class MergeIntoNewAtStartTests(unittest.TestCase):
     def setUp(self):
         db.init()
 
+    @patch.object(draft, "MERGE_NEW_AT_START", True)
     def test_the_new_alliance_gets_the_higher_place_and_the_qoda_role(self):
         c = cog(live())
         rid = frozen_ranking(10501, c)

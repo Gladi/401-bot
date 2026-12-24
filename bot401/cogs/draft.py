@@ -57,6 +57,9 @@ MERGE_SHRINK_MAX = 5             # fehlend oder <= 5 Spieler -> Fusionskandidat
 # Schalter 1 (b3/b4): aus = Auflösungen und Fusionen nur erkennen und melden, nie automatisch ausführen (auch nicht
 # über Flush oder /draft resume). Geht mit Paket 4 an; aufgestaute Ereignisse werden dann vor der Ausführung frisch geprüft.
 AUTO_HEALTH_ACTIONS = False
+# Review R11 M2 [A-auto, Z36]: X + Y -> neue Allianz Z vor dem Start erst mit V2 (Paket 4, Ansprechpartner beider
+# Quellen am Platz) automatisch übernehmen - bis dahin nur melden, die Quellen behalten ihre Plätze.
+MERGE_NEW_AT_START = False
 
 def _fit_errors(template_key: str, lines: List[str], limit: int = MAX_MESSAGE) -> str:
     """Kopfzeile behalten, Fehlerliste zeilenweise auf <= limit kürzen (keine halbe Zeile, mit '… and N more')."""
@@ -260,6 +263,7 @@ LAUNCH_WAIT = 3600                 # Draftstart fällig, Ranking noch nicht eing
 LAUNCH_WAIT_PING = 12 * 3600       # ... Admin-Ping höchstens alle 12 h (wie W4, Review R9 N4)
 STFC_RETRY = 1800                  # 3.4: stfc.pro beim geplanten Start nicht erreichbar - alle 30 Min erneut
 UNCHECKED_CUTOFF_HOUR = 18         # ... längstens bis 18:00 UTC am Starttag, dann Karte „Start unchecked / Wait“
+SAME_SEASON_WINDOW = 42 * 86400     # Review R11 M1: offener Datensatz < 6 Wochen entfernt = dieselbe Season
 WAIT_MIN_WINDOW = 6 * 3600          # Review R10 N1: mindestens 6 h Versuche, auch bei spätem Start
 CACHE_OFFER_AFTER = 24 * 3600      # X12: Karte „Use cached stfc.pro data“ nach 24 h Ranking-Verzug
 
@@ -531,8 +535,8 @@ class ResumeConfirmView(SafeView):
 
 
 class QodaKeepView(SafeView):
-    """Review R10 H3 [A-auto, Z26]: /draft resume in der Qoda-Phase ohne Pause - offene Antworten gelten erst nach
-    Rückfrage als „keep“ (Notausstieg bis zur Qoda-Frist 4.2, U6), mit Admin-Log."""
+    """Review R10 H3 / R11 M3 [A-auto, Z26]: /draft resume in der Qoda-Phase ohne Pause - offene Antworten gelten erst
+    nach Rückfrage als „pass“ (wie nach Fristablauf, U6.1 [N]; Notausstieg bis zur Qoda-Frist 4.2), mit Admin-Log."""
 
     def __init__(self, cog: "DraftCog", draft_id: int, user_id: int):
         super().__init__(timeout=900)
@@ -541,10 +545,10 @@ class QodaKeepView(SafeView):
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         return await still_admin(interaction, self.user_id)
 
-    @discord.ui.button(label="Treat open answers as keep", style=discord.ButtonStyle.danger)
+    @discord.ui.button(label="Treat open answers as pass", style=discord.ButtonStyle.danger)
     async def go(self, interaction: discord.Interaction, button: discord.ui.Button):
         self.stop()
-        await self.cog.qoda_force_keep(interaction, self.draft_id)
+        await self.cog.qoda_force_pass(interaction, self.draft_id)
 
     @discord.ui.button(label="Wait for the answers", style=discord.ButtonStyle.secondary)
     async def keep(self, interaction: discord.Interaction, button: discord.ui.Button):
@@ -1256,12 +1260,12 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
         return row, ""
 
     async def season_name_for(self, guild_id: int, season_at: float) -> str:
-        """Season-Name zu einem Season-Start: ein offener Datensatz am selben Tag behält seinen Namen, sonst die
-        nächste Season nach Drafts, Datensätzen und Sheet."""
-        same_day = [r for r in await db.open_rankings(guild_id)
-                    if rk.when_of(r["season_start"])[:8] == rk.when_of(season_at)[:8]]
-        return (same_day[-1]["season"] if same_day else "") or \
-            rk.next_season_name(await self.known_seasons(guild_id)) or "?"
+        """Season-Name zu einem Season-Start: ein offener Datensatz, dessen Season-Start weniger als 6 Wochen entfernt
+        liegt, ist dieselbe Season (verschoben, W5 - Review R11 M1 [A-auto, Z35]; Seasons liegen ~12 Wochen
+        auseinander); sonst die nächste Season nach Drafts, Datensätzen und Sheet."""
+        near = sorted((abs(r["season_start"] - season_at), r["id"], r["season"])
+                      for r in await db.open_rankings(guild_id) if abs(r["season_start"] - season_at) < SAME_SEASON_WINDOW)
+        return (near[0][2] if near else "") or rk.next_season_name(await self.known_seasons(guild_id)) or "?"
 
     # ---------- /draft start ----------
     @app_commands.command(name="start", description="Plan the territory selection from the season start")
@@ -1485,6 +1489,10 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
             return entries, []
         out, merged = list(entries), []
         for ev in result["merges"]:
+            if ev["kind"] == "into_new" and not MERGE_NEW_AT_START:
+                merged_new = ", ".join(f"[{s[1]}]" for s in ev["sources"])
+                log.info("Fusion %s -> [%s] vor dem Start nur gemeldet (Schalter aus)", merged_new, ev["target_tag"])
+                continue
             if ev["kind"] == "into_new":
                 srcs = [e for e in out if e["tag"] in {s[1] for s in ev["sources"]}]
                 if len(srcs) < 2 or any(e.get("stfc_id") == ev["target_id"] for e in out):
@@ -1907,6 +1915,7 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
                         pass
         for card in await db.close_draft_cards(draft_id, reason):
             await self._strip_card(guild, card)
+        await self._strip_qoda_question(guild, await db.get_draft(draft_id))
 
     async def _strip_card(self, guild: discord.Guild, card: dict):
         channel = guild.get_channel(card["channel_id"]) if card.get("channel_id") else None
@@ -2550,6 +2559,30 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
                 await self.post_registered_card(guild, card)
         return True
 
+    async def stfc_back_while_card_open(self, guild: discord.Guild, now: Optional[float] = None) -> bool:
+        """Review R11 N2 [A-auto, Z25]: Karte „Start unchecked / Wait“ offen, Draft angehalten - alle 30 Min prüfen;
+        antwortet stfc.pro wieder, Karte schließen (Knöpfe weg) und regulär starten. True = Start angestoßen."""
+        now = time.time() if now is None else now
+        draft = await db.current_draft(guild.id)
+        if draft is None or draft["status"] != "scheduled" or draft.get("begin_at"):
+            return False
+        cards = await db.open_cards(guild.id, draft["id"], "start_unchecked")
+        if not cards:
+            return False
+        last = self.__dict__.setdefault("_stfc_back_at", {})
+        if now - last.get(draft["id"], 0.0) < STFC_RETRY:
+            return False
+        last[draft["id"]] = now
+        if not await self.stfc_reachable():
+            return False
+        if not await db.update_draft(draft["id"], only_if={"status": "scheduled"}, begin_at=now):
+            return False
+        for card in cards:
+            if await db.close_card(card["id"], "auto"):
+                await self._strip_card(guild, card)
+        await self._admin(guild, t("draft_log_stfc_back", season=draft["season"]))
+        return True
+
     async def _post_unchecked_card(self, guild: discord.Guild, card: dict) -> Optional[discord.Message]:
         channel = admin_channel(guild, await db.get_config(guild.id))
         if channel is None:
@@ -2677,7 +2710,11 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
         """Start auf halbem Weg gescheitert: eigener Status "failed" (kein Weiterlaufen, /draft resume lehnt ab),
         Fristen und Erinnerungen aus, laute Meldung an die Admins. Weiter nur mit /draft cancel + /draft start."""
         log.error("Gebietswahl Saison %s: Start gescheitert", draft["season"], exc_info=exc)
-        await db.update_draft(draft["id"], status="failed", qoda_remind_at=None)
+        current = await db.get_draft(draft["id"])            # Review R11 N5: nie einen abgebrochenen Draft überschreiben
+        if current is None or current["status"] in ("cancelled", "done") or not await db.update_draft(
+                draft["id"], only_if={"status": current["status"]}, status="failed", qoda_remind_at=None):
+            log.warning("Start gescheitert, Draft %s ist schon %s", draft["id"], current and current["status"])
+            return
         for s in await db.draft_slots(draft["id"]):
             if s["deadline"] or s["remind_at"]:
                 await db.update_slot(draft["id"], s["rank"], deadline=None, remind_at=None)
@@ -3293,6 +3330,10 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
                     await self.post_registered_card(guild, card)
             except Exception:  # noqa: BLE001 - nächste Minute erneut
                 log.exception("Register-Karte nicht nachgepostet")
+            try:
+                await self.stfc_back_while_card_open(guild)
+            except Exception:  # noqa: BLE001 - nächste Minute erneut
+                log.exception("Prüfung „stfc.pro wieder da“ fehlgeschlagen")
         try:
             await reminders.run_due(self.bot)                     # Erinnerungshelfer 5.4 (alle Arten mit Handler)
         except Exception:  # noqa: BLE001 - nächste Minute erneut
@@ -3570,10 +3611,23 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
             await self.flush_pending_health_actions(interaction.guild, draft_id)
             await self.next_turn(interaction.guild, draft_id)
 
-    async def qoda_force_keep(self, interaction: discord.Interaction, draft_id: int):
+    async def _strip_qoda_question(self, guild: discord.Guild, draft: Optional[dict]):
+        """Knöpfe der Qoda-Frage entfernen (Notausstieg, cancel/restart - Review R11 M3/N7)."""
+        if not draft or not draft.get("qoda_message_id"):
+            return
+        config = await db.get_config(guild.id)
+        channel = _channel(guild, config, "qoda") or _channel(guild, config, "territory")
+        if channel is None:
+            return
+        try:
+            await channel.get_partial_message(draft["qoda_message_id"]).edit(view=None)
+        except discord.HTTPException:
+            pass
+
+    async def qoda_force_pass(self, interaction: discord.Interaction, draft_id: int):
         async with self.lock:
             draft = await db.get_draft(draft_id)
-            fields = {f"{side}_choice": "keep" for side in ("a", "b")
+            fields = {f"{side}_choice": "pass" for side in ("a", "b")
                       if draft is not None and draft[f"{side}_choice"] == "pending"}
             ok = draft is not None and draft["status"] == "qoda" and \
                 await db.update_draft(draft_id, only_if={"status": "qoda"}, status="running", **fields)
@@ -3581,8 +3635,9 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
             await interaction.response.edit_message(content=t("card_state_changed"), view=None)
             return
         await interaction.response.edit_message(content="✅", view=None)
-        await self._admin(interaction.guild, t("draft_log_qoda_forced_keep", user=interaction.user.mention,
+        await self._admin(interaction.guild, t("draft_log_qoda_forced_pass", user=interaction.user.mention,
                                                sides=", ".join(k[0].upper() for k in fields) or "–"))
+        await self._strip_qoda_question(interaction.guild, await db.get_draft(draft_id))
         await self.refresh_qoda_history(interaction.guild, await db.get_draft(draft_id))
         await self.after_resume(interaction, draft_id)
 

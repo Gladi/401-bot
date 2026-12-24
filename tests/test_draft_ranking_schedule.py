@@ -462,7 +462,8 @@ class MonitorTests(unittest.TestCase):
         c._fetch_rosters = AsyncMock(side_effect=lambda _rc, ids: {i: new_members.get(i, {i * 10}) for i in ids})
         result = asyncio.run(c.check_frozen(db.get_ranking_sync(rid)))
         self.assertEqual([ev["kind"] for ev in result["merges"]], ["into_new"])
-        self.assertEqual(result["lost"], {"A4", "A5"})
+        self.assertEqual(result["lost"], set())                           # bis V2 nur gemeldet (Z36)
+        self.assertIn("new:A4", result["keys"])
         asked = [i for call in c._fetch_rosters.await_args_list for i in call.args[1]]
         self.assertIn(699, asked)                                         # Stufe 2 fragt die übrigen Allianzen ab
         asyncio.run(c.monitor_rankings(MagicMock(id=8704)))

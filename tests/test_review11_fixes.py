@@ -20,6 +20,7 @@ class BothHoldersIntoOneTests(unittest.TestCase):
     def setUp(self):
         db.init()
 
+    @patch.object(draft, "MERGE_NEW_AT_START", True)
     def test_z_becomes_a_and_the_next_eligible_becomes_b(self):
         c = cog(live())
         rid = frozen_ranking(11101, c)
@@ -147,6 +148,63 @@ class StatusAndCloseTests(unittest.TestCase):
         asyncio.run(c.close_all_cards(guild, did, "cancel"))
         channel.get_partial_message.assert_called_with(66)
         channel.get_partial_message.return_value.delete.assert_awaited_once()
+
+
+class OpusRound11Tests(unittest.TestCase):
+    def setUp(self):
+        db.init()
+
+    def test_a_moved_season_start_without_a_name_keeps_the_season(self):
+        c = cog(live())
+        rid = frozen_ranking(11601, c)
+        start = db.get_ranking_sync(rid)["season_start"]
+        self.assertEqual(asyncio.run(c.season_name_for(11601, start + 86400)), "15")       # verschoben
+        self.assertNotEqual(asyncio.run(c.season_name_for(11601, start + 84 * 86400)), "15")   # nächste Season
+
+    def test_start_failed_never_overwrites_a_cancelled_draft(self):
+        c = cog(live())
+        did = db.create_draft_sync(11602, "15", "202701212000", [(1, "A0", 5)], launching=True)
+        db.update_draft_sync(did, status="cancelled")
+        asyncio.run(c.start_failed(MagicMock(id=11602), db.get_draft_sync(did), RuntimeError("x")))
+        self.assertEqual(db.get_draft_sync(did)["status"], "cancelled")
+        c._admin.assert_not_awaited()
+
+    def test_the_bot_starts_by_itself_when_stfc_answers_while_the_card_is_open(self):
+        c = cog(live())
+        did = db.create_draft_sync(11603, "15", "202701212000", [], begin_at=time.time() + 60)
+        cid = db.hold_for_card_sync(did, 11603, "start_unchecked", {"season": "15"})
+        c._strip_card = AsyncMock()
+        guild = MagicMock(id=11603)
+        self.assertTrue(asyncio.run(c.stfc_back_while_card_open(guild)))
+        self.assertIsNotNone(db.get_draft_sync(did)["begin_at"])
+        self.assertEqual(db.get_card_sync(cid)["status"], "closed")
+        self.assertFalse(asyncio.run(c.stfc_back_while_card_open(guild)))           # nur einmal
+
+    def test_still_down_keeps_the_card(self):
+        c = cog(None)
+        did = db.create_draft_sync(11604, "15", "202701212000", [], begin_at=time.time() + 60)
+        cid = db.hold_for_card_sync(did, 11604, "start_unchecked", {"season": "15"})
+        self.assertFalse(asyncio.run(c.stfc_back_while_card_open(MagicMock(id=11604))))
+        self.assertEqual(db.get_card_sync(cid)["status"], "open")
+
+    def test_merge_into_new_is_only_reported_until_v2(self):
+        c = cog(live())
+        rid = frozen_ranking(11605, c)
+        old = {str(600 + i): [(600 + i) * 10] for i in range(8)}
+        old.update({"602": [6020, 6021], "605": [6050, 6051]})
+        db.update_ranking_sync(rid, rosters=json.dumps(old))
+        now_live = live()
+        now_live["A2"] = SimpleNamespace(alliance_id=602, tag="A2", name="x", power=1, players=2)
+        now_live["A5"] = SimpleNamespace(alliance_id=605, tag="A5", name="x", power=1, players=2)
+        now_live["ZN"] = SimpleNamespace(alliance_id=699, tag="ZN", name="new", power=1, players=6)
+        c.bot.get_cog("RenameCog").pro.alliances = AsyncMock(return_value=now_live)
+        members = {699: {6020, 6021, 6050, 6051, 1}, 602: {9}, 605: {8}}
+        c._fetch_rosters = AsyncMock(side_effect=lambda _rc, ids: {i: members.get(i, {i * 10}) for i in ids})
+        plan = asyncio.run(c.start_plan_from(MagicMock(id=11605), db.get_ranking_sync(rid)))
+        tags = [tag for _r, tag, _n in plan["slots"]]
+        self.assertIn("A2", tags)
+        self.assertIn("A5", tags)
+        self.assertNotIn("ZN", tags)
 
 
 if __name__ == "__main__":

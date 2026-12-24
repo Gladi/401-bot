@@ -301,12 +301,14 @@ T = {
     "draft_qoda_changed_on_card": "⚠️ Qoda A/B was changed on the admin card while this preview was open - nothing "
                                   "was started. Please run `/draft start` again to see the current preview.",
     "rank_btn_unchecked_start": "Start unchecked",
-    "rank_btn_unchecked_wait": "Wait 30 min",
+    "rank_btn_unchecked_wait": "Keep waiting (auto start)",
     "rank_unchecked_t": "stfc.pro unreachable – territory selection not started",
     "rank_unchecked_card": "The territory selection of season **{season}** is due, but stfc.pro has not answered since "
-                           "the planned start (tried every 30 minutes until 18:00 UTC). **Start unchecked** uses the "
-                           "frozen ranking without checking for dissolved or merged alliances; **Wait 30 min** tries "
-                           "again. Deadlines only begin with the real start.",
+                           "the planned start (tried every 30 minutes). **Start unchecked** uses the frozen ranking "
+                           "without checking for dissolved or merged alliances; **Keep waiting** goes on checking every "
+                           "30 minutes and starts by itself once stfc.pro answers (a new card comes at the next 18:00 "
+                           "UTC). The bot also starts by itself if stfc.pro answers while this card is open. Deadlines "
+                           "only begin with the real start.",
     "draft_log_stfc_wait": "⏳ Season {season}: stfc.pro is unreachable - the territory selection waits and tries "
                            "again at {when} (at the latest until {cutoff}, then an admin card).",
     "draft_log_unchecked_wait": "⏳ {user} chose to wait - the bot checks stfc.pro every 30 minutes (next at {when}) "
@@ -319,8 +321,8 @@ T = {
                         "(stfc.pro was not reachable at the start - see the card in the admin channel).",
     "draft_waiting_card": "waiting for an admin decision (card in the admin channel)",
     "draft_resume_qoda_confirm": "⚠️ The territory selection is not paused - it is waiting for the Qoda answers. "
-                                 "Treat all open answers as **keep** and continue now?",
-    "draft_log_qoda_forced_keep": "⚠️ {user} treated the open Qoda answers as keep (side {sides}) and continued.",
+                                 "Treat all open answers as **pass** (like a missed answer, rule 3.4.3) and continue now?",
+    "draft_log_qoda_forced_pass": "⚠️ {user} treated the open Qoda answers as pass (side {sides}) and continued.",
     "draft_resume_new_reason": "ℹ️ Still paused - a new reason came in meanwhile: {reasons}. Check it and run "
                                "/draft resume again.",
     "rank_log_hand_replaced": "⚠️ Season {season}: the hand-picked Qoda holder is no longer in the top - the start "
@@ -328,6 +330,8 @@ T = {
     "rank_log_start_recheck": "⏳ Season {season}: {tags} not found on stfc.pro at the start - checking again at {when} "
                               "before leaving them out (rule 3.4). Use /draft cancel or the Qoda card if needed.",
     "draft_waiting_stfc": "stfc.pro unreachable - retrying, admin card at {until} at the latest",
+    "draft_log_stfc_back": "✅ Season {season}: stfc.pro answers again - the card is closed and the territory "
+                           "selection starts now.",
     "draft_cancel_raced": "ℹ️ The territory selection changed just now - please check it and run /draft cancel again.",
     "card_state_changed": "ℹ️ The state changed – card refreshed. Please check it again.",
     "draft_too_late": "⏰ The deadline for this turn has passed - the selection was not saved.",
