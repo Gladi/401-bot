@@ -261,7 +261,8 @@ class TerritoryMap:
 
     def validate(self, picks: Sequence[str], count: int, taken: Set[str], qoda: Optional[str] = None,
                  qoda_taken: Iterable[str] = (), strict: bool = True,
-                 reach: Optional[int] = None, min_tier: int = 2) -> Tuple[List[str], List[str]]:
+                 reach: Optional[int] = None, min_tier: int = 2,
+                 least: Optional[int] = None) -> Tuple[List[str], List[str]]:
         """-> (Fehler, Hinweise). qoda: "A"/"B" für die Qoda-Allianzen der Regel 3.5, sonst None.
         qoda_taken: Gebiete, die Alliance A schon gewählt hat (für B). strict=False: Regel 4.2 ist nicht mehr
         einzuhalten (keine Wahl ohne Isolierung) - dann kein Fehler, siehe stranded. reach: siehe isolated."""
@@ -293,7 +294,14 @@ class TerritoryMap:
             if n not in chosen or not rest <= chosen or len(chosen & pair) != len(rest):
                 errors.append(Msg("terr_qoda_b", nujord=QODA_B_FIXED, rest=self.names(rest)) if self.names(rest)
                               else Msg("terr_qoda_b_any", nujord=QODA_B_FIXED))
-        new_isolated = self.isolated(taken | chosen, reach, min_tier) - self.isolated(taken, reach, min_tier)
+        before = self.isolated(taken, reach, min_tier)
+        new_isolated = self.isolated(taken | chosen, reach, min_tier) - before
+        if not strict and new_isolated and not errors:
+            # Review R13 M2 (Sonnet) [A-auto, Z43]: 5.1.4 „cannot avoid“ - nur so wenig Verstoß wie unvermeidbar
+            # (least = Minimum über alle gültigen Wahlen derselben Größe mit denselben Qoda-Vorgaben, least_isolated;
+            # vom Aufrufer einmal je Zug gerechnet)
+            if least is not None and len(new_isolated) > least:
+                errors.append(Msg("terr_isolated_more", names=self.names(new_isolated), n=least))
         if strict and new_isolated and not errors:
             far = {x for x in new_isolated if self.territories[x].tier >= 2}
             if far:
@@ -304,6 +312,35 @@ class TerritoryMap:
             hints += self.hints(taken, chosen)
             # Keine Einnahme-Reihenfolge nach Tiers mehr (To-do 33, Nutzer 2026-12-18): im Spiel reicht T1 + zusammenhängend.
         return errors, hints
+
+    def role_ok(self, subset: Set[str], qoda: Optional[str], qoda_taken: Iterable[str] = ()) -> bool:
+        """Qoda-Vorgaben 3.5 für eine Auswahl (wie in validate)."""
+        q, n = self.tid("Qoda"), self.tid(QODA_B_FIXED)
+        pair = {self.tid(x) for x in QODA_A_SECOND}
+        if qoda == "A":
+            return q in subset and len(subset & pair) == 1 and n not in subset
+        if qoda == "B":
+            rest = pair - set(qoda_taken)
+            return n in subset and rest <= subset and len(subset & pair) == len(rest)
+        return True
+
+    def least_isolated(self, k: int, taken: Set[str], qoda: Optional[str] = None, qoda_taken: Iterable[str] = (),
+                       reach: Optional[int] = None, min_tier: int = 2, before: Optional[Set[str]] = None
+                       ) -> Optional[int]:
+        """Kleinste Zahl neu gegen 4.2 verstoßender Gebiete über alle gültigen Wahlen der Größe k (T1, zusammenhängend,
+        Qoda-Vorgaben). None = keine gültige Wahl dieser Größe."""
+        taken = set(taken)
+        before = self.isolated(taken, reach, min_tier) if before is None else before
+        best = None
+        for subset in self._connected_subsets(self.selectable - taken, k):
+            if not any(self.territories[t].tier == 1 for t in subset) or not self.role_ok(subset, qoda, qoda_taken):
+                continue
+            n = len(self.isolated(taken | subset, reach, min_tier) - before)
+            if best is None or n < best:
+                best = n
+                if best == 0:
+                    break
+        return best
 
     def stranded(self, taken: Set[str], chosen: Set[str], reach: Optional[int] = None,
                  min_tier: int = 2) -> List[str]:

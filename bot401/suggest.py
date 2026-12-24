@@ -26,10 +26,12 @@ def iso_value(m: TerritoryMap, tids: Iterable[str]) -> Tuple[int, int, int, int]
 def candidates(m: TerritoryMap, count: int, taken: Set[str], qoda: Optional[str] = None,
                qoda_taken: Sequence[str] = (), strict: bool = True, reach: Optional[int] = None,
                min_tier: int = 2) -> List[frozenset]:
-    """Alle gültigen Auswahlen genau dieser Anzahl (gleiche Prüfung wie bei der Abgabe, Stufe aus Regel 4.2)."""
+    """Alle gültigen Auswahlen genau dieser Anzahl (gleiche Prüfung wie bei der Abgabe, Stufe aus Regel 4.2; ohne
+    strict nur die mit dem kleinsten unvermeidbaren Verstoß, Z43)."""
+    least = None if strict else m.least_isolated(count, set(taken), qoda, qoda_taken, reach, min_tier)
     return [sub for sub in m._connected_subsets(m.selectable - set(taken), count)
             if not m.validate(list(sub), count, set(taken), qoda, qoda_taken, strict=strict, reach=reach,
-                              min_tier=min_tier)[0]]
+                              min_tier=min_tier, least=least)[0]]
 
 
 def _quick_pick(m: TerritoryMap, count: int, taken: Set[str], min_tier: int = 2) -> Set[str]:

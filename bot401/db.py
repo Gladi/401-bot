@@ -1317,7 +1317,7 @@ def update_draft_sync(draft_id: int, only_if: Optional[dict] = None, **fields) -
         raise ValueError(fields)
     with _conn() as conn:
         cur = conn.execute(f"UPDATE drafts SET {', '.join(f'{k} = ?' for k in fields)} WHERE id = ?"
-                           + "".join(f" AND {k} = ?" for k in only_if), (*fields.values(), draft_id, *only_if.values()))
+                           + "".join(f" AND {k} IS ?" for k in only_if), (*fields.values(), draft_id, *only_if.values()))
         if cur.rowcount == 1 and set(fields) & DRAFT_REV_FIELDS:
             rev = _bump(conn, draft_id)
             if "status" in fields:
@@ -1795,6 +1795,18 @@ def hold_for_card_sync(draft_id: int, guild_id: int, kind: str, data: Optional[d
         return row[0] if row else open_card_in(conn, guild_id, draft_id, kind, data=data)
 
 
+def orphaned_hold_sync(guild_id: int, older_than: float) -> Optional[dict]:
+    """Review R13 M1 (Sonnet): geplanter Draft ohne Startzeit und ohne offene Karte (Bot zwischen Karten-Klick und
+    Start abgebrochen) - die letzte Karte wurde vor `older_than` geschlossen. Sonst None."""
+    with _conn() as conn:
+        row = _row(conn).execute(
+            "SELECT d.* FROM drafts d WHERE d.guild_id = ? AND d.status = 'scheduled' AND d.begin_at IS NULL "
+            "AND NOT EXISTS (SELECT 1 FROM admin_cards c WHERE c.draft_id = d.id AND c.status = 'open') "
+            "AND COALESCE((SELECT MAX(closed_at) FROM admin_cards c WHERE c.draft_id = d.id), 0) < ? "
+            "ORDER BY d.id LIMIT 1", (guild_id, older_than)).fetchone()
+        return dict(row) if row else None
+
+
 def unposted_cards_sync(guild_id: int, older_than: float) -> List[dict]:
     """Offene Register-Karten ohne Nachricht (Posten gescheitert) - der Takt postet sie nach."""
     with _conn() as conn:
@@ -1983,6 +1995,7 @@ due_reminders = _async(due_reminders_sync)
 claim_reminder = _async(claim_reminder_sync)
 hold_for_card = _async(hold_for_card_sync)
 unposted_cards = _async(unposted_cards_sync)
+orphaned_hold = _async(orphaned_hold_sync)
 retry_reminder = _async(retry_reminder_sync)
 move_reminder_deadline = _async(move_reminder_deadline_sync)
 cancel_reminders = _async(cancel_reminders_sync)

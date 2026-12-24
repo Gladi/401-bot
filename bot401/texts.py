@@ -334,6 +334,9 @@ T = {
     "rank_log_start_recheck": "⏳ Season {season}: {tags} not found on stfc.pro at the start - checking again at {when} "
                               "before leaving them out (rule 3.4). Use /draft cancel or the Qoda card if needed.",
     "draft_waiting_stfc": "stfc.pro unreachable - retrying, admin card at {until} at the latest",
+    "draft_log_orphan_resumed": "⚠️ Season {season}: the territory selection was held without a start time or an "
+                                "open card (bot restart right after a card click). It is due again now - if "
+                                "stfc.pro is still down, a new card follows.",
     "draft_log_stfc_back": "✅ Season {season}: stfc.pro answers again - the card is closed and the territory "
                            "selection starts now.",
     "draft_cancel_raced": "ℹ️ The territory selection changed just now - please check it and run /draft cancel again.",
@@ -527,6 +530,8 @@ T = {
     "terr_nujord_reserved": "{nujord} is reserved for Alliance B (rule 3.5.3).",
     "terr_qoda_b": "Alliance B (rule 3.5.3): take {nujord} and {rest}.",
     "terr_qoda_b_any": "Alliance B (rule 3.5.3): take {nujord} and the remaining one of Framtid/Duportas.",
+    "terr_isolated_more": "Rule 4.2: {names} would be left without a free neighbour - other selections of the same "
+                          "size leave only {n}. Please choose one of them (rule 5.1.4: only what cannot be avoided).",
     "terr_isolated": "Rule 4.2: {names} would be left isolated - nobody could claim it.",
     "terr_isolated_t1": "Rule 4.2: {names} would be left without a free neighbour - later alliances could only take "
                         "it on its own.",

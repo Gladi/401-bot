@@ -24,7 +24,7 @@ import json
 import logging
 import os
 import time
-from typing import Dict, Iterable, List, Optional, Set, Tuple
+from typing import Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 import aiohttp
 import discord
@@ -262,6 +262,7 @@ RANKING_DELAY_PING = 12 * 3600     # ... nach 12 h Admin-Ping, danach alle 12 h
 LAUNCH_WAIT = 3600                 # Draftstart fällig, Ranking noch nicht eingefroren: 1 h später erneut
 LAUNCH_WAIT_PING = 12 * 3600       # ... Admin-Ping höchstens alle 12 h (wie W4, Review R9 N4)
 STFC_RETRY = 1800                  # 3.4: stfc.pro beim geplanten Start nicht erreichbar - alle 30 Min erneut
+ORPHAN_AFTER = 300                 # Review R13 M1: angehaltener Draft ohne Karte -> nach 5 Min fortsetzen
 UNCHECKED_CUTOFF_HOUR = 18         # ... längstens bis 18:00 UTC am Starttag, dann Karte „Start unchecked / Wait“
 SAME_SEASON_WINDOW = 42 * 86400     # Review R11 M1: offener Datensatz < 6 Wochen entfernt = dieselbe Season
 WAIT_MIN_WINDOW = 6 * 3600          # Review R10 N1: mindestens 6 h Versuche, auch bei spätem Start
@@ -2604,6 +2605,17 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
                 await self.post_registered_card(guild, card)
         return True
 
+    async def resume_orphaned_hold(self, guild: discord.Guild, now: Optional[float] = None) -> bool:
+        """Review R13 M1 (Sonnet): Draft angehalten, Karte geschlossen, aber kein Start und keine neue Wartezeit (Bot
+        dazwischen abgebrochen) - nach 5 Minuten regulär fällig machen (prüft stfc.pro erneut, ggf. neue Karte)."""
+        now = time.time() if now is None else now
+        draft = await db.orphaned_hold(guild.id, now - ORPHAN_AFTER)
+        if draft is None or not await db.update_draft(draft["id"], only_if={"status": "scheduled", "begin_at": None},
+                                                       begin_at=now):
+            return False
+        await self._admin(guild, t("draft_log_orphan_resumed", season=draft["season"]), ping=True)
+        return True
+
     async def stfc_back_while_card_open(self, guild: discord.Guild, now: Optional[float] = None) -> bool:
         """Review R11 N2 [A-auto, Z25]: Karte „Start unchecked / Wait“ offen, Draft angehalten - alle 30 Min prüfen;
         antwortet stfc.pro wieder, Karte schließen (Knöpfe weg) und regulär starten. True = Start angestoßen."""
@@ -2931,12 +2943,12 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
                 ping += await self.first_ping(guild, tag)
         text = t("draft_qoda_question", season=draft["season"], a=draft["qoda_a"] or "–", b=draft["qoda_b"] or "–",
                  ping=" ".join(f"<@{u}>" for u in ping))
+        hours = (await self.draft_values(draft)).get("hours") or self.hours()   # Z39: eine Zugzeit (eingefroren)
+        await db.update_draft(draft["id"], qoda_remind_at=time.time() + self.remind_hours() * HOUR,   # Review R13 N3:
+                              qoda_force_at=time.time() + float(hours) * HOUR)                   # vor dem Senden
         msg = await channel.send(text, view=view,
                                  allowed_mentions=discord.AllowedMentions(everyone=False, roles=False, users=[discord.Object(u) for u in ping]))
-        hours = (await self.draft_values(draft)).get("hours") or self.hours()   # Z39: eine Zugzeit (eingefroren)
-        await db.update_draft(draft["id"], qoda_message_id=msg.id,
-                              qoda_remind_at=time.time() + self.remind_hours() * HOUR,
-                              qoda_force_at=time.time() + float(hours) * HOUR)
+        await db.update_draft(draft["id"], qoda_message_id=msg.id)
 
     async def qoda_answer(self, interaction: discord.Interaction, draft_id: int, side: str, act: str):
         draft = await db.get_draft(draft_id)
@@ -3065,6 +3077,17 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
                                        {}) if is_unavoidable else None)
             await self.write_sheet(draft_id)
             return
+
+    async def strictness(self, picks: Sequence[str], slot: dict, taken: Set[str], qoda_taken: List[str],
+                         reach: Optional[int], min_tier: int) -> Tuple[bool, Optional[int]]:
+        """Prüf-Strenge zu Regel 4.2 für eine Abgabe (Z40/Z43): streng, wenn die volle Zahl ohne Verstoß geht oder es
+        für die gewählte Größe eine Wahl ohne Verstoß gibt; sonst nur so wenig Verstoß wie unvermeidbar (least)."""
+        if self.map.max_possible(slot["count"], taken, reach=reach, min_tier=min_tier) == slot["count"]:
+            return True, None
+        k = len(set(picks))
+        least = await asyncio.to_thread(self.map.least_isolated, k, set(taken), slot["qoda"], qoda_taken, reach,
+                                        min_tier) if k else None
+        return (True, None) if least == 0 else (False, least)
 
     async def auto_assign(self, guild: discord.Guild, draft: dict, slots: List[dict], slot: dict, role: Optional[str],
                           count: int, strict: bool) -> bool:
@@ -3250,10 +3273,9 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
         qoda_taken = [tid for s in slots if s["qoda"] == "A" and s["status"] == "done" for tid in picks_of(s)]
         reach = reach_of(slots, rank)
         min_tier = int((await self.draft_values(draft))["min_tier"])
-        # Review R12 H1: streng nur, wenn die volle Zahl ohne 4.2-Verstoß geht (sonst Warnung + Bestätigung, Z40)
-        strict = self.map.max_possible(slot["count"], taken, reach=reach, min_tier=min_tier) == slot["count"]
+        strict, least = await self.strictness(picks, slot, taken, qoda_taken, reach, min_tier)
         errors, hints = self.map.validate(picks, slot["count"], taken, slot["qoda"], qoda_taken, strict=strict,
-                                          reach=reach, min_tier=min_tier)
+                                          reach=reach, min_tier=min_tier, least=least)
         if errors:
             lang = lang_of(interaction.locale)
             await interaction.followup.send(_fit(tu(interaction, "draft_invalid", names=self.map.names(picks) or "–",
@@ -3307,9 +3329,9 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
             taken = taken_by(slots)
             reach = reach_of(slots, rank)
             min_tier = int((await self.draft_values(draft))["min_tier"])
-            strict = self.map.max_possible(slot["count"], taken, reach=reach, min_tier=min_tier) == slot["count"]
+            strict, least = await self.strictness(picks, slot, taken, qoda_taken, reach, min_tier)
             errors, _hints = self.map.validate(picks, slot["count"], taken, slot["qoda"], qoda_taken, strict=strict,
-                                               reach=reach, min_tier=min_tier)
+                                               reach=reach, min_tier=min_tier, least=least)
             warn = (self.map.lonely_t1(taken, set(picks)) if min_tier >= 2 else []) + \
                 ([] if strict else self.map.stranded(taken, set(picks), reach, min_tier))
             if errors or not set(warn) <= set(isolates) or \
@@ -3399,6 +3421,10 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
                 await self.stfc_back_while_card_open(guild)
             except Exception:  # noqa: BLE001 - nächste Minute erneut
                 log.exception("Prüfung „stfc.pro wieder da“ fehlgeschlagen")
+            try:
+                await self.resume_orphaned_hold(guild)
+            except Exception:  # noqa: BLE001 - nächste Minute erneut
+                log.exception("Angehaltenen Draft ohne Karte nicht fortgesetzt")
         try:
             await reminders.run_due(self.bot)                     # Erinnerungshelfer 5.4 (alle Arten mit Handler)
         except Exception:  # noqa: BLE001 - nächste Minute erneut
@@ -3829,7 +3855,8 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
                 await interaction.response.send_message(tu(interaction, "draft_not_active"), ephemeral=True)
                 return
             deadline = slot["deadline"] + hours * HOUR
-            await db.update_slot(draft["id"], slot["rank"], deadline=deadline)
+            remind = {"remind_at": slot["remind_at"] + hours * HOUR} if slot.get("remind_at") else {}   # R13 N6
+            await db.update_slot(draft["id"], slot["rank"], deadline=deadline, **remind)
         await self._announce(interaction, "draft_extended", tag=slot["tag"], when=f"<t:{int(deadline)}:F>")
 
     @app_commands.command(name="cancel", description="Cancel the territory selection")

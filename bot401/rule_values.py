@@ -59,6 +59,7 @@ BAND_RE = re.compile(rf"Ranks?\s+(?P<lo>\d+)(?:\s*-\s*(?P<hi>\d+))?\s*[:*\s]*\s*
 TIER_RE = re.compile(r"(?:\bT(?P<t1>\d)\b|\btier\s*(?P<t2>\d)\b|(?<![\d.,])(?P<t3>\d)\s*(?:\*|-?\s*stars?))"
                      r"\s*(?:or|and)\s+(?:higher|above|more)", re.I)
 HOURS_RE = re.compile(rf"\b{_num('h')}\s*(?:-\s*)?hours?\b", re.I)
+OTHER_UNIT_RE = re.compile(rf"\b{_num('u')}\s*(?:-\s*)?(?:days?|weeks?|minutes?|mins?)\b", re.I)   # R13 N4
 DAYS_RE = re.compile(rf"\b{_num('d')}\s*days?\s+before\b", re.I)
 TOP_RE = re.compile(rf"\btop\s+{_num('n')}\b", re.I)
 
@@ -104,6 +105,8 @@ def read_one(name: str, text: str):
         value = found[0] if found and len(set(found)) == 1 else None
     elif name == "hours":
         value, spans = _first(HOURS_RE, "h", text)
+        if value is not None and OTHER_UNIT_RE.search(text):   # Review R13 N4 (Sonnet): „1 day 4 hours“ -> unlesbar
+            value = None
     elif name == "vote_days":
         value, spans = _first(DAYS_RE, "d", text)
     else:
