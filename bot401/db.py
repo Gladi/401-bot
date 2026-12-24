@@ -239,7 +239,9 @@ MIGRATIONS = {                                           # neue Spalten in vorha
                "paused_from": "TEXT",                       # Stufe 2: Status vor der Pause (qoda / running)
                "revision": "INTEGER NOT NULL DEFAULT 0",    # Stufe 2: Brett-Revision des Drafts
                "wait_until": "REAL",
-               "frozen_values": "TEXT"},                    # Regelwerte des Rankings, beim Start kopiert (fest)                       # 3.4: stfc.pro weg beim Start - Admin-Karte ab hier
+               "frozen_values": "TEXT",                     # Regelwerte des Rankings, beim Start kopiert (fest)
+               "qoda_force_at": "REAL",                     # Z39: ab hier dürfen Admins offene Qoda-Antworten als pass werten
+               "paused_force": "REAL"},                     # Z39: Pause in der Qoda-Phase: Restzeit bis qoda_force_at
     "draft_slots": {"remind_at": "REAL",                   # Erinnerung des Zugs (Territory, Admiral, Vize)
                     "revision": "INTEGER NOT NULL DEFAULT 0"},   # Stufe 2: Revision des Platzes
     "draft_slot_identities": {"prev_status": "TEXT", "prev_picks": "TEXT",  # Sicherung für /draft restore (b3)
@@ -734,7 +736,7 @@ set_close_message = _async(set_close_message_sync)
 
 
 # ----------------- Gebietswahl (Territory Draft) -----------------
-DRAFT_FIELDS = {"frozen_values", "wait_until", "status", "start_date", "begin_at", "ranking_id", "paused_remind", "qoda_remind_at", "qoda_a", "qoda_b", "a_choice", "b_choice", "qoda_message_id", "paused_left",
+DRAFT_FIELDS = {"qoda_force_at", "paused_force", "frozen_values", "wait_until", "status", "start_date", "begin_at", "ranking_id", "paused_remind", "qoda_remind_at", "qoda_a", "qoda_b", "a_choice", "b_choice", "qoda_message_id", "paused_left",
                 "finished_at", "final_message_id", "corrected_at", "restart_vote_id", "restart_handled",
                 "restart_new_draft_id", "initial_ranking"}
 # Stufe 2 Revisionen: nur fachliche Änderungen zählen (nicht turn_message_id, remind_at, deadline u. Ä.)
@@ -1401,9 +1403,10 @@ def pause_draft_sync(draft_id: int, reason: str, now: Optional[float] = None) ->
                 remind = max(0.0, slot["remind_at"] - now) if slot["remind_at"] else None
         else:
             remind = max(0.0, row["qoda_remind_at"] - now) if row["qoda_remind_at"] else None
+        force = max(0.0, row["qoda_force_at"] - now) if row["status"] == "qoda" and row["qoda_force_at"] else None
         conn.execute("UPDATE drafts SET status = 'paused', paused_from = ?, pause_reasons = ?, paused_left = ?, "
-                     "paused_remind = ?, qoda_remind_at = NULL WHERE id = ?",
-                     (row["status"], json.dumps([reason]), left, remind, draft_id))
+                     "paused_remind = ?, qoda_remind_at = NULL, paused_force = ? WHERE id = ?",
+                     (row["status"], json.dumps([reason]), left, remind, force, draft_id))
         conn.execute("UPDATE reminders SET paused_at = ? WHERE draft_id = ? AND status = 'open' AND paused_at IS NULL",
                      (now, draft_id))                   # 5.4: Draft-Pausen frieren nur Draft-Erinnerungen ein
         _event(conn, draft_id, f"pause:{reason}", None, _rev(conn, draft_id))
@@ -1440,10 +1443,13 @@ def unpause_draft_sync(draft_id: int, reasons: Optional[List[str]] = None,
                 conn.execute("UPDATE draft_slots SET remind_at = ? WHERE draft_id = ? AND rank = ?",
                              (now + row["paused_remind"], draft_id, slot[0]))
             qoda_remind = None
+            force_at = row["qoda_force_at"]
         else:
             qoda_remind = None if row["paused_remind"] is None else now + row["paused_remind"]
+            force_at = row["qoda_force_at"] if row["paused_force"] is None else now + row["paused_force"]  # Z39
         conn.execute("UPDATE drafts SET status = ?, paused_from = NULL, pause_reasons = '[]', paused_left = NULL, "
-                     "paused_remind = NULL, qoda_remind_at = ? WHERE id = ?", (target, qoda_remind, draft_id))
+                     "paused_remind = NULL, qoda_remind_at = ?, paused_force = NULL, qoda_force_at = ? WHERE id = ?",
+                     (target, qoda_remind, force_at, draft_id))
         conn.execute("UPDATE reminders SET start_at = start_at + (? - paused_at), deadline = deadline + (? - paused_at), "
                      "next_at = next_at + (? - paused_at), paused_at = NULL WHERE draft_id = ? AND paused_at IS NOT NULL",
                      (now, now, now, draft_id))         # 5.4: alles um die Pausendauer verschieben
@@ -1880,6 +1886,9 @@ def claim_reminder_sync(reminder_id: int, now: float) -> Optional[int]:
                 or row["next_at"] > now:
             return None
         rem = _reminder(row)
+        if rem["deadline"] is not None and now >= rem["deadline"]:   # Review R12 N1: nach der Frist nichts mehr senden
+            conn.execute("UPDATE reminders SET next_at = NULL, status = 'done' WHERE id = ?", (reminder_id,))
+            return None
         all_times = rm.times(rem["base"], rem["start_at"], rem["deadline"], rem["steps"], rem["every"],
                              limit=rem["sent"] + len(rem["steps"]) + 1 + int((now - rem["start_at"]) // 60) + 1)
         step = max(i for i, x in enumerate(all_times) if x <= now) if any(x <= now for x in all_times) else None
@@ -1910,7 +1919,8 @@ def retry_reminder_sync(reminder_id: int, sent_before: int, now: float) -> bool:
         # Review R11 L1: Zähler je Schritt - ein neuer Schritt beginnt wieder bei 0
         fails = (int(data.get("fails", 0)) if data.get("fail_step") == sent_before else 0) + 1
         data["fails"], data["fail_step"] = fails, sent_before
-        if fails > REMINDER_RETRIES:
+        late = row["deadline"] is not None and now + REMINDER_RETRY_AFTER >= row["deadline"]   # Review R12 N1
+        if fails > REMINDER_RETRIES or late:
             conn.execute("UPDATE reminders SET data = ? WHERE id = ?", (json.dumps(data), reminder_id))
             return False
         conn.execute("UPDATE reminders SET sent = ?, next_at = ?, status = 'open', data = ? WHERE id = ?",

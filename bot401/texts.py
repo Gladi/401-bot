@@ -298,6 +298,8 @@ T = {
     "draft_log_resume_forced": "▶️ {user} resumed the territory selection although admin cards were still open.",
     "draft_click_paused": "⏸️ The territory selection is paused right now. Please try again when it continues.",
     "card_closed": "ℹ️ This card is closed.",
+    "draft_ranking_changed_preview": "⚠️ The frozen ranking changed while this preview was open (frozen again or "
+                                     "values applied) - nothing was started. Run /draft start again.",
     "draft_qoda_changed_on_card": "⚠️ Qoda A/B was changed on the admin card while this preview was open - nothing "
                                   "was started. Please run `/draft start` again to see the current preview.",
     "rank_btn_unchecked_start": "Start unchecked",
@@ -322,6 +324,8 @@ T = {
     "draft_waiting_card": "waiting for an admin decision (card in the admin channel)",
     "draft_resume_qoda_confirm": "⚠️ The territory selection is not paused - it is waiting for the Qoda answers. "
                                  "Treat all open answers as **pass** (like a missed answer, rule 3.4.3) and continue now?",
+    "draft_resume_qoda_wait": "⏳ The territory selection is waiting for the Qoda answers. Open answers can be "
+                              "treated as pass from {when} on (one turn after the question, pauses not counted).",
     "draft_log_qoda_forced_pass": "⚠️ {user} treated the open Qoda answers as pass (side {sides}) and continued.",
     "draft_resume_new_reason": "ℹ️ Still paused - a new reason came in meanwhile: {reasons}. Check it and run "
                                "/draft resume again.",

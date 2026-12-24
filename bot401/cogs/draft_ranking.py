@@ -476,16 +476,15 @@ class RankingMixin:
         keys |= {f"new:{src[1]}" for ev in merges if ev["kind"] == "into_new" for src in ev["sources"]}   # gemeldet
         tag_of = {e["stfc_id"]: e["tag"] for e in known}
         holders = [x for x in (tag_of.get(ranking.get("qoda_a_id")), tag_of.get(ranking.get("qoda_b_id"))) if x]
-        kept = [e["tag"] for e in entries if e["tag"] not in lost]
-        remaining = [x for x in holders if x not in lost and x in kept[:values["qoda_top"]]]
-        want = len([x for x in (ranking.get("qoda_a_id"), ranking.get("qoda_b_id")) if x is not None]) \
-            if ranking.get("qoda_hand") else 2                       # wie start_plan_from (Review R9 H1)
-        pair = remaining[:want]
-        if len(remaining) < want:
-            pa, pb = sheets.qoda_proposal(await self.qoda_history(), kept, values["qoda_top"])
-            pool = remaining + [x for x in (pa, pb) if x and x not in remaining]
-            pair = sorted(pool[:want], key=kept.index)
-        pair = pair + [None, None]
+        # Review R12 M2: Reihenfolge und Qoda-Paar wie beim Start (apply_start_merges + start_qoda_pair)
+        after, _merged = _draft.apply_start_merges(entries, merges)
+        after = [e for e in after if e["tag"] not in set(gone)]
+        kept = [e["tag"] for e in after]
+        tag_by_id = {e["stfc_id"]: e["tag"] for e in after if e.get("stfc_id") is not None}
+        for e in after:                                 # Z übernimmt die Qoda-Rolle seiner Quellen (4.3)
+            for old_id in e.get("from_ids") or ():
+                tag_by_id.setdefault(old_id, e["tag"])
+        a, b = _draft.start_qoda_pair(ranking, kept, tag_by_id, values["qoda_top"], await self.qoda_history())
         return {"gone": gone, "merges": merges, "lost": lost, "keys": keys, "holders": holders,
-                "next_pair": (pair[0], pair[1])}
+                "next_pair": (a, b)}
 

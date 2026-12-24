@@ -536,7 +536,8 @@ class ResumeConfirmView(SafeView):
 
 class QodaKeepView(SafeView):
     """Review R10 H3 / R11 M3 [A-auto, Z26]: /draft resume in der Qoda-Phase ohne Pause - offene Antworten gelten erst
-    nach Rückfrage als „pass“ (wie nach Fristablauf, U6.1 [N]; Notausstieg bis zur Qoda-Frist 4.2), mit Admin-Log."""
+    nach Rückfrage als „pass“ (wie nach Fristablauf, U6.1 [N]; Notausstieg bis zur Qoda-Frist 4.2), mit Admin-Log.
+    Review R12 M1 [A-auto, Z39]: erst eine volle Zugzeit nach der Frage (Pausen zählen nicht, qoda_force_at)."""
 
     def __init__(self, cog: "DraftCog", draft_id: int, user_id: int):
         super().__init__(timeout=900)
@@ -824,6 +825,66 @@ def prune_ranking_by_id(entries: List[Tuple[str, Optional[int]]], live_by_id: Di
             slots.append((rank, tag, count))
             initial.append({"rank": rank, "tag": tag, "stfc_id": stfc_id})
     return slots, dropped, renamed, initial
+
+
+def apply_start_merges(entries: List[dict], merges: List[dict]) -> Tuple[List[dict], List[Tuple[str, str]]]:
+    """Fusionen vor dem Start auf die Ranking-Einträge anwenden (Review R12 M2: Start und Überwachung rechnen gleich).
+    X + Y: Y's Platz entfällt, X bekommt den höheren der beiden Plätze. X + Y -> Z (nur mit MERGE_NEW_AT_START): Z
+    bekommt den höchsten Platz der Quellen und merkt sie in `from_ids`, die anderen Plätze entfallen."""
+    out, merged = list(entries), []
+    for ev in merges:
+        if ev["kind"] == "into_new" and not MERGE_NEW_AT_START:
+            log.info("Fusion %s -> [%s] vor dem Start nur gemeldet (Schalter aus)",
+                     ", ".join(f"[{s[1]}]" for s in ev["sources"]), ev["target_tag"])
+            continue
+        if ev["kind"] == "into_new":
+            srcs = [e for e in out if e["tag"] in {s[1] for s in ev["sources"]}]
+            if len(srcs) < 2 or any(e.get("stfc_id") == ev["target_id"] for e in out):
+                continue
+            top = min(srcs, key=out.index)
+            out[out.index(top)] = {"rank": top["rank"], "tag": ev["target_tag"], "stfc_id": ev["target_id"],
+                                   "name": ev["target_tag"], "power": top.get("power", 0), "players": None,
+                                   "from_ids": [e.get("stfc_id") for e in srcs]}
+            out = [e for e in out if e not in srcs]
+            merged += [(e["tag"], ev["target_tag"]) for e in srcs]
+            continue
+        if ev["kind"] != "into_draft":
+            continue
+        src = next((e for e in out if e["tag"] == ev["src_tag"]), None)
+        dst = next((e for e in out if e["rank"] == ev["dst_rank"]), None)
+        if src is None or dst is None:
+            continue
+        i, j = out.index(src), out.index(dst)
+        if i < j:                                       # X übernimmt den höheren Platz von Y
+            out[i] = dst
+            del out[j]
+        else:
+            del out[i]
+        merged.append((src["tag"], dst["tag"]))
+    return out, merged
+
+
+def start_qoda_pair(ranking: dict, kept: List[str], tag_by_id: Dict[int, str], qoda_top: int,
+                    history: list) -> Tuple[Optional[str], Optional[str]]:
+    """Qoda A/B beim Start (2.3, 4.2) aus Hand-Wahl bzw. Vorschlag - von start_plan_from und der Überwachung
+    (check_frozen) gemeinsam genutzt (Review R12 M2). kept: Tags in Startreihenfolge, tag_by_id: stfc-ID -> Tag."""
+    a, b = tag_by_id.get(ranking.get("qoda_a_id")), tag_by_id.get(ranking.get("qoda_b_id"))
+    top = kept[:qoda_top]
+    remaining = list(dict.fromkeys(x for x in (a, b) if x in top))   # Review R11 M1: beide Halter -> Z nur einmal
+    both_in_one = a is not None and a == b
+    # Hand-Wahl (Review R9 H1): so viele Halter wie von Hand gesetzt - 0 = keine Qoda-Phase, 1 = ein Halter;
+    # ohne Hand-Wahl zwei aus dem Vorschlag
+    want = sum(1 for x in (ranking.get("qoda_a_id"), ranking.get("qoda_b_id")) if x is not None) \
+        if ranking.get("qoda_hand") else 2
+    pair = remaining[:want]                             # vollständige Hand-Wahl: A/B wie eingegeben
+    if len(remaining) < want:
+        pa, pb = sheets.qoda_proposal(history, kept, qoda_top)
+        remaining += [x for x in (pa, pb) if x and x not in remaining]
+        # aufgefüllt: A/B nach Rang (5.2.1); gingen beide Halter in Z auf, bleibt Z A und die nächste berechtigte
+        # wird B (4.3: Z übernimmt die Rolle von A, B gilt als weggefallen nach 4.2)
+        pair = remaining[:want] if both_in_one else sorted(remaining[:want], key=kept.index)
+    pair = pair + [None, None]
+    return pair[0], pair[1]
 
 
 def detect_merges(snapshots: Dict[int, dict], live_by_id: Dict[int, stfc.AllianceInfo],
@@ -1347,9 +1408,19 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
             return
         merged = dict(plan, **(await self.start_plan_from(interaction.guild, row)), begin_at=None, early=False,
                       rule_day=plan["draft_at"], ranking_id=row["id"],
-                      card_state=[row["qoda_hand"], row["qoda_a_id"], row["qoda_b_id"]])
+                      card_state=[row["qoda_hand"], row["qoda_a_id"], row["qoda_b_id"]],
+                      ranking_state=self.ranking_state(row),
+                      hours=self.frozen(row)[2].get("hours") or self.hours())   # Review R12 N3: eingefrorene Stunden
         await interaction.followup.send(fit_lines(self.preview_text(merged).split("\n")),
                                         view=StartView(self, interaction.user.id, merged), ephemeral=True)
+
+    @staticmethod
+    def ranking_state(row: Optional[dict]) -> Optional[list]:
+        """Stand des Ranking-Datensatzes für die Start-Vorschau (Review R12 N2): neu eingefroren oder per Apply now
+        geänderte Werte -> die Vorschau ist veraltet."""
+        if not row:
+            return None
+        return [row.get("status"), row.get("taken_at"), row.get("entries"), row.get("rule_values"), row.get("excluded")]
 
     def plan_text(self, plan: dict, row: Optional[dict] = None) -> str:
         frozen = row is not None and row.get("status") == "frozen"
@@ -1456,24 +1527,9 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
             for old_id in e.get("from_ids") or ():
                 if e.get("stfc_id") in tag_by_id and old_id not in tag_by_id:
                     tag_by_id[old_id] = tag_by_id[e["stfc_id"]]
-        a, b = tag_by_id.get(ranking.get("qoda_a_id")), tag_by_id.get(ranking.get("qoda_b_id"))
-        top = kept[:values["qoda_top"]]
-        remaining = list(dict.fromkeys(x for x in (a, b) if x in top))   # Review R11 M1: beide Halter -> Z nur einmal
-        both_in_one = a is not None and a == b
-        # Hand-Wahl (Review R9 H1): so viele Halter wie von Hand gesetzt - 0 = keine Qoda-Phase, 1 = ein Halter;
-        # ohne Hand-Wahl zwei aus dem Vorschlag
-        want = sum(1 for x in (ranking.get("qoda_a_id"), ranking.get("qoda_b_id")) if x is not None) \
-            if ranking.get("qoda_hand") else 2
-        pair = remaining[:want]                       # vollständige Hand-Wahl: A/B wie eingegeben
-        if len(remaining) < want:
-            history = [row for row in await self.qoda_history()       # Neustart: eigene Season-Zeile nicht zählen
-                       if exclude_season is None or str(row[0]).strip() != str(exclude_season).strip()]
-            pa, pb = sheets.qoda_proposal(history, kept, values["qoda_top"])
-            remaining += [x for x in (pa, pb) if x and x not in remaining]
-            # aufgefüllt: A/B nach Rang (5.2.1); gingen beide Halter in Z auf, bleibt Z A und die nächste berechtigte
-            # wird B (4.3: Z übernimmt die Rolle von A, B gilt als weggefallen nach 4.2)
-            pair = remaining[:want] if both_in_one else sorted(remaining[:want], key=kept.index)
-        a, b = (pair + [None, None])[0], (pair + [None, None])[1]
+        history = [row for row in await self.qoda_history()       # Neustart: eigene Season-Zeile nicht zählen
+                   if exclude_season is None or str(row[0]).strip() != str(exclude_season).strip()]
+        a, b = start_qoda_pair(ranking, kept, tag_by_id, values["qoda_top"], history)
         hand = [tag_by_id.get(x) for x in (ranking.get("qoda_a_id"), ranking.get("qoda_b_id")) if x is not None]
         replaced = bool(ranking.get("qoda_hand")) and sorted(x for x in (a, b) if x) != sorted({x for x in hand if x})
         return {"slots": slots, "dropped": dropped, "renamed": renamed, "initial_ranking": initial, "a": a, "b": b,
@@ -1481,43 +1537,11 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
 
     async def merge_before_start(self, ranking: dict, entries: List[dict]) -> Tuple[List[dict], List[Tuple[str, str]]]:
         """Fusion zwischen Ranking und Start (4.3, R8/F2 [A-auto]): mit denselben Kriterien wie im Draft (Y fehlt oder
-        ≤ 5 Mitglieder, ≥ 60 % seiner Mitglieder laut Datensatz bei X). Y's Platz entfällt, X bekommt den höheren der
-        beiden Plätze. Fusion in eine neue Allianz (X + Y -> Z, Review R10 M3, 4.3 [N, U2]): Z bekommt den höchsten
-        Platz der Quellen und übernimmt deren Qoda-Rolle (`from_ids`), die anderen Plätze entfallen."""
+        ≤ 5 Mitglieder, ≥ 60 % seiner Mitglieder laut Datensatz bei X) - Wirkung siehe apply_start_merges."""
         result = await self.check_frozen(ranking)
         if result is None:
             return entries, []
-        out, merged = list(entries), []
-        for ev in result["merges"]:
-            if ev["kind"] == "into_new" and not MERGE_NEW_AT_START:
-                merged_new = ", ".join(f"[{s[1]}]" for s in ev["sources"])
-                log.info("Fusion %s -> [%s] vor dem Start nur gemeldet (Schalter aus)", merged_new, ev["target_tag"])
-                continue
-            if ev["kind"] == "into_new":
-                srcs = [e for e in out if e["tag"] in {s[1] for s in ev["sources"]}]
-                if len(srcs) < 2 or any(e.get("stfc_id") == ev["target_id"] for e in out):
-                    continue
-                top = min(srcs, key=out.index)
-                out[out.index(top)] = {"rank": top["rank"], "tag": ev["target_tag"], "stfc_id": ev["target_id"],
-                                       "name": ev["target_tag"], "power": top.get("power", 0), "players": None,
-                                       "from_ids": [e.get("stfc_id") for e in srcs]}
-                out = [e for e in out if e not in srcs]
-                merged += [(e["tag"], ev["target_tag"]) for e in srcs]
-                continue
-            if ev["kind"] != "into_draft":
-                continue
-            src = next((e for e in out if e["tag"] == ev["src_tag"]), None)
-            dst = next((e for e in out if e["rank"] == ev["dst_rank"]), None)
-            if src is None or dst is None:
-                continue
-            i, j = out.index(src), out.index(dst)
-            if i < j:                                   # X übernimmt den höheren Platz von Y
-                out[i] = dst
-                del out[j]
-            else:
-                del out[i]
-            merged.append((src["tag"], dst["tag"]))
-        return out, merged
+        return apply_start_merges(entries, result["merges"])
 
     async def sheet_ranking(self) -> Tuple[Optional[List[tuple]], str]:
         """Ranking im Blatt Territory Draft, sofern es eins ist (kein Draft-Stand: Wahlen/Status) -> (Liste, Fehler)."""
@@ -2453,7 +2477,7 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
         lines = notes.strip("\n") + "\n\n" + lines if notes else lines
         return t("draft_preview", season=plan["season"], start=f"<t:{int(plan['season_at'])}:F>",
                  map=self.map.season if self.map else "?", lines=lines, a=plan["a"] or "–", b=plan["b"] or "–",
-                 hours=self.hours(), go=go, early=early)   # gekürzt wird beim Senden mit fit_lines (ganze Zeilen)
+                 hours=plan.get("hours") or self.hours(), go=go, early=early)   # gekürzt wird beim Senden mit fit_lines (ganze Zeilen)
 
     @staticmethod
     def busy_text(draft: dict) -> str:
@@ -2472,6 +2496,11 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
                 return
             if plan.get("ranking_id") and not plan["begin_at"] and (row := await db.get_ranking(plan["ranking_id"])):
                 row = await self.close_qoda_card(guild, row, "rank_card_started")   # zuerst schließen, dann lesen
+                state = plan.get("ranking_state")
+                if row and state is not None and self.ranking_state(row) != list(state):
+                    await self.post_qoda_card(guild, row, reason="rank_card_superseded")
+                    await interaction.followup.send(t("draft_ranking_changed_preview"), ephemeral=True)
+                    return
                 seen = plan.get("card_state")
                 if row and not plan.get("qoda_hand") and seen is not None and \
                         [row["qoda_hand"], row["qoda_a_id"], row["qoda_b_id"]] != list(seen):
@@ -2698,6 +2727,10 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
         at = time.time() + STFC_RETRY
         if not await db.update_draft(draft["id"], only_if={"status": "launching"}, status="scheduled", begin_at=at):
             return False
+        # Review R12 N4: wer jetzt wieder da ist, braucht beim nächsten Fehlen wieder eine zweite Bestätigung
+        present = {tag for _r, tag, _c in plan["slots"]} | {i.get("tag") for i in plan.get("initial_ranking") or ()}
+        present |= {old for old, _new in plan.get("renamed") or ()}
+        seen = {k for k in seen if not (k.startswith("gone:") and k[5:] in present)}
         await db.update_ranking(ranking["id"], monitor_seen=json.dumps(sorted(seen | {f"gone:{x}" for x in new})))
         await self._admin(guild, t("rank_log_start_recheck", season=draft["season"], when=f"<t:{int(at)}:t>",
                                    tags=", ".join(f"[{x}]" for x in new)), ping=True)
@@ -2885,8 +2918,10 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
                  ping=" ".join(f"<@{u}>" for u in ping))
         msg = await channel.send(text, view=view,
                                  allowed_mentions=discord.AllowedMentions(everyone=False, roles=False, users=[discord.Object(u) for u in ping]))
+        hours = (await self.draft_values(draft)).get("hours") or self.hours()   # Z39: eine Zugzeit (eingefroren)
         await db.update_draft(draft["id"], qoda_message_id=msg.id,
-                              qoda_remind_at=time.time() + self.remind_hours() * HOUR)
+                              qoda_remind_at=time.time() + self.remind_hours() * HOUR,
+                              qoda_force_at=time.time() + float(hours) * HOUR)
 
     async def qoda_answer(self, interaction: discord.Interaction, draft_id: int, side: str, act: str):
         draft = await db.get_draft(draft_id)
@@ -3574,6 +3609,10 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
             if draft is None:
                 return
             if draft["status"] == "qoda":                 # nicht pausiert: Notausstieg nur nach Rückfrage (Z26)
+                if (draft.get("qoda_force_at") or 0) > time.time():   # Z39: erst nach einer vollen Zugzeit
+                    await interaction.response.send_message(
+                        t("draft_resume_qoda_wait", when=f"<t:{int(draft['qoda_force_at'])}:F>"), ephemeral=True)
+                    return
                 await interaction.response.send_message(t("draft_resume_qoda_confirm"),
                                                         view=QodaKeepView(self, draft["id"], interaction.user.id),
                                                         ephemeral=True)
@@ -3586,8 +3625,13 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
                         t("draft_resume_confirm", reasons=", ".join(others)),
                         view=ResumeConfirmView(self, draft["id"], interaction.user.id, shown), ephemeral=True)
                     return
-                if not (await db.unpause_draft(draft["id"], ["manual"]) or {}).get("resumed"):
-                    await interaction.response.send_message(t("draft_not_paused"), ephemeral=True)
+                result = await db.unpause_draft(draft["id"], ["manual"]) or {}
+                if not result.get("resumed"):
+                    if result.get("left"):            # Review R12 N5: inzwischen kam ein anderer Grund dazu
+                        await interaction.response.send_message(
+                            t("draft_resume_new_reason", reasons=", ".join(result["left"])), ephemeral=True)
+                    else:
+                        await interaction.response.send_message(t("draft_not_paused"), ephemeral=True)
                     return
             else:
                 await interaction.response.send_message(t("draft_not_paused"), ephemeral=True)
@@ -3629,8 +3673,13 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
             draft = await db.get_draft(draft_id)
             fields = {f"{side}_choice": "pass" for side in ("a", "b")
                       if draft is not None and draft[f"{side}_choice"] == "pending"}
-            ok = draft is not None and draft["status"] == "qoda" and \
+            early = draft is not None and (draft.get("qoda_force_at") or 0) > time.time()    # Z39
+            ok = draft is not None and draft["status"] == "qoda" and not early and \
                 await db.update_draft(draft_id, only_if={"status": "qoda"}, status="running", **fields)
+        if early and draft["status"] == "qoda":
+            await interaction.response.edit_message(
+                content=t("draft_resume_qoda_wait", when=f"<t:{int(draft['qoda_force_at'])}:F>"), view=None)
+            return
         if not ok:
             await interaction.response.edit_message(content=t("card_state_changed"), view=None)
             return
