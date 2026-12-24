@@ -13,6 +13,18 @@ from bot401 import rule_values as rv
 
 SEASON_HOUR, DRAFT_HOUR, RANKING_HOUR = 20, 12, 13   # UTC (Nutzer 2026-12-12 / 2026-12-14)
 RANKING_DAYS = 14                                     # Regel 2.2.2 (fest im Code, 2.1)
+CARD_HOURS = 8                                        # F7/X14: Frist einer Admin-Karte mit Vorschlag
+
+
+def card_deadline(posted: float, hours: int = CARD_HOURS) -> float:
+    """F7/X14 [N]: Frist einer Admin-Karte - `hours` ab dem Posten, das Ende auf das nächste 06:00 bzw. 18:00 UTC
+    aufgerundet (genau 06:00/18:00 bleibt)."""
+    end = dt.datetime.fromtimestamp(posted + hours * 3600, dt.timezone.utc)
+    for hour in (6, 18):
+        cand = end.replace(hour=hour, minute=0, second=0, microsecond=0)
+        if cand >= end:
+            return cand.timestamp()
+    return (end.replace(hour=6, minute=0, second=0, microsecond=0) + dt.timedelta(days=1)).timestamp()
 RESERVE = 25                                          # je Rang Kürzel + stfc.pro-ID bis Rang 25 (3.4)
 
 

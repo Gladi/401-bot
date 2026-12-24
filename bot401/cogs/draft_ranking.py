@@ -178,7 +178,8 @@ class RankingMixin:
             return []
 
     async def freeze_season(self, guild: discord.Guild, ranking: dict, source: str,
-                            by: Optional[int] = None, found: Optional[dict] = None) -> Optional[dict]:
+                            by: Optional[int] = None, found: Optional[dict] = None,
+                            force: bool = False) -> Optional[dict]:
         """Friert das Ranking dieser Season ein. None = stfc.pro nicht erreichbar (nichts geändert).
         source: auto (Termin), late (beim Planen nachgezogen), manual (/draft ranking), sheet (Rückfall)."""
         rename_cog = self.bot.get_cog("RenameCog")
@@ -216,19 +217,31 @@ class RankingMixin:
         # und ein einzelner Halter sind eigene Hand-Wahlen (Review R9 H1)
         holders = [x for x in (ranking.get("qoda_a_id"), ranking.get("qoda_b_id")) if x is not None]
         kept = hand and all(tag_of.get(x) in top for x in holders)
+        # X14 [N] (wie W9 beim Neustart): fällt genau eine der beiden Hand-Allianzen aus den Top N, bleibt die andere;
+        # die zweite Rolle kommt aus dem Vorschlag, Karte mit Frist, ein Start in dieser Frist wartet auf sie
+        partly = hand and not kept and not force and len(holders) == 2 and \
+            sum(1 for x in holders if tag_of.get(x) in top) == 1
+        now = time.time()
+        wait_until = None
         if kept:
             qa, qb = ranking["qoda_a_id"], ranking["qoda_b_id"]
+        elif partly:
+            from bot401.cogs.draft import start_qoda_pair
+            pa, pb = start_qoda_pair(ranking, [e["tag"] for e in entries], tag_of, values["qoda_top"],
+                                     await self.qoda_history())
+            qa, qb = id_of.get(pa), id_of.get(pb)
+            wait_until = rk.card_deadline(now)
         else:
             a, b = sheets.qoda_proposal(await self.qoda_history(), [e["tag"] for e in entries], values["qoda_top"])
             qa, qb = id_of.get(a), id_of.get(b)
-        now = time.time()
         ok = await db.freeze_ranking(
-            ranking["id"], None, planned_only=source == "auto", taken_at=now,
+            ranking["id"], None, planned_only=source == "auto", force=force, taken_at=now,
             monitor_at=None, monitor_pre=0, monitor_seen="[]",           # Review R9 N5: Prüfzustand neu
             source=source, entries=json.dumps(entries),
             rosters=json.dumps({str(k): sorted(v) for k, v in rosters.items()}), missing_rosters=json.dumps(missing),
             rule_values=json.dumps(values), value_sources=json.dumps(sources), qoda_a_id=qa, qoda_b_id=qb,
-            qoda_hand=1 if kept else 0, qoda_by=ranking.get("qoda_by") if kept else None)
+            qoda_hand=1 if kept or partly else 0, qoda_by=ranking.get("qoda_by") if kept or partly else None,
+            qoda_wait_until=wait_until)
         if not ok:
             return None
         fresh = await db.get_ranking(ranking["id"])
@@ -238,7 +251,15 @@ class RankingMixin:
                  t("rank_log_values", bands=rv.fmt("bands", values["bands"]), tier=rv.fmt("min_tier", values["min_tier"]),
                    hours=values["hours"]),
                  t("rank_log_qoda", a=tag_of.get(qa) or "–", b=tag_of.get(qb) or "–")]
-        if hand and not kept:
+        hint = ""
+        if partly:
+            stay = next(tag_of[x] for x in holders if tag_of.get(x) in top)
+            gone = next((tag_of.get(x) or "?") for x in holders if tag_of.get(x) not in top)
+            other = next((tag_of.get(x) for x in (qa, qb) if x is not None and tag_of.get(x) != stay), None) or "–"
+            hint = t("rank_card_partly", gone=gone, stay=stay, other=other, until=f"<t:{int(wait_until)}:F>")
+            lines.append(t("rank_log_hand_partly", gone=gone, stay=stay, other=other,
+                           until=f"<t:{int(wait_until)}:F>"))
+        elif hand and not kept:
             lines.append(t("rank_log_hand_dropped"))
         if missing:
             lines.append(t("rank_log_missing_rosters", tags=", ".join(f"[{x}]" for x in missing)))
@@ -249,7 +270,8 @@ class RankingMixin:
             lines.append(t("rank_log_late"))
         lines += notes
         await self._admin(guild, "\n".join(lines))
-        await self.post_qoda_card(guild, fresh)
+        if not force:                                       # nach dem Start keine Karte „Change Qoda“ (gilt bis zum Start)
+            await self.post_qoda_card(guild, fresh, hint=hint)
         return fresh
 
     # ---------- Admin-Karte „Change Qoda“ (2.3, U4/U4.1, W10) ----------
@@ -354,6 +376,9 @@ class RankingMixin:
                                                                  description=self.qoda_card_text(fresh)))
         await self._admin(interaction.guild, t("rank_log_qoda_hand", season=row["season"], a=a or "–", b=b or "–",
                                                user=interaction.user.mention))
+        if row.get("qoda_wait_until") and await db.update_ranking(
+                ranking_id, only_if={"qoda_wait_until": row["qoda_wait_until"]}, qoda_wait_until=None):
+            await db.wake_waiting_start(ranking_id, time.time())     # X14: wartender Start geht gleich los
 
     async def _show_ranking_in_sheet(self, entries: List[dict], bands: List[List[int]]):
         client = getattr(self.sheet, "client", None) if self.sheet else None

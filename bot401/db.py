@@ -221,7 +221,8 @@ def _async(fn):
 MIGRATIONS = {                                           # neue Spalten in vorhandenen Tabellen
     "rankings": {"monitor_at": "REAL", "monitor_pre": "INTEGER NOT NULL DEFAULT 0",   # W2: Überwachung bis zum Start
                  "monitor_seen": "TEXT NOT NULL DEFAULT '[]'", "cache_offer_id": "INTEGER",   # X12: Karte
-                 "cache_offered_at": "REAL"},
+                 "cache_offered_at": "REAL",
+                 "qoda_wait_until": "REAL"},           # X14: Start wartet bis dahin auf die Karte „Change Qoda“
     "members": {"missing_since": "REAL", "verified_by": "INTEGER",
                 "pronouns": "TEXT"},                                # she/her, he/him, they/them, any (To-do 4)
     "verifications": {"kind": "TEXT NOT NULL DEFAULT 'verify'",       # verify / name (manuelle Prüfung)
@@ -2428,7 +2429,7 @@ def stfc_snapshot_sync(server: int) -> Optional[dict]:
 RANKING_FIELDS = {"season", "season_start", "ranking_at", "draft_at", "status", "taken_at", "source", "entries",
                   "rosters", "missing_rosters", "rule_values", "value_sources", "qoda_a_id", "qoda_b_id", "qoda_hand",
                   "qoda_by", "excluded", "delayed_since", "delay_pinged_at", "card_message_id", "monitor_at",
-                  "monitor_pre", "monitor_seen", "cache_offer_id", "cache_offered_at"}
+                  "monitor_pre", "monitor_seen", "cache_offer_id", "cache_offered_at", "qoda_wait_until"}
 RANKING_OPEN = ("planned", "frozen")
 
 
@@ -2493,6 +2494,14 @@ def update_ranking_sync(ranking_id: int, only_if: Optional[dict] = None, **field
                             (*fields.values(), *args)).rowcount > 0
 
 
+def wake_waiting_start_sync(ranking_id: int, now: float) -> bool:
+    """X14: Karte beantwortet - ein Start, der auf sie wartet (Draftstart schon vorbei), gleich fällig machen."""
+    with _conn() as conn:
+        return conn.execute("UPDATE drafts SET begin_at = ? WHERE ranking_id = ? AND status = 'scheduled' AND "
+                            "begin_at > ? AND EXISTS (SELECT 1 FROM rankings r WHERE r.id = drafts.ranking_id AND "
+                            "r.draft_at IS NOT NULL AND r.draft_at <= ?)", (now, ranking_id, now, now)).rowcount > 0
+
+
 def close_past_rankings_sync(guild_id: int, now: float, grace: float = 86400) -> int:
     """Review R9 N1: Datensätze einen Tag nach dem Season-Start schließen - eingefroren -> used, nie eingefroren ->
     expired. Sonst wächst die Liste der offenen Datensätze je Season, und `/draft ranking` griffe eine alte."""
@@ -2504,14 +2513,19 @@ def close_past_rankings_sync(guild_id: int, now: float, grace: float = 86400) ->
         return a + b
 
 
-def freeze_ranking_sync(ranking_id: int, replace_of: Optional[int], planned_only: bool = False, **fields) -> bool:
-    """Einfrieren in einer Transaktion: der Datensatz wird frozen, ein älterer derselben Season (replace_of) replaced."""
+def freeze_ranking_sync(ranking_id: int, replace_of: Optional[int], planned_only: bool = False, force: bool = False,
+                        **fields) -> bool:
+    """Einfrieren in einer Transaktion: der Datensatz wird frozen, ein älterer derselben Season (replace_of) replaced.
+    force: Notausgang `/draft ranking force` - auch nach dem ersten Start (gilt erst für einen Neustart)."""
     bad = set(fields) - RANKING_FIELDS
     if bad:
         raise ValueError(bad)
     fields["status"] = "frozen"
     with _conn() as conn:
         conn.execute("BEGIN IMMEDIATE")
+        if force:
+            return conn.execute(f"UPDATE rankings SET {', '.join(f'{k} = ?' for k in fields)} WHERE id = ? AND "
+                                "status IN ('frozen', 'used')", (*fields.values(), ranking_id)).rowcount > 0
         states = "('planned')" if planned_only else "('planned', 'frozen')"   # Takt überschreibt nie ein Einfrieren
         # Review R10 N3: nie, wenn ein Draft aus diesem Datensatz schon begonnen hat (Start im selben Moment)
         ok = conn.execute(f"UPDATE rankings SET {', '.join(f'{k} = ?' for k in fields)} WHERE id = ? AND status IN "
@@ -2574,6 +2588,7 @@ stfc_snapshot = _async(stfc_snapshot_sync)
 create_ranking = _async(create_ranking_sync)
 get_ranking = _async(get_ranking_sync)
 close_past_rankings = _async(close_past_rankings_sync)
+wake_waiting_start = _async(wake_waiting_start_sync)
 season_ranking = _async(season_ranking_sync)
 frozen_season_ranking = _async(frozen_season_ranking_sync)
 rankings_of = _async(rankings_of_sync)

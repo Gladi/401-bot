@@ -173,13 +173,5 @@ class ReminderChannelTests(unittest.TestCase):
         self.assertFalse(old.messages[31]["alive"])
 
 
-class ShortListTests(unittest.TestCase):
-    def test_long_lists_are_cut_inside_the_line(self):
-        from bot401.cogs import draft
-        text = draft.short_list([f"[T{i}]" for i in range(100)])
-        self.assertTrue(text.endswith("… and 70 more"))
-        self.assertIn("[T29]", text)
-
-
 if __name__ == "__main__":
     unittest.main()

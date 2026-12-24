@@ -1,6 +1,7 @@
 """Entscheidungen aus den Durchgängen mit dem Nutzer (2026-12-24): F10, F9, F14, F15, Z50, Y14, Notausgang, X14, F2,
 Z42, U9, F12, Y7b/X19, G2."""
 import asyncio
+import datetime as dt
 import time
 import unittest
 from unittest.mock import AsyncMock, MagicMock
@@ -205,6 +206,131 @@ class AnnouncementRetryTests(Base):
         rows = db.due_announcements_sync(24405, time.time() + 10 ** 6)
         self.assertEqual([r["kind"] for r in rows], ["qoda"])
         self.assertTrue(any("Qoda answer is saved" in x.args[1] for x in c._admin.await_args_list))
+
+
+class PreviewSplitTests(Base):
+    """Y14: lange Start-Vorschau auf mehrere Nachrichten verteilen, Knöpfe an der letzten."""
+
+    def plan(self, n_dropped):
+        from _draftcog import make_cog
+        c = make_cog(map=MagicMock(season="13.1"))
+        return c, {"slots": [(r, f"T{r:02d}", 2) for r in range(1, 19)], "begin_at": None, "early": False,
+                   "season": "15", "season_at": time.time(), "a": "T01", "b": "T02", "rule_day": time.time(),
+                   "dropped": [f"GONE{i:03d}LONGNAME" for i in range(n_dropped)], "hours": 16}
+
+    def test_short_preview_stays_one_message(self):
+        c, plan = self.plan(1)
+        self.assertEqual(c.preview_messages(plan), [c.preview_text(plan)])
+
+    def test_long_preview_is_split_without_losing_lines(self):
+        c, plan = self.plan(30)
+        plan["renamed"] = [(f"OLD{i:03d}XXXXXXXXXXXXXXXXXXXX", f"NEW{i:03d}YYYYYYYYYYYYYYYYYYYYYYYYYYYY")
+                           for i in range(60)]
+        msgs = c.preview_messages(plan)
+        self.assertGreater(len(msgs), 1)
+        self.assertTrue(all(len(m) <= 2000 for m in msgs))
+        self.assertIn("**Qoda:**", msgs[-1])
+        self.assertIn("Click **Start**", msgs[-1])
+        self.assertIn(f"part {len(msgs)} of {len(msgs)}", msgs[-1])
+        joined = "\n".join(msgs)
+        for needle in ("T18", "GONE029LONGNAME", "[OLD059XXXXXXXXXXXXXXXXXXXX]→[NEW059YYYYYYYYYYYYYYYYYYYYYYYYYYYY]"):
+            self.assertIn(needle, joined)
+        self.assertNotIn("more", joined)
+        self.assertLess(joined.index("GONE000LONGNAME"), joined.index("T01"))   # Hinweise vor der Rangliste
+
+class ForceRankingTests(Base):
+    """Notausgang `/draft ranking force`: doppelte Rückfrage, friert nach dem Start neu ein, lautes Admin-Log."""
+
+    def test_force_after_the_start(self):
+        c = cog(live())
+        rid = frozen_ranking(24501, c)
+        did = db.create_draft_sync(24501, "15", rk.when_of(db.get_ranking_sync(rid)["season_start"]), [(1, "A0", 5)],
+                                   ranking_id=rid)
+        db.update_draft_sync(did, status="running")
+        before = db.get_ranking_sync(rid)["taken_at"]
+        i = inter(24501)
+        asyncio.run(c.ranking.callback(c, i, "", "15"))                       # ohne force: gesperrt
+        self.assertIn("emergency exit for a restart", i.followup.send.await_args.args[0])
+        asyncio.run(c.ranking.callback(c, i, "", "15", True))
+        view = i.followup.send.await_args.kwargs["view"]
+        self.assertIsInstance(view, draft_mod.ForceRankingView)
+        click = MagicMock(user=i.user, guild=i.guild, guild_id=24501)
+        click.response.edit_message, click.followup.send = AsyncMock(), AsyncMock()
+        asyncio.run(view.go.callback(click))
+        second = click.response.edit_message.await_args.kwargs["view"]
+        self.assertEqual(db.get_ranking_sync(rid)["taken_at"], before)       # erst nach dem zweiten Klick
+        c.post_qoda_card = AsyncMock()
+        time.sleep(0.01)
+        from test_draft_ranking_schedule import forums
+        with forums():
+            asyncio.run(second.go.callback(click))
+        row = db.get_ranking_sync(rid)
+        self.assertGreater(row["taken_at"], before)
+        self.assertEqual((row["status"], row["source"]), ("frozen", "forced"))
+        c.post_qoda_card.assert_not_awaited()                                  # keine „Change Qoda“-Karte nach dem Start
+        self.assertEqual(c._admin.await_args.kwargs.get("ping"), True)
+        self.assertIn("emergency exit", c._admin.await_args.args[1])
+        self.assertEqual(db.get_draft_sync(did)["status"], "running")          # laufender Draft unverändert
+
+
+class PartlyHandQodaTests(Base):
+    """X14: Neu-Einfrieren verliert eine Hand-Qoda-Allianz - die andere bleibt, Vorschlag + Karte mit Frist, der
+    Start wartet auf die Karte."""
+
+    def test_card_deadline_rounds_up_to_6_or_18(self):
+        at = lambda h, d=10: dt.datetime(2027, 1, d, h, tzinfo=dt.timezone.utc).timestamp()   # noqa: E731
+        self.assertEqual(rk.card_deadline(at(1)), at(18))           # 09:00 -> 18:00
+        self.assertEqual(rk.card_deadline(at(11)), at(6, 11))       # 19:00 -> 06:00 am nächsten Tag
+        self.assertEqual(rk.card_deadline(at(22)), at(6, 11))       # genau 06:00 bleibt
+        self.assertEqual(rk.card_deadline(at(10)), at(18))          # genau 18:00 bleibt
+
+    def refreeze(self, gid):
+        c = cog(live())
+        rid = frozen_ranking(gid, c)
+        db.update_ranking_sync(rid, qoda_a_id=600, qoda_b_id=601, qoda_hand=1, qoda_by=7)
+        moved = live()
+        moved["A1"].power = 1                                        # A1 fällt aus den Top 6
+        c.bot.get_cog("RenameCog").pro.alliances = AsyncMock(return_value=moved)
+        from test_draft_ranking_schedule import forums
+        with forums():
+            asyncio.run(c.freeze_season(MagicMock(id=gid), db.get_ranking_sync(rid), "manual", by=9))
+        return c, rid
+
+    def test_the_other_hand_alliance_stays_with_a_proposal(self):
+        c, rid = self.refreeze(24601)
+        row = db.get_ranking_sync(rid)
+        self.assertEqual(row["qoda_hand"], 1)
+        self.assertIn(600, (row["qoda_a_id"], row["qoda_b_id"]))
+        self.assertNotIn(601, (row["qoda_a_id"], row["qoda_b_id"]))
+        self.assertIsNotNone(row["qoda_b_id"])
+        self.assertAlmostEqual(row["qoda_wait_until"], rk.card_deadline(row["taken_at"]), delta=5)
+        self.assertIn("only partly fits", c._admin.await_args.args[1])
+
+    def test_start_waits_for_the_card_then_the_proposal_applies(self):
+        c, rid = self.refreeze(24602)
+        db.update_ranking_sync(rid, card_message_id=4242)
+        until = db.get_ranking_sync(rid)["qoda_wait_until"]
+        did = db.create_draft_sync(24602, "15", "202701212000", [], begin_at=time.time() - 60, ranking_id=rid)
+        c.kickoff, c.reset_channels = AsyncMock(), AsyncMock(return_value=[])
+        c.load_map = AsyncMock(return_value=MagicMock())
+        c.close_qoda_card = AsyncMock(side_effect=lambda _g, r, _why: r)
+        asyncio.run(c.launch(MagicMock(id=24602), db.get_draft_sync(did)))
+        d = db.get_draft_sync(did)
+        self.assertEqual((d["status"], d["begin_at"]), ("scheduled", until))
+        self.assertTrue(c._admin.await_args.kwargs.get("ping"))
+        c.kickoff.assert_not_awaited()
+        db.update_ranking_sync(rid, qoda_wait_until=time.time() - 1)  # Frist vorbei, keine Antwort
+        asyncio.run(c.launch(MagicMock(id=24602), db.get_draft_sync(did)))
+        c.kickoff.assert_awaited_once()
+        self.assertIsNone(db.get_ranking_sync(rid)["qoda_wait_until"])
+        self.assertTrue(any("the proposal applies" in x.args[1] for x in c._admin.await_args_list))
+
+    def test_an_answer_wakes_a_waiting_start(self):
+        c, rid = self.refreeze(24603)
+        db.update_ranking_sync(rid, draft_at=time.time() - 3600)
+        did = db.create_draft_sync(24603, "15", "202701212000", [], begin_at=time.time() + 5000, ranking_id=rid)
+        self.assertTrue(db.wake_waiting_start_sync(rid, time.time()))
+        self.assertLessEqual(db.get_draft_sync(did)["begin_at"], time.time())
 
 
 if __name__ == "__main__":

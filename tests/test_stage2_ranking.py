@@ -88,6 +88,12 @@ class FreezeTests(unittest.TestCase):
         self.assertIn("later than 14 days", c._admin.await_args.args[1])
         db.update_ranking_sync(rid, qoda_a_id=502, qoda_b_id=507, qoda_hand=1)   # A7 = Rang 8, nicht in den Top 6
         r = self.run_freeze(c, rid, "manual")
+        # X14 [N, 2026-12-24] statt W10: A2 bleibt, die zweite Rolle aus dem Vorschlag, A/B nach Rang, Karte mit Frist
+        self.assertEqual((r["qoda_a_id"], r["qoda_b_id"], r["qoda_hand"]), (500, 502, 1))
+        self.assertIsNotNone(r["qoda_wait_until"])
+        self.assertIn("only partly fits", c._admin.await_args.args[1])
+        db.update_ranking_sync(rid, qoda_a_id=506, qoda_b_id=507, qoda_hand=1)   # beide raus: Vorschlag (W10)
+        r = self.run_freeze(c, rid, "manual")
         self.assertEqual((r["qoda_a_id"], r["qoda_b_id"], r["qoda_hand"]), (500, 501, 0))
         self.assertIn("no longer fits", c._admin.await_args.args[1])
 

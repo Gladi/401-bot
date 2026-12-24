@@ -271,13 +271,6 @@ WAIT_MIN_WINDOW = 6 * 3600          # Review R10 N1: mindestens 6 h Versuche, au
 CACHE_OFFER_AFTER = 24 * 3600      # X12: Karte „Use cached stfc.pro data“ nach 24 h Ranking-Verzug
 
 
-def short_list(items: List[str], limit: int = 30) -> str:
-    """Liste in einer Zeile, bei Überlänge innerhalb gekürzt („… and N more“) statt ganz zu verschwinden (R8)."""
-    if len(items) <= limit:
-        return ", ".join(items)
-    return ", ".join(items[:limit]) + " " + t("list_more", n=len(items) - limit)
-
-
 def parse_day(text: str) -> dt.date:
     """Datum ohne Uhrzeit: "2026-12-24" oder "24.12.2026"."""
     text = text.strip()
@@ -561,6 +554,34 @@ class LateStartConfirmView(SafeView):
         await interaction.response.edit_message(content="👍", view=None)
 
 
+class ForceRankingView(SafeView):
+    """Notausgang `/draft ranking force` [N]: doppelte Rückfrage, dann neu einfrieren (gilt erst für einen Neustart)."""
+
+    def __init__(self, cog: "DraftCog", user_id: int, ranking_id: int, step: int = 1):
+        super().__init__(timeout=900)
+        self.cog, self.user_id, self.ranking_id, self.step = cog, user_id, ranking_id, step
+        if step == 2:
+            self.go.label = "Yes, freeze again now"
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        return await still_admin(interaction, self.user_id)
+
+    @discord.ui.button(label="Freeze again (emergency)", style=discord.ButtonStyle.danger)
+    async def go(self, interaction: discord.Interaction, button: discord.ui.Button):
+        self.stop()
+        if self.step == 1:
+            await interaction.response.edit_message(content=t("rank_force_confirm2"),
+                                                    view=ForceRankingView(self.cog, self.user_id, self.ranking_id, 2))
+            return
+        await interaction.response.edit_message(view=None)
+        await self.cog.force_refreeze(interaction, self.ranking_id)
+
+    @discord.ui.button(label="Cancel", style=discord.ButtonStyle.secondary)
+    async def keep(self, interaction: discord.Interaction, button: discord.ui.Button):
+        self.stop()
+        await interaction.response.edit_message(content="👍", view=None)
+
+
 class ResumeConfirmView(SafeView):
     """/draft resume bei offenen Karten-Gründen (help, unknown_check ...): erst nach Rückfrage, dann alle Gründe weg."""
 
@@ -635,8 +656,8 @@ class QodaModal(discord.ui.Modal, title="Change Qoda"):
                 t("rank_qoda_not_top", tag=far[0], top=top) if far else t("draft_qoda_same"), ephemeral=True)
             return
         self.view.plan.update(a=a, b=b, qoda_hand=True, qoda_by=interaction.user.id)
-        await interaction.response.edit_message(content=fit_lines(self.view.cog.preview_text(self.view.plan).split("\n")),
-                                                view=self.view)
+        await interaction.response.edit_message(content=self.view.cog.preview_messages(self.view.plan)[-1],
+                                                view=self.view)     # Y14: die Knöpfe hängen an der letzten Nachricht
 
 
 class PlanView(SafeView):
@@ -1337,9 +1358,13 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
     # ---------- Ranking-Datensatz: /draft ranking, Planung, Termine (2.3) ----------
     @app_commands.command(name="ranking", description="Freeze the ranking of a season from stfc.pro again, now")
     @app_commands.describe(season_start="Season start date - needed when no season is planned, e.g. 2027-01-21",
-                           season="Season name (default: the planned season, else last season + 1)")
-    async def ranking(self, interaction: discord.Interaction, season_start: str = "", season: str = ""):
-        """Neu einfrieren (geloggt): ersetzt den Datensatz der Season; ab dem ersten tatsächlichen Start gesperrt."""
+                           season="Season name (default: the planned season, else last season + 1)",
+                           force="Emergency exit: freeze again after the first start - only for a restart "
+                                 "(double confirmation, admins are pinged)")
+    async def ranking(self, interaction: discord.Interaction, season_start: str = "", season: str = "",
+                      force: bool = False):
+        """Neu einfrieren (geloggt): ersetzt den Datensatz der Season; ab dem ersten tatsächlichen Start gesperrt -
+        außer über den Notausgang force (doppelte Rückfrage, gilt erst für einen Neustart)."""
         await interaction.response.defer(ephemeral=True, thinking=True)
         guild = interaction.guild
         row, error = await self._season_target(guild, season_start, season, interaction.user.id)
@@ -1347,6 +1372,11 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
             await interaction.followup.send(error, ephemeral=True)
             return
         if await db.draft_started_for(guild.id, row["season_start"], STARTED):
+            if force and row["status"] == "frozen":
+                await interaction.followup.send(t("rank_force_confirm1", season=row["season"]),
+                                                view=ForceRankingView(self, interaction.user.id, row["id"]),
+                                                ephemeral=True)
+                return
             await interaction.followup.send(t("rank_locked", season=row["season"]), ephemeral=True)
             return
         if row["status"] == "planned" and row.get("ranking_at") and row["ranking_at"] > time.time():
@@ -1375,6 +1405,24 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
             return
         entries, _r, values = self.frozen(frozen)
         await interaction.followup.send(fit_lines([t("rank_done", season=frozen["season"], n=len(entries))] + [
+            f"{e['rank']}. [{e['tag']}] - {rv.count_for(values['bands'], e['rank']) or '–'}" for e in entries]),
+            ephemeral=True)
+
+    async def force_refreeze(self, interaction: discord.Interaction, ranking_id: int):
+        """Notausgang [N]: nachweislich falsches Ranking nach dem ersten Start neu einfrieren. Der laufende Draft bleibt
+        wie er ist; der neue Stand gilt erst für einen Neustart (Senat/Admin) bzw. cancel + start. Lautes Admin-Log."""
+        guild = interaction.guild
+        row = await db.get_ranking(ranking_id)
+        if row is None or row["status"] != "frozen":
+            await interaction.followup.send(t("card_closed"), ephemeral=True)
+            return
+        frozen = await self.freeze_season(guild, row, "forced", by=interaction.user.id, force=True)
+        if frozen is None:
+            await interaction.followup.send(t("draft_stfc_down"), ephemeral=True)
+            return
+        await self._admin(guild, t("rank_log_forced", user=interaction.user.mention, season=row["season"]), ping=True)
+        entries, _r, values = self.frozen(frozen)
+        await interaction.followup.send(fit_lines([t("rank_forced_done", season=frozen["season"], n=len(entries))] + [
             f"{e['rank']}. [{e['tag']}] - {rv.count_for(values['bands'], e['rank']) or '–'}" for e in entries]),
             ephemeral=True)
 
@@ -1539,8 +1587,11 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
                       card_state=[row["qoda_hand"], row["qoda_a_id"], row["qoda_b_id"]],
                       ranking_state=self.ranking_state(row),
                       hours=self.frozen(row)[2].get("hours") or self.hours())   # Review R12 N3: eingefrorene Stunden
-        await interaction.followup.send(fit_lines(self.preview_text(merged).split("\n")),
-                                        view=StartView(self, interaction.user.id, merged), ephemeral=True)
+        messages = self.preview_messages(merged)            # Y14 [N]: lange Vorschau in mehreren Nachrichten
+        for text in messages[:-1]:
+            await interaction.followup.send(text, ephemeral=True)
+        await interaction.followup.send(messages[-1], view=StartView(self, interaction.user.id, merged),
+                                        ephemeral=True)
 
     @staticmethod
     def ranking_state(row: Optional[dict]) -> Optional[list]:
@@ -2598,23 +2649,54 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
     def lead_days(self) -> int:
         return (self.sheet.settings if self.sheet else {}).get("draft_lead_days", 10)
 
-    def preview_text(self, plan: dict) -> str:
+    def preview_text(self, plan: dict, parts: bool = False):
         lines = "\n".join(f"{r}. [{tag}] - {c}" for r, tag, c in plan["slots"])
         go = t("draft_preview_later", when=f"<t:{int(plan['begin_at'])}:F>") if plan["begin_at"] \
             else t("draft_preview_now")
         early = t("draft_preview_early", days=self.lead_days(), day=f"<t:{int(plan['rule_day'])}:D>") \
             if plan["early"] else ""
         notes = ""                                   # R8: Hinweise vor die Rangliste - fit_lines kürzt am Ende
-        if plan.get("dropped"):
-            notes += t("draft_ranking_dropped", tags=short_list([f"[{x}]" for x in plan["dropped"]]))
+        if plan.get("dropped"):                     # Y14 [N]: vollständig - lange Vorschau geht auf mehrere Nachrichten
+            notes += t("draft_ranking_dropped", tags=", ".join(f"[{x}]" for x in plan["dropped"]))
         if plan.get("renamed"):
-            notes += t("draft_ranking_renamed", pairs=short_list([f"[{o}]→[{n}]" for o, n in plan["renamed"]]))
+            notes += t("draft_ranking_renamed", pairs=", ".join(f"[{o}]→[{n}]" for o, n in plan["renamed"]))
         if plan.get("merged"):
-            notes += t("draft_ranking_merged", pairs=short_list([f"[{o}]→[{n}]" for o, n in plan["merged"]]))
+            notes += t("draft_ranking_merged", pairs=", ".join(f"[{o}]→[{n}]" for o, n in plan["merged"]))
         lines = notes.strip("\n") + "\n\n" + lines if notes else lines
-        return t("draft_preview", season=plan["season"], start=f"<t:{int(plan['season_at'])}:F>",
-                 map=self.map.season if self.map else "?", lines=lines, a=plan["a"] or "–", b=plan["b"] or "–",
-                 hours=plan.get("hours") or self.hours(), go=go, early=early)   # gekürzt wird beim Senden mit fit_lines (ganze Zeilen)
+        head = t("draft_preview_head", season=plan["season"], start=f"<t:{int(plan['season_at'])}:F>",
+                 map=self.map.season if self.map else "?", hours=plan.get("hours") or self.hours())
+        foot = t("draft_preview_foot", a=plan["a"] or "–", b=plan["b"] or "–", go=go, early=early)
+        if parts:
+            return head + "\n" + lines, foot
+        return t("draft_preview", head=head, lines=lines, foot=foot)
+
+    def preview_messages(self, plan: dict) -> List[str]:
+        """Y14 [N]: lange Start-Vorschau auf mehrere Nachrichten verteilen statt zu kürzen (ganze Zeilen). Qoda-Zeile
+        und Start-Hinweis stehen immer in der letzten Nachricht - dort hängen die Knöpfe."""
+        body, foot = self.preview_text(plan, parts=True)
+        limit = MAX_MESSAGE - 60                            # Platz für den Hinweis „Teil n von m“
+        pieces = []
+        for line in body.split("\n"):                     # überlange Zeile (Liste) an „, “ umbrechen, nicht kürzen
+            while len(line) > limit:
+                cut = line.rfind(", ", 0, limit)
+                cut = cut + 1 if cut > 0 else limit
+                pieces.append(line[:cut].rstrip())
+                line = line[cut:].lstrip()
+            pieces.append(line)
+        chunks, cur = [], []
+        for line in pieces:
+            if cur and len("\n".join(cur + [line])) > limit:
+                chunks.append("\n".join(cur))
+                cur = []
+            cur.append(line)
+        last = "\n".join(cur)
+        if len(last + "\n\n" + foot) <= limit:
+            chunks.append(last + "\n\n" + foot)
+        else:
+            chunks += [last, foot]
+        if len(chunks) == 1:
+            return chunks
+        return [f"{c}\n{t('draft_preview_part', n=i, total=len(chunks))}" for i, c in enumerate(chunks, 1)]
 
     @staticmethod
     def busy_text(draft: dict) -> str:
@@ -2861,6 +2943,8 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
                                                when=f"<t:{int(begin_at)}:t>"), ping=ping)
                 return
             ranking = None                                 # ersetzt/abgebrochen: unten scheitert der Start laut
+        if ranking is not None and await self.wait_for_qoda_card(guild, draft, ranking):
+            return
         # Review R14 N3 (Opus): ein schon geklicktes „Start unchecked“ gilt auch nach einem Absturz (Z44)
         if not unchecked and draft["status"] == "scheduled" and \
                 await db.card_closed_with(draft["id"], "start_unchecked", "start"):
@@ -2916,6 +3000,28 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
                 await self.start_failed(guild, draft, exc)
         finally:
             self.launching.discard(draft["id"])
+
+    async def wait_for_qoda_card(self, guild: discord.Guild, draft: dict, ranking: dict,
+                                 now: Optional[float] = None) -> bool:
+        """X14 [N]: Neu-Einfrieren hat eine Hand-Qoda-Allianz verloren - der Start wartet auf die Karte „Change Qoda“
+        bis zu ihrer Frist (beantwortet: rank_qoda_submit macht den Start gleich fällig). Danach gilt der Vorschlag
+        (Admin-Log). True = Start jetzt nicht ausführen."""
+        until = ranking.get("qoda_wait_until")
+        if not until or draft["status"] != "scheduled" or await db.draft_slots(draft["id"]):
+            return False
+        now = time.time() if now is None else now
+        if now < until and ranking.get("card_message_id"):
+            if await db.update_draft(draft["id"], only_if={"status": "scheduled"}, begin_at=until):
+                await self._admin(guild, t("rank_log_start_waits_qoda", season=draft["season"],
+                                           until=f"<t:{int(until)}:F>"), ping=True)
+            return True
+        if await db.update_ranking(ranking["id"], only_if={"qoda_wait_until": until}, qoda_wait_until=None):
+            entries, _r, _v = self.frozen(ranking)
+            tag_of = {e.get("stfc_id"): e["tag"] for e in entries if e.get("stfc_id") is not None}
+            await self._admin(guild, t("rank_log_qoda_wait_over", season=draft["season"],
+                                       a=tag_of.get(ranking.get("qoda_a_id")) or "–",
+                                       b=tag_of.get(ranking.get("qoda_b_id")) or "–"))
+        return False
 
     async def recheck_missing(self, guild: discord.Guild, draft: dict, ranking: dict, plan: dict) -> bool:
         """Review R11 M4 [A-auto, Z34]: bis Paket 3 (Einzelprüfung 3.4) lässt der Start eine Allianz nur aus, wenn ihr

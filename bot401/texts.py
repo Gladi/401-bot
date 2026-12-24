@@ -366,9 +366,11 @@ T = {
     "draft_sheet_header": "⚠️ The sheet tabs Territory Draft / Qoda History have changed headers.",
     "draft_sheet_errors": "⚠️ Please fix the ranking in the sheet first:\n{errors}",
     "draft_no_map": "⚠️ No territory data - territory.lol is not reachable and there is no saved copy.",
-    "draft_preview": "**Season {season}** starts {start} (map data: TC season {map}) · {hours} hours per turn\n"
-                     "{lines}\n\n**Qoda:** Alliance A = **{a}**, Alliance B = **{b}** (rule 3 - change it with "
-                     "**Change Qoda**).\n{early}{go}",
+    "draft_preview": "{head}\n{lines}\n\n{foot}",
+    "draft_preview_head": "**Season {season}** starts {start} (map data: TC season {map}) · {hours} hours per turn",
+    "draft_preview_foot": "**Qoda:** Alliance A = **{a}**, Alliance B = **{b}** (rule 3 - change it with "
+                          "**Change Qoda**).\n{early}{go}",
+    "draft_preview_part": "*(start preview, part {n} of {total})*",
     "draft_preview_now": "Click **Start** to begin right away.",
     "draft_preview_later": "Click **Start** to schedule the selection for {when}.",
     "draft_preview_early": "⚠️ **Rule 1.3.4:** the selection begins {days} days before the season, on {day}. This "
@@ -590,6 +592,16 @@ T = {
                        "(reserve up to rank 25). Season start {day}.",
     "rank_log_values": "Frozen rule values: territories per rank {bands} · rule 4.2 minimum tier {tier} · {hours} hours per turn.",
     "rank_log_qoda": "Qoda proposal: A [{a}] · B [{b}].",
+    "rank_log_hand_partly": "The Qoda choice set by hand only partly fits: [{gone}] is out of the top, [{stay}] stays; "
+                            "proposal for the second role: [{other}]. Admins can change it on the card until {until} - "
+                            "without an answer the proposal applies; a start in this time waits for the card.",
+    "rank_card_partly": "⚠️ [{gone}] (set by hand) is no longer in the top - [{stay}] stays, the bot proposes "
+                        "[{other}] for the second role. **Change Qoda** until {until} (submit the form unchanged to "
+                        "confirm). Without an answer the proposal applies; a start before that waits for this card.",
+    "rank_log_start_waits_qoda": "⏳ Season **{season}**: the start waits for the card **Change Qoda** (a Qoda "
+                                 "alliance set by hand left the top) - at the latest until {until}.",
+    "rank_log_qoda_wait_over": "ℹ️ Season **{season}**: no answer on the card **Change Qoda** - the proposal "
+                               "applies (A [{a}], B [{b}]).",
     "rank_log_hand_dropped": "The Qoda choice set by hand no longer fits (one of them is out of the top) - the proposal applies again.",
     "rank_log_missing_rosters": "Member lists missing for {tags} - the daily check fetches them again while the "
                                 "alliance exists.",
@@ -599,12 +611,23 @@ T = {
     "rank_source_auto": "on schedule", "rank_source_late": "taken when planning", "rank_source_manual": "/draft ranking",
     "rank_source_sheet": "from the sheet", "rank_source_cache": "from saved stfc.pro data",
     "rules_first_run_next": "Version {version} of the territory rules was found on the first check.",
-    "list_more": "… and {n} more",
-    "rank_locked": "The selection for season **{season}** has already started - its ranking can no longer be replaced.",
+    "rank_locked": "The selection for season **{season}** has already started - its ranking can no longer be replaced "
+                   "(emergency exit for a restart: `/draft ranking force:True`).",
     "rank_done": "✅ Ranking for season **{season}** frozen again ({n} alliances):",
     "rank_need_start": "No season is planned yet - please give the season start (`season_start`).",
     "rank_lead_days": "The setting \"draft_lead_days\" must be between 1 and 13 days (the ranking is taken 14 days "
                       "before the season start).",
+    "rank_force_confirm1": "⚠️ **Emergency exit:** the territory selection of season **{season}** has already "
+                           "started. Freeze the ranking again from stfc.pro now? The running selection is NOT "
+                           "changed - the new ranking only applies to a restart (Senate/admins) or cancel + start. "
+                           "(Step 1 of 2)",
+    "rank_force_confirm2": "⚠️ **Really?** Use this only when the frozen ranking is proven wrong. The old ranking is "
+                           "replaced and all admins are pinged. (Step 2 of 2)",
+    "rank_forced_done": "✅ Season {season}: ranking frozen again ({n} alliances) - it applies to the next restart:",
+    "rank_log_forced": "🚨 {user} used the emergency exit **/draft ranking force** for season **{season}**: the "
+                       "ranking was frozen again after the start. The running selection is unchanged; the new ranking "
+                       "applies to a restart (Senate/admins) or cancel + start.",
+    "rank_source_forced": "forced after the start (emergency exit)",
     "rank_season_past": "This season start is already over and there is no frozen ranking of that season - "
                         "nothing to start.",
     "rank_late_confirm1": "⚠️ Season **{season}** already started on {start}. Start the territory selection late "
