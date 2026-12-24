@@ -37,7 +37,7 @@ from bot401.cogs.verify import is_admin
 from bot401.panels import HANDLERS
 from bot401.stfc import HOME_SERVER
 from bot401.texts import T, lang_of, t, tl, tu
-from bot401.util import fit_embed, guarded, loop_safe, plain, trim_list
+from bot401.util import fit_embed, fit_lines, guarded, loop_safe, plain, trim_list
 
 log = logging.getLogger("bot401.votes")
 NONE = discord.AllowedMentions.none()
@@ -362,6 +362,64 @@ def duration_text(seconds: int) -> str:
     return t("vote_hours", n=seconds // 3600) if seconds < 86400 else t("vote_days", n=seconds // 86400)
 
 
+class QueueView(discord.ui.View):
+    """Warteschleife (Paket 9, nur für den Admin sichtbar): Vorschlag wählen -> „Start now“ mit Rückfrage."""
+
+    def __init__(self, cog: "VotesCog", user_id: int, proposals: List[dict]):
+        super().__init__(timeout=900)
+        self.cog, self.user_id = cog, user_id
+        if proposals:
+            select = discord.ui.Select(placeholder=t("vote_queue_pick"), options=[
+                discord.SelectOption(label=f"{vt.prop_ref(p['id'])} · {KIND_LABEL.get(p['kind'], p['kind'])}"[:100],
+                                     description=plain(p["title"])[:100], value=str(p["id"])) for p in proposals[:25]])
+            select.callback = self.pick
+            self.add_item(select)
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        return interaction.user.id == self.user_id
+
+    async def pick(self, interaction: discord.Interaction):
+        await self.cog.queue_start_prompt(interaction, int(interaction.data["values"][0]))
+
+
+class QueueConfirm(discord.ui.View):
+    """Rückfrage vor „Start now“ (bei der RoE-Sperre die zweite, nach der Begründung)."""
+
+    def __init__(self, cog: "VotesCog", user_id: int, pid: int, reason: Optional[str] = None):
+        super().__init__(timeout=600)
+        self.cog, self.user_id, self.pid, self.reason = cog, user_id, pid, reason
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        return interaction.user.id == self.user_id
+
+    @discord.ui.button(label="Start now", style=discord.ButtonStyle.danger, emoji="▶️")
+    async def go(self, interaction: discord.Interaction, button: discord.ui.Button):
+        self.stop()
+        await self.cog.start_queued_now(interaction, self.pid, self.reason)
+
+    @discord.ui.button(label="Cancel", style=discord.ButtonStyle.secondary, emoji="✖️")
+    async def cancel(self, interaction: discord.Interaction, button: discord.ui.Button):
+        self.stop()
+        await interaction.response.edit_message(content=t("vote_queue_cancelled"), embed=None, view=None)
+
+
+class RoeOverrideModal(discord.ui.Modal):
+    """Pflichtbegründung, bevor eine RoE-Abstimmung die 30-Tage-Sperre überspringt."""
+
+    def __init__(self, cog: "VotesCog", pid: int):
+        super().__init__(title=t("vote_queue_roe_modal")[:45], timeout=900)
+        self.cog, self.pid = cog, pid
+        self.reason = discord.ui.TextInput(style=discord.TextStyle.paragraph, min_length=10, max_length=500,
+                                           placeholder=t("vote_queue_roe_hint")[:100])
+        self.add_item(discord.ui.Label(text=t("vote_queue_roe_reason"), component=self.reason))
+
+    async def on_submit(self, interaction: discord.Interaction):
+        reason = self.reason.value.strip()
+        await interaction.response.send_message(t("vote_queue_roe_really", ref=vt.prop_ref(self.pid)),
+                                                view=QueueConfirm(self.cog, interaction.user.id, self.pid, reason),
+                                                ephemeral=True)
+
+
 class AdminVoteMenu(discord.ui.View):
     """Kurzlebiges Menü (nur für den Admin sichtbar): Variante, Wähler, Rolle, Kanal; dann das Formular."""
 
@@ -531,6 +589,7 @@ class VotesCog(commands.GroupCog, group_name="votes", group_description="Senate 
 
     async def cog_load(self):
         HANDLERS["admin"] = self.open_admin_menu
+        HANDLERS["admin:queue"] = self.open_queue
         for kind in vt.KINDS:
             HANDLERS[kind] = functools.partial(self.open_proposal, kind=kind)
         self.bot.add_dynamic_items(ProposalButton, BallotButton)
@@ -1458,6 +1517,12 @@ class VotesCog(commands.GroupCog, group_name="votes", group_description="Senate 
         elif o["voters"] == "everyone":
             e.add_field(name=t("vote_who_everyone"), inline=False, value=t("vote_who_everyone_value"))
         # Senat/Admirale: keine Liste der berechtigten Allianzen auf der Karte (Nutzer 2026-12-24)
+        if v.get("draft_restart_id") and result is None:      # dringend: darf neben einer Abstimmung der Kammer laufen
+            others = [x for x in await db.votes(guild.id, status="running")
+                      if x["id"] != v["id"] and self.opts(x)["voters"] == o["voters"]]
+            if others:
+                e.add_field(name="⚡", inline=False, value=t("vote_parallel_note",
+                                                             refs=", ".join(vt.vote_ref(x["id"]) for x in others)))
         if v["kind"] == "admin":
             e.set_footer(text=t("vote_admin_footer", id=vt.vote_ref(v["id"]), mode=t(f"vote_mode_{o['mode']}"),
                                 quorum=t("vote_quorum_on") if o.get("quorum") else t("vote_quorum_off")))
@@ -1478,7 +1543,7 @@ class VotesCog(commands.GroupCog, group_name="votes", group_description="Senate 
             view.add_item(BallotButton(v["id"], "m", t("vote_b_mine")))
             fit_embed(e, list_names={t("vote_who_senate"), t("vote_who_admiral")},
                       protect_names={t("vote_who_role"), t("vote_f_options"), t("vote_f_ends"),
-                                     t("vote_f_participation"), "🔒", "🔓"})
+                                     t("vote_f_participation"), "🔒", "🔓", "⚡"})
             return e, view
         total = result["total"]
         e.add_field(name=t("vote_f_result"), inline=False, value="\n".join(
@@ -1961,6 +2026,99 @@ class VotesCog(commands.GroupCog, group_name="votes", group_description="Senate 
             return
         menu = AdminVoteMenu(self, interaction.user.id)
         await interaction.response.send_message(embed=menu.embed(), view=menu, ephemeral=True)
+
+    # ---------- Warteschleife (Paket 9) ----------
+    async def blockers_for(self, guild: discord.Guild, p: dict) -> dict:
+        _types, settings = await db.load_config_sheet()
+        return vt.start_blockers(p["kind"], bool(p["roe"]), await db.votes(guild.id), time.time(),
+                                 settings.get("vote_gap_days", vt.GAP_DAYS))
+
+    async def queued(self, guild_id: int) -> List[dict]:
+        return sorted((p for p in await db.proposals(guild_id, status="queued") if p["kind"] in vt.KINDS),
+                      key=lambda p: p["requested_at"] or 0)
+
+    def _why(self, b: dict) -> str:
+        if b["running"]:
+            return t("vote_queue_why_running")
+        if b["roe_running"]:
+            return t("vote_queue_why_roe_running")
+        parts = []
+        if b["gap_until"]:
+            parts.append(t("vote_queue_why_gap", when=_ts(b["gap_until"], "R")))
+        if b["roe_until"]:
+            parts.append(t("vote_queue_why_roe", when=_ts(b["roe_until"], "R")))
+        return " · ".join(parts) or t("vote_queue_why_ready")
+
+    async def open_queue(self, interaction: discord.Interaction):
+        """Knopf „Vote queue“ im Admin-Panel: wartende Vorschläge mit Zeitpunkt und Grund, „Start now“ je Vorschlag."""
+        if interaction.guild is None or not is_admin(interaction.user, await db.get_config(interaction.guild_id)):
+            await interaction.response.send_message(t("admin_only"), ephemeral=True)
+            return
+        queued = await self.queued(interaction.guild_id)
+        e = discord.Embed(title=t("vote_queue_title"), color=discord.Color.dark_gold())
+        if not queued:
+            e.description = t("vote_queue_empty")
+        else:
+            lines = []
+            for p in queued:
+                b = await self.blockers_for(interaction.guild, p)
+                when = p["queued_until"] or (None if b["running"] or b["roe_running"] else time.time())
+                lines.append(t("vote_queue_line", ref=vt.prop_ref(p["id"]), kind=KIND_LABEL.get(p["kind"], p["kind"]),
+                               title=plain(p["title"])[:120], roe=" · RoE" if p["roe"] else "",
+                               when=f"{_ts(when, 'F')} ({_ts(when, 'R')})" if when else t("vote_queue_after_running"),
+                               why=self._why(b)))
+            e.description = fit_lines(lines, 4000)
+            e.set_footer(text=t("vote_queue_footer"))
+        await interaction.response.send_message(embed=e, view=QueueView(self, interaction.user.id, queued),
+                                                ephemeral=True)
+
+    async def queue_start_prompt(self, interaction: discord.Interaction, pid: int):
+        p = await db.get_proposal(pid)
+        if p is None or p["guild_id"] != interaction.guild_id or p["status"] != "queued":
+            await interaction.response.send_message(t("vote_queue_gone"), ephemeral=True)
+            return
+        b = await self.blockers_for(interaction.guild, p)
+        if b["running"] or b["roe_running"]:
+            await interaction.response.send_message(self._why(b) + "\n" + t("vote_queue_cannot"), ephemeral=True)
+            return
+        if b["roe_until"]:
+            await interaction.response.send_modal(RoeOverrideModal(self, pid))
+            return
+        text = t("vote_queue_confirm", ref=vt.prop_ref(pid), title=plain(p["title"])[:200],
+                 skip=t("vote_queue_skip_gap", when=_ts(b["gap_until"], "F")) if b["gap_until"] else "")
+        await interaction.response.send_message(text, view=QueueConfirm(self, interaction.user.id, pid), ephemeral=True)
+
+    async def start_queued_now(self, interaction: discord.Interaction, pid: int, reason: Optional[str] = None):
+        guild = interaction.guild
+        p = await db.get_proposal(pid)
+        if p is None or p["guild_id"] != guild.id or p["status"] != "queued":
+            await interaction.response.edit_message(content=t("vote_queue_gone"), embed=None, view=None)
+            return
+        b = await self.blockers_for(guild, p)
+        if b["running"] or b["roe_running"]:              # inzwischen gestartet: nie zwei in einer Kammer
+            await interaction.response.edit_message(content=self._why(b) + "\n" + t("vote_queue_cannot"), view=None)
+            return
+        if b["roe_until"] and not reason:                 # Sperre erst jetzt aktiv: Begründung nachholen
+            await interaction.response.send_modal(RoeOverrideModal(self, pid))
+            return
+        await interaction.response.edit_message(content=t("vote_queue_working"), embed=None, view=None)
+        try:
+            vid = await self.start_vote(guild, p)
+        except Exception as exc:  # noqa: BLE001
+            await self.step_failed(guild, "proposal", p["id"], p["title"], exc)
+            vid = None
+        if vid is None:
+            await interaction.edit_original_response(content=t("vote_queue_failed"))
+            return
+        fields = [(t("votelog_f_vote"), f"{vt.vote_ref(vid)} {plain(p['title'])}"[:1024], False),
+                  (t("rolelog_f_by"), interaction.user.mention, True)]
+        if b["gap_until"]:
+            fields.append((t("vote_queue_f_gap"), _ts(b["gap_until"]), True))
+        if b["roe_until"]:
+            fields += [(t("vote_queue_f_roe"), _ts(b["roe_until"]), True), (t("rules_f_reason"), plain(reason), False)]
+        title = t("votelog_t_roe_overridden") if b["roe_until"] else t("votelog_t_queue_started")
+        await self._admin(guild, logs.embed(title, logs.ORANGE if b["roe_until"] else logs.BLUE, fields))
+        await interaction.edit_original_response(content=t("vote_queue_started", ref=vt.vote_ref(vid)))
 
     async def admin_vote_problem(self, guild: discord.Guild, o: dict) -> str:
         """Warum die Admin-Abstimmung so nicht starten kann ("" = passt)."""

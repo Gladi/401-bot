@@ -162,6 +162,30 @@ def earliest_start(kind: str, roe: bool, history: Iterable[dict], now: float,
     return start
 
 
+def start_blockers(kind: str, roe: bool, history: Iterable[dict], now: float, gap_days: float = GAP_DAYS) -> dict:
+    """Warum eine Abstimmung (noch) nicht startet - für die Warteschleife der Admins (Paket 9). Gleiche Regeln wie
+    earliest_start, aber einzeln: running (eine Abstimmung derselben Kammer läuft - nie überspringbar), roe_running
+    (RoE-Abstimmung der anderen Kammer läuft - sperrt hart), gap_until (Pause nach der letzten Abstimmung - per
+    "Start now" überspringbar), roe_until (30-Tage-RoE-Sperre - nur mit Begründung überspringbar)."""
+    out = {"running": False, "roe_running": False, "gap_until": None, "roe_until": None}
+    for v in history:
+        same = v["kind"] == kind
+        if not same and not (roe and v.get("roe")):
+            continue
+        if v["status"] in ("running", "blocked"):
+            out["running" if same else "roe_running"] = True
+            continue
+        if same and v["status"] == "done" and not v.get("runoff_of"):
+            until = v["end_at"] + gap_days * DAY
+            if until > now:
+                out["gap_until"] = max(out["gap_until"] or 0, until)
+        if roe and v.get("roe") and roe_changed(v):
+            until = v["start_at"] + ROE_GAP_DAYS * DAY
+            if until > now:
+                out["roe_until"] = max(out["roe_until"] or 0, until)
+    return out
+
+
 def roe_changed(vote: dict) -> bool:
     """Hat die Abstimmung die RoE geändert? Nur dann gilt die 30-Tage-Sperre (Nutzer 2026-12-07): Passed oder - bei
     mehreren Optionen - Finished mit eindeutigem Sieger; nicht Declined, 51 % Rule Fail, Gleichstand, Abbruch."""

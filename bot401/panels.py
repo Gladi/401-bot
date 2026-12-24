@@ -49,6 +49,7 @@ EXTRA = {
     "name": [("pronouns", "panel_pronouns_button", "🏷️")],
     "senate": [("rules", "panel_rules_button", "📜")],
     "admiral": [("rules", "panel_rules_button", "📜")],
+    "admin": [("queue", "panel_queue_button", "📋")],
 }
 
 
