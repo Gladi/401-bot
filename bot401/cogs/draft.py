@@ -283,6 +283,7 @@ UNCHECKED_CUTOFF_HOUR = 18         # ... längstens bis 18:00 UTC am Starttag, d
 SAME_SEASON_WINDOW = 42 * 86400     # Review R11 M1: offener Datensatz < 6 Wochen entfernt = dieselbe Season
 WAIT_MIN_WINDOW = 6 * 3600          # Review R10 N1: mindestens 6 h Versuche, auch bei spätem Start
 CACHE_OFFER_AFTER = 24 * 3600      # X12: Karte „Use cached stfc.pro data“ nach 24 h Ranking-Verzug
+STRICT_SEEN = 0.9                  # P3 [N]: ohne zweite Beobachtung erst ab 90 % gefundenen Ranking-IDs streichen
 RESTART_STFC_WAIT = 2 * 3600       # Z42: Senats-Neustart wartet höchstens 2 h auf stfc.pro (alle 30 Min), dann Stand
 
 
@@ -456,11 +457,12 @@ class ConfirmView(SafeView):
 class StartView(SafeView):
     """Vorschau für /draft start - erst nach "Start" geht es los (Admins bestätigen Rangliste und Qoda A/B).
     Liegt der Start vor dem Termin aus Regel 1.3.4 oder besteht ein Kürzel-Konflikt (Y7b, Review R16 M5 Opus), heißt
-    der Knopf "Start anyway" (rot)."""
+    der Knopf "Start anyway" (rot). Beim Kürzel-Konflikt startet erst der zweite Klick ("Yes, start anyway")."""
 
     def __init__(self, cog: "DraftCog", user_id: int, plan: dict):
         super().__init__(timeout=900)
         self.cog, self.user_id, self.plan = cog, user_id, plan
+        self.confirmed = not plan.get("conflicts")          # A7 [N]: Kürzel-Konflikt -> zweiter Klick nötig
         if plan["early"] or plan.get("conflicts"):
             self.go.label, self.go.style = "Start anyway", discord.ButtonStyle.danger
 
@@ -469,6 +471,12 @@ class StartView(SafeView):
 
     @discord.ui.button(label="Start", emoji="🗺️", style=discord.ButtonStyle.success)
     async def go(self, interaction: discord.Interaction, button: discord.ui.Button):
+        if not self.confirmed:                              # A7 [N]: erst nachfragen, dann starten
+            self.confirmed = True
+            button.label = "Yes, start anyway"
+            await interaction.response.edit_message(view=self)
+            await interaction.followup.send(t("draft_dup_confirm"), ephemeral=True)
+            return
         await interaction.response.edit_message(view=None)
         self.stop()
         await self.cog.begin(interaction, self.plan)
@@ -1851,7 +1859,7 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
         await interaction.followup.send(t("rank_planned", draft=f"<t:{int(plan['draft_at'])}:F>"), ephemeral=True)
 
     async def start_plan_from(self, guild: discord.Guild, ranking: dict, exclude_season: Optional[str] = None,
-                              found: Optional[dict] = None) -> dict:
+                              found: Optional[dict] = None, strict: bool = False) -> dict:
         """Plätze und Qoda A/B aus dem eingefrorenen Ranking (beim tatsächlichen Start, 2.3): über die stfc.pro-ID
         auflösen, Fehlende überspringen, Reserve rückt nach; Qoda nach Hand-Wahl bzw. Vorschlag. Fehlt ein Halter, wird
         die nächste berechtigte die zweite Qoda-Allianz, A/B nach Rang (4.2, vor dem Start).
@@ -1861,8 +1869,10 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
         entries, merged, merge_new, merge_info = await self.merge_before_start(ranking, entries)
         if found is None:                                  # Review R16 M3: dieselbe Seite auch für den Kürzel-Konflikt
             found = await self.live_alliances()
+        report: dict = {}
         slots, dropped, renamed, initial = await self.check_ranking_live(
-            [(e["tag"], e.get("stfc_id")) for e in entries], bands=values["bands"], found=found)
+            [(e["tag"], e.get("stfc_id")) for e in entries], bands=values["bands"], found=found, strict=strict,
+            report=report)
         conflicts = tag_conflicts(entries, found, await self.bot_tags()) if found else []    # Y7b
         kept = [tag for _r, tag, _c in slots]
         tag_by_id = holder_tags(entries, {i["stfc_id"]: i["tag"] for i in initial if i.get("stfc_id") is not None},
@@ -1875,7 +1885,7 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
         return {"slots": slots, "dropped": dropped, "renamed": renamed, "initial_ranking": initial, "a": a, "b": b,
                 "merged": merged, "qoda_top": values["qoda_top"], "hand_replaced": replaced, "merge_new": merge_new,
                 "merge_kept": merge_info["kept"], "merge_dropped": merge_info["dropped"],
-                "merge_applied": merge_info["applied"], "conflicts": conflicts}
+                "merge_applied": merge_info["applied"], "conflicts": conflicts, "partial": report.get("partial")}
 
     async def merge_before_start(self, ranking: dict, entries: List[dict]
                                  ) -> Tuple[List[dict], List[Tuple[str, str]], List[dict], dict]:
@@ -2044,11 +2054,14 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
         return None if rename_mod.AUTO_ALLIANCE_ACTIONS else await db.applied_tags()
 
     async def check_ranking_live(self, entries: List[Tuple[str, Optional[int]]], bands: Optional[List[List[int]]] = None,
-                                 found: Optional[dict] = None
+                                 found: Optional[dict] = None, strict: bool = False, report: Optional[dict] = None
                                  ) -> Tuple[List[Tuple[int, str, int]], List[str], List[Tuple[str, str]], List[dict]]:
         """Prüft eine Rangliste vor dem (Neu-)Start gegen stfc.pro primär über stfc.pro-Allianz-ID (2b):
         umbenannte Allianzen bleiben erhalten, aufgelöste fallen weg, übrige rücken auf (count_for_rank),
-        Rang 18 bleibt frei. Bei stfc.pro-Ausfall oder < 50 % Treffern bleibt die Rangliste unverändert."""
+        Rang 18 bleibt frei. Bei stfc.pro-Ausfall oder < 50 % Treffern bleibt die Rangliste unverändert.
+        strict (P3 [N]): ohne zweite Beobachtung (ungeprüfter Start, gespeicherter Stand) erst ab 90 % Treffern
+        streichen; darunter bleibt die Rangliste unverändert und report["partial"] = (gesehen, gesamt, [nicht
+        gefunden])."""
         applied = await self.bot_tags()
         id_map = await db.alliance_id_map(applied=applied is not None)
         count = (lambda r: rv.count_for(bands, r)) if bands else tt.count_for_rank
@@ -2078,9 +2091,13 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
             await db.upsert_alliance_identities(id_items)
         live_tags = set(live_by_id.values()) | {k for k, a in found.items()
                                                  if not isinstance(getattr(a, "alliance_id", None), int)}
-        seen_count = sum(1 for tag, sid in resolved
-                         if (sid is not None and sid in live_by_id) or (sid is None and tag in live_tags))
+        seen = [(sid is not None and sid in live_by_id) or (sid is None and tag in live_tags) for tag, sid in resolved]
+        seen_count = sum(seen)
         if seen_count * 2 < len(resolved):
+            return base_slots, [], [], base_init
+        if strict and seen_count < len(resolved) * STRICT_SEEN:
+            if report is not None:
+                report["partial"] = (seen_count, len(resolved), [tag for (tag, _sid), ok in zip(resolved, seen) if not ok])
             return base_slots, [], [], base_init
         slots, dropped, renamed, initial = prune_ranking_by_id(resolved, live_by_id, live_tags, bands)
         if not slots:
@@ -2965,6 +2982,12 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
             self.launching.discard(did)
         await interaction.followup.send(t("draft_started"), ephemeral=True)
 
+    @staticmethod
+    def partial_text(season: str, partial: tuple) -> str:
+        seen, total, missing = partial
+        return t("draft_log_partial_page", season=season, seen=seen, total=total,
+                 tags=", ".join(f"[{x}]" for x in missing[:40]) + (" …" if len(missing) > 40 else ""))
+
     async def live_alliances(self) -> Optional[dict]:
         """stfc.pro-Serverseite frisch (bzw. aus dem 15-Min-Zwischenspeicher), None bei Ausfall oder ohne Client."""
         pro = getattr(self.bot.get_cog("RenameCog"), "pro", None) if self.bot is not None else None
@@ -3154,6 +3177,8 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
                                                when=f"<t:{int(begin_at)}:t>"), ping=ping)
                 return
             ranking = None                                 # ersetzt/abgebrochen: unten scheitert der Start laut
+        if ranking is not None:                     # P2 [N]: Vorschlag ohne lesbare Qoda History - Hand-Bestätigung
+            ranking = await self.hold_for_unchecked_qoda(guild, draft, ranking)
         if ranking is not None and await self.wait_for_qoda_card(guild, draft, ranking):
             return
         # Review R14 N3 (Opus): ein schon geklicktes „Start unchecked“ gilt auch nach einem Absturz (Z44)
@@ -3190,14 +3215,14 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
                     if unchecked and await self.stfc_reachable():
                         # F15 [N]: „Start unchecked“ gleicht trotzdem ab, wenn stfc.pro (wieder) antwortet - Admin-Info
                         await self._admin(guild, t("draft_log_unchecked_reachable", season=draft["season"]))
-                    plan = await self.start_plan_from(guild, ranking)
+                    plan = await self.start_plan_from(guild, ranking, strict=unchecked)   # P3: ohne Zweitprüfung
                     for _round in range(2):                   # F12 [N]: X + Y -> Z erst nach der Admin-Entscheidung
                         if not plan.get("merge_new"):
                             break
                         if await self.hold_for_merge_new(guild, draft, ranking, plan):
                             return
                         ranking = await db.get_ranking(ranking["id"]) or ranking       # Frist vorbei: Z oben
-                        plan = await self.start_plan_from(guild, ranking)
+                        plan = await self.start_plan_from(guild, ranking, strict=unchecked)
                     await self.close_merge_new_cards(guild, draft["id"], "started", ranking_id=ranking["id"])
                     if not unchecked and await self.recheck_missing(guild, draft, ranking, plan):
                         return
@@ -3214,6 +3239,8 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
                     if plan.get("merge_dropped"):           # F12 [N]: „Drop both“
                         await self._admin(guild, t("rank_log_merge_dropped_start", season=draft["season"],
                                                    tags=", ".join(f"[{x}]" for x in plan["merge_dropped"])))
+                    if plan.get("partial"):                # P3 [N]: Teilseite - niemand gestrichen, laut melden
+                        await self._admin(guild, self.partial_text(draft["season"], plan["partial"]), ping=True)
                     if plan.get("hand_replaced"):          # Review R10 M3 (Sonnet): Z12 verspricht den Admin-Log
                         await self._admin(guild, t("rank_log_hand_replaced", season=draft["season"],
                                                    a=plan["a"] or "–", b=plan["b"] or "–"))
@@ -3235,6 +3262,42 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
                 await self.start_failed(guild, draft, exc)
         finally:
             self.launching.discard(draft["id"])
+
+    async def hold_for_unchecked_qoda(self, guild: discord.Guild, draft: dict, ranking: dict,
+                                      now: Optional[float] = None) -> dict:
+        """P2 [N]: beim Einfrieren war die Qoda History nicht lesbar (qoda_unchecked) und kein Admin hat Qoda von Hand
+        bestätigt. Ist sie jetzt lesbar, gilt ein neuer Vorschlag nach der Rotation (Admin-Log) [A]; sonst wartet der
+        Start wie bei X14 auf die Karte „Change Qoda“ mit Frist (rk.card_deadline), ohne Antwort gilt der Vorschlag.
+        -> aktueller Ranking-Datensatz (das Warten selbst übernimmt wait_for_qoda_card)."""
+        if not ranking.get("qoda_unchecked") or ranking.get("qoda_hand") or draft["status"] != "scheduled" \
+                or await db.draft_slots(draft["id"]):
+            return ranking
+        now = time.time() if now is None else now
+        entries, _r, values = self.frozen(ranking)
+        tag_of = {e.get("stfc_id"): e["tag"] for e in entries if e.get("stfc_id") is not None}
+        id_of = {e["tag"]: e.get("stfc_id") for e in entries}
+        history = await self.qoda_history()
+        if not self.__dict__.get("_qoda_history_failed", False):
+            a, b = sheets.qoda_proposal(history, [e["tag"] for e in entries], values["qoda_top"])
+            if await db.update_ranking(ranking["id"], only_if={"qoda_unchecked": 1, "qoda_hand": 0}, qoda_unchecked=0,
+                                       qoda_a_id=id_of.get(a), qoda_b_id=id_of.get(b)):
+                await self._admin(guild, t("rank_log_qoda_history_back", season=draft["season"], a=a or "–",
+                                           b=b or "–"))
+                fresh = await db.get_ranking(ranking["id"]) or ranking
+                if fresh.get("card_message_id"):
+                    await self.post_qoda_card(guild, fresh, reason="rank_card_superseded")
+                return await db.get_ranking(ranking["id"]) or fresh
+            return await db.get_ranking(ranking["id"]) or ranking
+        until = max(rk.card_deadline(now), ranking.get("qoda_wait_until") or 0)
+        if not await db.update_ranking(ranking["id"], only_if={"qoda_unchecked": 1, "qoda_hand": 0}, qoda_unchecked=0,
+                                       qoda_wait_until=until):
+            return await db.get_ranking(ranking["id"]) or ranking
+        await self._admin(guild, t("rank_log_qoda_history_wait", season=draft["season"],
+                                   a=tag_of.get(ranking.get("qoda_a_id")) or "–",
+                                   b=tag_of.get(ranking.get("qoda_b_id")) or "–", until=f"<t:{int(until)}:F>"))
+        fresh = await db.get_ranking(ranking["id"]) or ranking       # Ping folgt mit „the start waits …“
+        await self.post_qoda_card(guild, fresh, hint=t("rank_card_history_wait", until=f"<t:{int(until)}:F>"))
+        return await db.get_ranking(ranking["id"]) or fresh
 
     async def wait_for_qoda_card(self, guild: discord.Guild, draft: dict, ranking: dict,
                                  now: Optional[float] = None) -> bool:
@@ -5498,11 +5561,12 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
             found, waiting = await self.restart_stfc(guild, old)          # Z42 [N]
             if waiting:
                 return False
-            plan, restart_merge_new = None, []
+            plan, restart_merge_new, partial = None, [], None
             if ranking is not None and ranking["status"] in ("frozen", "used"):   # used: Season-Start vorbei (R9 N1)
                 # V5 (Review R9 M6): Neustart = alles neu bis auf das Ranking - Reihenfolge, eingefrorene Werte, Hand-Qoda
                 # (bleibt, solange die Halter dabei sind; sonst bis Paket 3 Vorschlag wie beim Start)
-                plan = await self.start_plan_from(guild, ranking, exclude_season=old["season"], found=found)
+                plan = await self.start_plan_from(guild, ranking, exclude_season=old["season"], found=found,
+                                                  strict=found is not None)          # P3: gespeicherter Stand
                 if plan.get("merge_new"):
                     # Review R16 H1 (Opus) [A]: X + Y -> Z ohne Admin-Wahl - bis zur Neustart-Karte (W9) gleich die
                     # Vorgabe nach Ablauf der F12-Karte (Z bekommt den höheren Platz), laut gemeldet. Nicht am Datensatz
@@ -5512,14 +5576,19 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
                     for ev in restart_merge_new:
                         choice.setdefault(str(ev["target_id"]), "z")
                     plan = await self.start_plan_from(guild, dict(ranking, merge_new_choice=json.dumps(choice)),
-                                                      exclude_season=old["season"], found=found)
+                                                      exclude_season=old["season"], found=found,
+                                                      strict=found is not None)
                 new_slots, dropped, renamed, new_initial = (plan["slots"], plan["dropped"], plan["renamed"],
                                                             plan["initial_ranking"])
+                partial = plan.get("partial")
                 plan_qoda = (plan["a"], plan["b"])
                 conflicts = plan.get("conflicts") or []
             else:
                 # 2b: ID-basierte Ranking-Prüfung (umbenannte bleiben erhalten, aufgelöste raus, Aufrücken)
-                new_slots, dropped, renamed, new_initial = await self.check_ranking_live(init_entries, found=found)
+                report: dict = {}
+                new_slots, dropped, renamed, new_initial = await self.check_ranking_live(
+                    init_entries, found=found, strict=found is not None, report=report)
+                partial = report.get("partial")
                 plan_qoda = None
                 conflicts = []
             kept_tags = [tag for _r, tag, _c in new_slots]
@@ -5554,6 +5623,8 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
         if renamed:
             await self._admin(guild, t("draft_log_restart_renamed",
                                        pairs=", ".join(f"[{o}]→[{n}]" for o, n in renamed)))
+        if partial:                                     # P3 [N]: gespeicherter Stand unvollständig - niemand raus
+            await self._admin(guild, self.partial_text(old["season"], partial), ping=True)
         if restart_merge_new:                           # Review R16 H1 (Opus): Vorgabe „Z oben“ laut melden
             await self._admin(guild, t("draft_log_restart_merge_new", season=old["season"], pairs=", ".join(
                 " + ".join(f"[{x[1]}]" for x in ev["sources"]) + f" → [{ev['target_tag']}]"

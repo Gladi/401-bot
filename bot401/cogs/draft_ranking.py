@@ -16,7 +16,7 @@ import discord
 from bot401 import db, logs, ranking as rk, rule_values as rv, sheets, stfc
 from bot401.cogs.setup import admin_channel, forum_map
 from bot401.cogs.verify import is_admin
-from bot401.texts import t
+from bot401.texts import t, tl
 from bot401.util import guarded
 
 log = logging.getLogger("bot401.draft")
@@ -380,7 +380,8 @@ class RankingMixin:
             rosters=json.dumps({str(k): sorted(v) for k, v in rosters.items()}), missing_rosters=json.dumps(missing),
             rule_values=json.dumps(values), value_sources=json.dumps(sources), qoda_a_id=qa, qoda_b_id=qb,
             qoda_hand=1 if kept or partly else 0, qoda_by=ranking.get("qoda_by") if kept or partly else None,
-            qoda_wait_until=wait_until, merge_keep="[]", merge_new_choice="{}")   # Review R16 L5: neue Lage
+            qoda_wait_until=wait_until, merge_keep="[]", merge_new_choice="{}",   # Review R16 L5: neue Lage
+            qoda_unchecked=1 if history_failed else 0)       # P2 [N]: Start wartet dann auf die Karte
         if not ok:
             return None
         fresh = await db.get_ranking(ranking["id"])
@@ -416,7 +417,40 @@ class RankingMixin:
         await self._admin(guild, "\n".join(lines), ping=history_failed)
         if not force:                                       # nach dem Start keine Karte „Change Qoda“ (gilt bis zum Start)
             await self.post_qoda_card(guild, fresh, hint=hint)
+            await self.post_frozen_ranking(guild, fresh)    # P1 [N]: Rangliste gleich öffentlich (2.2.3)
         return fresh
+
+    async def post_frozen_ranking(self, guild: discord.Guild, ranking: dict):
+        """P1 [N] (Regel 2.2.3): beim Einfrieren die Rangliste mit Gebietszahlen und Qoda-Vorschlag im Territory-Kanal
+        posten (das Sheet „Territory Draft“ bekommt sie schon über _show_ranking_in_sheet). Beim Draft-Start leert der
+        Bot den Kanal und postet die Rangliste erneut. Ein Fehler hier hält das Einfrieren nicht auf."""
+        try:
+            entries, _r, values = self.frozen(ranking)
+            bands = values.get("bands") or []
+            tag_of = {e.get("stfc_id"): e["tag"] for e in entries if e.get("stfc_id") is not None}
+            a, b = tag_of.get(ranking.get("qoda_a_id")), tag_of.get(ranking.get("qoda_b_id"))
+            when = f"<t:{int(ranking['taken_at'])}:F>" if ranking.get("taken_at") else "?"
+            start = f"<t:{int(ranking['draft_at'])}:F>" if ranking.get("draft_at") else "?"
+
+            def build(lang):
+                groups = []
+                for low, high, count in bands:
+                    tags = [f"{e['rank']}. **[{e['tag']}]**" for e in entries if low <= int(e["rank"]) <= high]
+                    if tags:
+                        groups.append(tl(lang, "draft_ranking_group", low=low, high=high, count=count,
+                                         tags=" · ".join(tags)))
+                embed = discord.Embed(title=tl(lang, "rank_public_title", season=ranking["season"]),
+                                      color=discord.Color.blurple(),
+                                      description="\n".join(groups)[:3800] or "–")
+                if a or b:
+                    embed.add_field(name="👑 Qoda", value=tl(lang, "rank_public_qoda", a=a or "–", b=b or "–"),
+                                    inline=False)
+                embed.add_field(name=tl(lang, "draft_ranking_how_title"),
+                                value=tl(lang, "rank_public_note", when=when, start=start), inline=False)
+                return None, embed
+            await self.post(guild, build)
+        except Exception:                                   # noqa: BLE001 - Anzeige, der Datensatz zählt
+            log.warning("Rangliste nicht im Territory-Kanal gepostet", exc_info=True)
 
     # ---------- Admin-Karte „Change Qoda“ (2.3, U4/U4.1, W10) ----------
     def qoda_card_text(self, ranking: dict) -> str:
@@ -511,7 +545,7 @@ class RankingMixin:
             await interaction.response.send_message(t("rank_qoda_no_id"), ephemeral=True)
             return
         if not await db.update_ranking(ranking_id, only_if={"card_message_id": row["card_message_id"]},
-                                       qoda_a_id=id_of.get(a), qoda_b_id=id_of.get(b), qoda_hand=1,
+                                       qoda_a_id=id_of.get(a), qoda_b_id=id_of.get(b), qoda_hand=1, qoda_unchecked=0,
                                        qoda_by=interaction.user.id):
             await interaction.response.send_message(t("rank_card_closed"), ephemeral=True)
             return

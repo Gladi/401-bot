@@ -1253,6 +1253,10 @@ TR_FLOWS = {
 # (Diskussionskanal deutsch, cogs/draft.py DISCUSSION). Deutsch von Hand.
 TR_MIRROR = {
     "de": {
+        "rank_public_title": "📋 Ranking – Saison {season}",
+        "rank_public_qoda": "Vorschlag: Allianz A **[{a}]** · Allianz B **[{b}]** (Regel 3).",
+        "rank_public_note": "Stand der Rangliste von stfc.pro, {when} (Regel 2.2.2). Die Gebietswahl beginnt {start}; "
+                            "Allianzen, die es dann nicht mehr gibt, fallen weg, die nächsten rücken auf.",
         "draft_ranking_title": "📋 Gebietswahl – Saison {season}",
         "draft_ranking_group": "**Ränge {low}-{high} · {count} Gebiete:** {tags}",
         "draft_ranking_qoda": "Allianz A: **[{a}]** · Allianz B: **[{b}]** – sie werden zuerst gefragt und wählen vor "

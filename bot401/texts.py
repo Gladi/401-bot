@@ -614,8 +614,26 @@ T = {
     "rank_card_partly": "⚠️ [{gone}] (set by hand) is no longer in the top - [{stay}] stays, the bot proposes "
                         "[{other}] for the second role. **Change Qoda** until {until} (submit the form unchanged to "
                         "confirm). Without an answer the proposal applies; a start before that waits for this card.",
-    "rank_log_start_waits_qoda": "⏳ Season **{season}**: the start waits for the card **Change Qoda** (a Qoda "
-                                 "alliance set by hand left the top) - at the latest until {until}.",
+    "rank_log_start_waits_qoda": "⏳ Season **{season}**: the start waits for the card **Change Qoda** - at the "
+                                 "latest until {until}.",
+    "rank_log_qoda_history_wait": "⚠️ Season **{season}**: the Qoda History still cannot be read, so the Qoda proposal "
+                                  "(A [{a}] · B [{b}]) ignores the rotation. The start waits until an admin confirms "
+                                  "Qoda on the card **Change Qoda** (submit it unchanged to confirm), at the latest "
+                                  "until {until}; without an answer the proposal applies.",
+    "rank_log_qoda_history_back": "ℹ️ Season **{season}**: the Qoda History can be read again - the proposal now "
+                                  "follows the rotation: A [{a}] · B [{b}].",
+    "rank_card_history_wait": "⚠️ The Qoda History could not be read - this proposal ignores the rotation (3.1.1). "
+                              "**Change Qoda** until {until} (submit the form unchanged to confirm). Without an answer "
+                              "the proposal applies; the start waits for this card.",
+    "rank_public_title": "📋 Ranking - Season {season}",
+    "rank_public_qoda": "Proposal: Alliance A **[{a}]** · Alliance B **[{b}]** (rule 3).",
+    "rank_public_note": "Snapshot of the rankings from stfc.pro, {when} (rule 2.2.2). The territory selection starts "
+                        "{start}; alliances that are gone by then are left out and the next ones move up.",
+    "draft_log_partial_page": "⚠️ Season **{season}**: stfc.pro showed only {seen} of {total} alliances of the ranking "
+                              "and nobody checks this again (start unchecked or saved data) - so nobody was left out. "
+                              "Not found: {tags}. Please check by hand and use /draft amend if needed.",
+    "draft_dup_confirm": "⚠️ Really start despite the tag conflict? Pings, rights and picks follow the tag - the wrong "
+                         "alliance could act. Click **Yes, start anyway** to start.",
     "rank_log_qoda_wait_over": "ℹ️ Season **{season}**: no answer on the card **Change Qoda** - the proposal "
                                "applies (A [{a}], B [{b}]).",
     "rank_log_qoda_wait_over_nocard": "⚠️ Season **{season}**: the card **Change Qoda** could not be posted before its "
@@ -773,9 +791,10 @@ T = {
                                     "Z) were made for the old ranking and no longer apply.",
     "rank_log_qoda_history_unreadable": "⚠️ The Qoda History sheet could not be read - the Qoda proposal above "
                                         "ignores the rotation (rule 3.1.1). Please check A/B on the card and change "
-                                        "them if needed.",
+                                        "or confirm them - until then the start waits for the card.",
     "rank_card_history_unreadable": "⚠️ The Qoda History could not be read - this proposal ignores the rotation "
-                                    "(3.1.1). Check it and change it if needed.",
+                                    "(3.1.1). Check it and change it if needed - unless you confirm it here, the start "
+                                    "waits for this card.",
     "draft_ranking_dup": "\n⚠️ Tag conflict - a tag below is now used on stfc.pro by another alliance; pings, rights "
                          "and picks follow the tag:\n{lines}\nApply the rename first (buttons below, only if the Admiral "
                          "stayed the same) - or start anyway.",

@@ -504,12 +504,17 @@ class RestartStfcWaitTests(Base):
         db.update_draft_sync(did, restart_stfc_since=time.time() - 2 * 3600 - 1, restart_stfc_next=time.time() - 1)
         self.assertTrue(self.handle(c, 24801, vid))                       # nach 2 h: gespeicherter Stand
         new = db.current_draft_sync(24801)
-        self.assertEqual([s["tag"] for s in db.draft_slots_sync(new["id"])], ["ALP", "BRV", "CRN"])
+        # P3 [N]: gespeicherter Stand mit nur 3 von 4 (< 90 %) - niemand gestrichen, laut gemeldet
+        self.assertEqual([s["tag"] for s in db.draft_slots_sync(new["id"])], ["ALP", "BRV", "CRN", "DLT"])
         cache = [x for x in c._admin.await_args_list if "against the saved stfc.pro data from" in x.args[1]]
         self.assertEqual(len(cache), 1)
         self.assertIn("(5 h old)", cache[0].args[1])
         self.assertTrue(cache[0].kwargs.get("ping"))
-        self.assertTrue(any("removed dissolved alliances: [DLT]" in x for x in self.logs(c)))
+        partial = [x for x in c._admin.await_args_list if "showed only 3 of 4 alliances" in x.args[1]]
+        self.assertEqual(len(partial), 1)
+        self.assertIn("Not found: [DLT]", partial[0].args[1])
+        self.assertTrue(partial[0].kwargs.get("ping"))
+        self.assertFalse(any("removed dissolved alliances" in x for x in self.logs(c)))
 
     def test_stfc_back_on_a_retry_goes_on_with_fresh_data(self):
         from bot401 import stfc
