@@ -226,9 +226,9 @@ class RoePendingC3Tests(unittest.TestCase):
         v = db.get_vote_sync(vid)
         p = db.get_proposal_sync(pid)
         embed_before, _ = asyncio.run(vcog.vote_message(guild, v, p))
-        who_before = next(f.value for f in embed_before.fields if "Eligible" in f.name)
-        self.assertIn("[ALP2] (RoE pending)", who_before)
-        self.assertNotIn("[BRV] (RoE pending)", who_before)
+        # die Abstimmungskarte listet die berechtigten Allianzen nicht mehr (Nutzer 2026-12-24)
+        self.assertFalse([f for f in embed_before.fields if "Eligible" in f.name])
+        self.assertNotIn("ALP2", str(embed_before.to_dict()))
 
         dcog = draft_mod.DraftCog(bot)
         dcog.map = MagicMock()
@@ -252,8 +252,7 @@ class RoePendingC3Tests(unittest.TestCase):
         self.assertIsNotNone(db.get_confirmation_sync(gid, "ALP2"))
 
         embed_after, _ = asyncio.run(vcog.vote_message(guild, v, p))
-        who_after = next(f.value for f in embed_after.fields if "Eligible" in f.name)
-        self.assertNotIn("(RoE pending)", who_after)
+        self.assertNotIn("(RoE pending)", str(embed_after.to_dict()))
 
     def test_2d2_admin_roe_pending_command_confirm_and_revoke_with_admin_log(self):
         """R50 2d.2: Admins können (RoE pending) mit zwei Ausgängen beenden: confirm (bestätigt) oder revoke (ohne RoE)."""

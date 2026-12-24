@@ -1452,17 +1452,12 @@ class VotesCog(commands.GroupCog, group_name="votes", group_description="Senate 
         title = f"🗳️ {plain(v['title'])}" + (t("vote_runoff_suffix") if v["runoff_of"] else "")
         e = discord.Embed(title=title[:256], description=self.describe(p, 3500),
                           color=discord.Color.blurple() if result is None else discord.Color.dark_grey())
-        alliances = json.loads(v["alliances"])
         o = self.opts(v)
         if o["voters"] == "role":
             e.add_field(name=t("vote_who_role"), inline=False, value=f"<@&{o.get('role')}>")
         elif o["voters"] == "everyone":
             e.add_field(name=t("vote_who_everyone"), inline=False, value=t("vote_who_everyone_value"))
-        else:
-            pending_roe = set(await db.pending_roe_tags(guild.id))
-            e.add_field(name=t(f"vote_who_{o['voters']}"), inline=False,
-                        value=", ".join(f"[{a}] (RoE pending)" if a in pending_roe else f"[{a}]"
-                                        for a in alliances)[:1024] or t("vote_nobody_eligible"))
+        # Senat/Admirale: keine Liste der berechtigten Allianzen auf der Karte (Nutzer 2026-12-24)
         if v["kind"] == "admin":
             e.set_footer(text=t("vote_admin_footer", id=vt.vote_ref(v["id"]), mode=t(f"vote_mode_{o['mode']}"),
                                 quorum=t("vote_quorum_on") if o.get("quorum") else t("vote_quorum_off")))
