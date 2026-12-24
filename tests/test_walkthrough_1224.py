@@ -537,5 +537,163 @@ class RestartStfcWaitTests(Base):
         self.assertTrue(any("no saved stfc.pro data" in x for x in self.logs(c)))
 
 
+def merge_setup(gid, c, into="A3", new=False):
+    """Eingefrorenes Ranking A0..A7 (IDs 600+i); A5 schrumpft (2 Spieler) und seine Mitglieder sind jetzt bei `into`
+    bzw. (new=True) A2 + A5 -> neue Allianz ZN (699)."""
+    import json
+    from types import SimpleNamespace
+    rid = frozen_ranking(gid, c)
+    old = {str(600 + i): [(600 + i) * 10] for i in range(8)}
+    old.update({"602": [6020, 6021], "605": [6050, 6051]})
+    db.update_ranking_sync(rid, rosters=json.dumps(old))
+    now_live = live()
+    now_live["A5"] = SimpleNamespace(alliance_id=605, tag="A5", name="x", power=1, players=2)
+    if new:
+        now_live["A2"] = SimpleNamespace(alliance_id=602, tag="A2", name="x", power=1, players=2)
+        now_live["ZN"] = SimpleNamespace(alliance_id=699, tag="ZN", name="new", power=1, players=6)
+        members = {699: {6020, 6021, 6050, 6051, 1}, 602: {9}, 605: {8}}
+    else:
+        members = {600 + int(into[1:]): {6050, 6051, 1}, 605: {8}}
+    c.bot.get_cog("RenameCog").pro.alliances = AsyncMock(return_value=now_live)
+    c._fetch_rosters = AsyncMock(side_effect=lambda _rc, ids: {i: members.get(i, {i * 10}) for i in ids})
+    return rid
+
+
+class MergeKeepTests(Base):
+    """U9: Fusion X + Y vor dem Start gilt automatisch - Admins können Y per Knopf trotzdem im Ranking lassen."""
+
+    def click(self, c, gid, rid, sid):
+        from unittest.mock import patch
+        from bot401.cogs import draft_ranking
+        i = inter(gid)
+        i.guild_id = gid
+        i.response.send_message = AsyncMock()
+        with patch.object(draft_ranking, "is_admin", return_value=True):
+            asyncio.run(c.rank_keep(i, rid, sid))
+        return i.response.send_message.await_args.args[0]
+
+    def test_check_report_offers_the_button_and_the_start_keeps_y(self):
+        c = cog(live())
+        rid = merge_setup(24901, c)
+        did = db.create_draft_sync(24901, "15", "202701212000", [], begin_at=time.time() + 1800, ranking_id=rid)
+        self.assertIsNotNone(did)
+        asyncio.run(c.monitor_rankings(MagicMock(id=24901)))
+        call = c._admin.await_args
+        self.assertIn("[A5] seems to have merged into [A3]", call.args[1])
+        view = call.kwargs.get("view")
+        self.assertIsNotNone(view)
+        self.assertEqual([b.custom_id for b in view.children], [f"b401:rank:keep:{rid}:605"])
+        plan = asyncio.run(c.start_plan_from(MagicMock(id=24901), db.get_ranking_sync(rid)))
+        self.assertNotIn("A5", [tag for _r, tag, _n in plan["slots"]])     # ohne Klick: Fusion gilt (U9)
+        self.assertIn("stays in the ranking", self.click(c, 24901, rid, 605))
+        self.assertEqual(db.get_ranking_sync(rid)["merge_keep"], "[605]")
+        plan = asyncio.run(c.start_plan_from(MagicMock(id=24901), db.get_ranking_sync(rid)))
+        self.assertIn("A5", [tag for _r, tag, _n in plan["slots"]])
+        self.assertEqual(plan["merge_kept"], [("A5", "A3")])
+        self.assertIn("applies again", self.click(c, 24901, rid, 605))        # zweiter Klick: zurück
+        plan = asyncio.run(c.start_plan_from(MagicMock(id=24901), db.get_ranking_sync(rid)))
+        self.assertNotIn("A5", [tag for _r, tag, _n in plan["slots"]])
+
+    def test_no_button_when_y_is_gone_and_none_after_the_start(self):
+        from bot401.cogs.draft_ranking import keep_view
+        self.assertIsNone(keep_view(1, [{"kind": "into_draft", "src_id": 605, "src_tag": "A5", "src_listed": False}]))
+        c = cog(live())
+        rid = merge_setup(24902, c)
+        running = db.create_draft_sync(24902, "15", rk.when_of(db.get_ranking_sync(rid)["season_start"]),
+                                       [(1, "A0", 5)], ranking_id=rid)
+        db.update_draft_sync(running, status="running")
+        self.assertIn("closed", self.click(c, 24902, rid, 605))
+        self.assertEqual(db.get_ranking_sync(rid)["merge_keep"], "[]")
+
+
+class MergeNewCardTests(Base):
+    """F12: Fusion X + Y -> neue Allianz Z vor dem Start - Start hält, Admin-Karte; ohne Antwort Z oben."""
+
+    def held(self, gid):
+        c = cog(live())
+        rid = merge_setup(gid, c, new=True)
+        did = db.create_draft_sync(gid, "15", "202701212000", [], begin_at=time.time() - 60, ranking_id=rid)
+        c.kickoff, c.reset_channels = AsyncMock(), AsyncMock(return_value=[])
+        c.load_map = AsyncMock(return_value=MagicMock())
+        c.post_registered_card = AsyncMock(return_value=True)
+        c.post_qoda_card = AsyncMock()
+        asyncio.run(c.launch(MagicMock(id=gid), db.get_draft_sync(did)))
+        return c, rid, did
+
+    def tags(self, did):
+        return [s["tag"] for s in db.draft_slots_sync(did)]
+
+    def test_start_waits_with_a_card_and_without_an_answer_z_gets_the_higher_place(self):
+        c, rid, did = self.held(25001)
+        d = db.get_draft_sync(did)
+        self.assertEqual(d["status"], "scheduled")
+        self.assertAlmostEqual(d["begin_at"], draft_mod.merge_card_deadline(time.time()), delta=5)
+        cards = db.open_cards_sync(25001, did, "merge_new")
+        self.assertEqual([x["ref"] for x in cards], ["699"])
+        c.kickoff.assert_not_awaited()
+        c.post_qoda_card.assert_awaited()                                  # Qoda-Karte wieder offen
+        self.assertTrue(any("waits for the decision" in x.args[1] for x in c._admin.await_args_list))
+        import json
+        data = json.loads(cards[0]["data"])
+        data["until"] = time.time() - 1                                    # Frist vorbei, keine Antwort
+        with db._conn() as conn:
+            conn.execute("UPDATE admin_cards SET data = ? WHERE id = ?", (json.dumps(data), cards[0]["id"]))
+        asyncio.run(c.launch(MagicMock(id=25001), db.get_draft_sync(did)))
+        c.kickoff.assert_awaited_once()
+        self.assertEqual(self.tags(did)[:4], ["A0", "A1", "ZN", "A3"])     # ZN auf dem Platz von A2
+        self.assertNotIn("A5", self.tags(did))
+        self.assertEqual(db.get_card_sync(cards[0]["id"])["closed_reason"], "timeout")
+        self.assertEqual(db.get_ranking_sync(rid)["merge_new_choice"], '{"699": "z"}')
+        self.assertTrue(any("No answer on the merge" in x.args[1] for x in c._admin.await_args_list))
+
+    def test_drop_both_on_the_card_starts_without_the_sources(self):
+        from unittest.mock import patch
+        c, rid, did = self.held(25002)
+        card = db.open_cards_sync(25002, did, "merge_new")[0]
+        i = inter(25002)
+        i.guild_id = 25002
+        i.response.edit_message = AsyncMock()
+        with patch.object(draft_mod, "is_admin", return_value=True):
+            asyncio.run(c.merge_new_click(i, card["id"], "drop"))
+        c.kickoff.assert_awaited_once()
+        self.assertFalse({"A2", "A5", "ZN"} & set(self.tags(did)))
+        self.assertEqual(db.get_card_sync(card["id"])["closed_reason"], "drop")
+        logs = [x.args[1] for x in c._admin.await_args_list]
+        self.assertTrue(any("[A2], [A5] leave the ranking" in x for x in logs))
+        self.assertTrue(any("left out after a merge into a new alliance" in x for x in logs))
+
+    def test_card_text_and_deadline(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        sent = []
+
+        class Ch:
+            async def send(self, **kw):
+                sent.append(kw)
+                return SimpleNamespace(id=1, channel=SimpleNamespace(id=2))
+        c = cog(live())
+        card = {"id": 7, "data": '{"season": "15", "target": "ZN", "sources": ["A2", "A5"], "until": 1800000000}'}
+        with patch.object(draft_mod, "admin_channel", return_value=Ch()):
+            asyncio.run(c._post_merge_new_card(MagicMock(id=1), card))
+        text = sent[0]["embed"].description
+        self.assertIn("[A2], [A5] seem to have merged into the new alliance **[ZN]**", text)
+        self.assertIn("Without an answer by <t:1800000000:F>, [ZN] gets the higher place", text)
+        self.assertEqual([b.item.label for b in sent[0]["view"].children], ["[ZN] gets the higher place", "Drop both"])
+        noon = dt.datetime(2027, 1, 11, 12, 0, tzinfo=dt.timezone.utc).timestamp()
+        self.assertEqual(draft_mod.merge_card_deadline(noon), noon + 6 * 3600)          # 18:00 UTC
+        late = noon + 7 * 3600                                                           # 19:00: mindestens 6 h
+        self.assertEqual(draft_mod.merge_card_deadline(late), late + 6 * 3600)
+
+    def test_manual_start_offers_the_card_once(self):
+        c = cog(live())
+        rid = merge_setup(25003, c, new=True)
+        c.post_registered_card = AsyncMock(return_value=True)
+        ev = {"kind": "into_new", "target_id": 699, "target_tag": "ZN", "sources": [(3, "A2", 1.0), (6, "A5", 1.0)]}
+        row = db.get_ranking_sync(rid)
+        asyncio.run(c.offer_merge_new_cards(MagicMock(id=25003), row, [ev]))
+        asyncio.run(c.offer_merge_new_cards(MagicMock(id=25003), row, [ev]))
+        self.assertEqual(len(db.open_cards_sync(25003, None, "merge_new")), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

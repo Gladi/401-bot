@@ -735,9 +735,39 @@ T = {
     "rank_log_monitor": "🔎 Check before the territory selection of season **{season}** (starts {start}):",
     "rank_monitor_gone": "• [{tag}] is no longer listed on stfc.pro.",
     "rank_monitor_merge": "• [{src}] seems to have merged into [{dst}] ({pct} % of its members).",
-    "rank_monitor_merge_new": "• {src} seem to have merged into the new alliance [{dst}]. [{dst}] gets no place by "
-                              "itself yet: sources still listed on stfc.pro keep their places, sources that are gone "
-                              "are left out at the start (with their Qoda role).",
+    "rank_monitor_merge_new": "• {src} seem to have merged into the new alliance [{dst}]. At the start the bot stops "
+                              "and asks you on a card: [{dst}] gets the higher place, or both leave the ranking; "
+                              "without an answer by 18:00 UTC [{dst}] gets the higher place.",
+    "rank_monitor_keep_hint": "If an alliance should stay in the ranking despite the merge, use its button below "
+                              "(until the start).",
+    "rank_btn_merge_keep": "Keep [{tag}] in the ranking",
+    "rank_merge_keep_done": "✅ [{tag}] stays in the ranking - the start does not apply this merge. Click again to undo.",
+    "rank_merge_keep_undone": "↩️ The merge of [{tag}] applies again at the start (rule 4.3).",
+    "rank_log_merge_keep": "🔀 {user}: [{tag}] stays in the ranking of season **{season}** despite the detected merge "
+                           "(rule 4.3 is not applied at the start).",
+    "rank_log_merge_keep_undo": "🔀 {user}: the detected merge of [{tag}] applies again at the start of season "
+                                "**{season}** (rule 4.3).",
+    "rank_log_merge_kept_start": "🔀 Start of season **{season}**: kept in the ranking despite a merge (admin "
+                                 "decision): {pairs}.",
+    "rank_merge_new_t": "Merge Into a New Alliance - Decide",
+    "rank_merge_new_card": "⚠️ Season **{season}**: {sources} seem to have merged into the new alliance **[{target}]**, "
+                           "which is not in the ranking. The territory selection does not start before you decide "
+                           "(rule 4.3):\n• **[{target}] gets the higher place** - [{target}] takes the highest place "
+                           "of {sources}; the other places drop out and the reserve moves up.\n• **Drop both** - "
+                           "{sources} leave the ranking and [{target}] gets no place; the reserve moves up.\nWithout "
+                           "an answer by {until}, [{target}] gets the higher place. The bot does not set Discord "
+                           "roles or contacts for [{target}] yet - please check them by hand.",
+    "rank_btn_merge_new_z": "[{target}] gets the higher place", "rank_btn_merge_new_drop": "Drop both",
+    "rank_merge_new_what_z": "[{target}] gets the higher place", "rank_merge_new_what_drop": "{sources} leave the ranking",
+    "rank_log_merge_new_choice": "🔀 {user} decided for season **{season}**: {what}.",
+    "rank_log_merge_new_wait": "⏸️ The territory selection of season **{season}** waits for the decision on a merge "
+                               "into a new alliance (card above, until {until}).",
+    "rank_log_merge_new_timeout": "🔀 No answer on the merge of {sources} into [{target}] (season **{season}**) - "
+                                  "[{target}] gets the higher place (rule 4.3).",
+    "rank_log_merge_dropped_start": "🔀 Start of season **{season}**: left out after a merge into a new alliance "
+                                    "(admin decision): {tags}.",
+    "rank_merge_new_decide_first": "⚠️ {sources} merged into the new alliance {target} before the start. Please decide "
+                                   "on the card in the admin channel first, then run `/draft start` again.",
     "rank_monitor_footer": "Nothing is changed now. At the start the bot leaves out alliances that are gone and the "
                            "reserve moves up (rule 3.4).",
     "rank_card_hint": "⚠️ {tags} seems to be gone. Unless you change it here, the start uses A [{a}] · B [{b}].",
@@ -745,6 +775,10 @@ T = {
                               "renamed: {renamed} · merged (rule 4.3, the remaining alliance keeps the higher place): "
                               "{merged}.",
     "draft_ranking_merged": "\n🔗 Merged since the ranking (rule 4.3): {pairs}",
+    "draft_ranking_merge_keep_hint": "\n↪️ To keep a merged alliance in the ranking anyway, use its button below, then "
+                                     "run `/draft start` again.",
+    "draft_ranking_merge_kept": "\n🔀 Kept despite a merge (admin decision): {pairs}",
+    "draft_ranking_merge_dropped": "\n🔀 Left out after a merge into a new alliance (admin decision): {tags}",
     "draft_log_fewer": "[{tag}] took fewer territories than allowed: {n} of {count} (confirmed twice by {user}).",
     "draft_log_short": "[{tag}] confirmed a pick after which not every following alliance can get its full number "
                        "({user}).",

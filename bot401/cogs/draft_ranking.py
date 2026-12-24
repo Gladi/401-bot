@@ -87,6 +87,38 @@ class RankCacheButton(discord.ui.DynamicItem[discord.ui.Button],
         await interaction.client.get_cog("DraftCog").rank_cache(interaction, self.ranking_id, self.act)
 
 
+class RankKeepButton(discord.ui.DynamicItem[discord.ui.Button],
+                     template=r"b401:rank:keep:(?P<rid>\d+):(?P<sid>\d+)"):
+    """U9 [N]: erkannte Fusion X + Y zwischen Ranking und Start - Admins lassen Y trotzdem im Ranking (erneut: zurück)."""
+
+    def __init__(self, ranking_id: int, src_id: int, tag: str = "Y"):
+        super().__init__(discord.ui.Button(label=t("rank_btn_merge_keep", tag=tag)[:80], emoji="🔀",
+                                           style=discord.ButtonStyle.secondary,
+                                           custom_id=f"b401:rank:keep:{ranking_id}:{src_id}"))
+        self.ranking_id, self.src_id = ranking_id, src_id
+
+    @classmethod
+    async def from_custom_id(cls, interaction: discord.Interaction, item: discord.ui.Button, match):
+        return cls(int(match["rid"]), int(match["sid"]))
+
+    @guarded
+    async def callback(self, interaction: discord.Interaction):
+        await interaction.client.get_cog("DraftCog").rank_keep(interaction, self.ranking_id, self.src_id)
+
+
+def keep_view(ranking_id: int, merges: List[dict]) -> Optional[discord.ui.View]:
+    """U9: je erkannter Fusion X + Y ein Knopf „Keep [Y] in the ranking“ - nur, solange Y auf stfc.pro steht (sonst
+    fiele Y beim Start ohnehin als aufgelöst weg)."""
+    items = [ev for ev in merges if ev.get("kind") == "into_draft" and isinstance(ev.get("src_id"), int)
+             and ev.get("src_listed")]
+    if not items:
+        return None
+    view = discord.ui.View(timeout=None)
+    for ev in items[:20]:
+        view.add_item(RankKeepButton(ranking_id, ev["src_id"], ev["src_tag"]))
+    return view
+
+
 class RankingMixin:
     # ---------- gespeicherter stfc.pro-Stand (X12) ----------
     async def save_server_page(self, server: int, ranking: list):
@@ -170,6 +202,34 @@ class RankingMixin:
                                                                       when=f"<t:{int(taken_at)}:f>"))
         await self._admin(interaction.guild, t("rank_log_cache", season=row["season"], user=interaction.user.mention,
                                                when=f"<t:{int(taken_at)}:f>"), ping=True)
+
+    async def rank_keep(self, interaction: discord.Interaction, ranking_id: int, src_id: int):
+        """U9 [N]: Y trotz erkannter Fusion im Ranking lassen (erneuter Klick: Fusion gilt wieder) - bis zum Start."""
+        from bot401.cogs.draft import STARTED                # draft importiert dieses Modul
+        if not is_admin(interaction.user, await db.get_config(interaction.guild_id)):
+            await interaction.response.send_message(t("admin_only"), ephemeral=True)
+            return
+        row = await db.get_ranking(ranking_id)
+        if row is None or row["status"] != "frozen" or \
+                await db.draft_started_for(row["guild_id"], row["season_start"], STARTED):
+            await interaction.response.send_message(t("rank_card_closed"), ephemeral=True)
+            return
+        entries, _r, _v = self.frozen(row)
+        tag = next((e["tag"] for e in entries if e.get("stfc_id") == src_id), "?")
+        try:
+            keep = [x for x in json.loads(row.get("merge_keep") or "[]") if isinstance(x, int)]
+        except (TypeError, ValueError):
+            keep = []
+        undo = src_id in keep
+        keep = [x for x in keep if x != src_id] if undo else keep + [src_id]
+        if not await db.update_ranking(ranking_id, only_if={"merge_keep": row.get("merge_keep")},
+                                       merge_keep=json.dumps(keep)):
+            await interaction.response.send_message(t("card_state_changed"), ephemeral=True)
+            return
+        await interaction.response.send_message(t("rank_merge_keep_undone" if undo else "rank_merge_keep_done",
+                                                  tag=tag), ephemeral=True)
+        await self._admin(interaction.guild, t("rank_log_merge_keep_undo" if undo else "rank_log_merge_keep",
+                                               season=row["season"], tag=tag, user=interaction.user.mention))
 
     @staticmethod
     def cache_auto_at(ranking: dict) -> Optional[float]:
@@ -501,7 +561,10 @@ class RankingMixin:
                     lines.append(t("rank_monitor_merge_new", src=", ".join(f"[{x[1]}]" for x in ev["sources"]),
                                    dst=ev["target_tag"]))
             lines.append(t("rank_monitor_footer"))
-            await self._admin(guild, "\n".join(lines), ping=bool(holders))
+            view = keep_view(r["id"], result["merges"])
+            if view is not None:
+                lines.append(t("rank_monitor_keep_hint"))
+            await self._admin(guild, "\n".join(lines), ping=bool(holders), view=view)
             if holders:
                 a, b = result["next_pair"]
                 await self.post_qoda_card(guild, await db.get_ranking(r["id"]), reason="rank_card_superseded",
@@ -555,18 +618,20 @@ class RankingMixin:
             live_rosters = dict(live_rosters)
             live_rosters.update(await self._fetch_rosters(rename_cog, extra))
             merges = detect_merges(snapshots, live_by_id, live_rosters)
-        merged = {ev["src_tag"] for ev in merges if ev["kind"] == "into_draft"}
         from bot401.cogs import draft as _draft          # Review R11 M4: dieselbe Wirkung wie beim Start
+        # Review R12 M2: Reihenfolge und Qoda-Paar wie beim Start (plan_start_merges + start_qoda_pair), mit den
+        # Admin-Entscheidungen U9 (Y bleibt) und F12 (Z oben / beide raus)
+        after, pairs, _open_new, info = _draft.plan_start_merges(ranking, entries, merges)
+        merged = {old for old, _new in pairs} | set(info["dropped"])
+        reported = {ev["src_tag"] for ev in merges if ev["kind"] == "into_draft"}      # gemeldet, auch wenn behalten
         if _draft.MERGE_NEW_AT_START:
-            merged |= {src[1] for ev in merges if ev["kind"] == "into_new" for src in ev["sources"]}
-        gone = [e["tag"] for e in known if e["stfc_id"] not in live_by_id and e["tag"] not in merged]
+            reported |= {src[1] for ev in merges if ev["kind"] == "into_new" for src in ev["sources"]}
+        gone = [e["tag"] for e in known if e["stfc_id"] not in live_by_id and e["tag"] not in merged | reported]
         lost = set(gone) | merged
-        keys = {f"gone:{x}" for x in gone} | {f"merge:{x}" for x in merged}
+        keys = {f"gone:{x}" for x in gone} | {f"merge:{x}" for x in reported}    # je Beobachtung, nicht je Entscheidung
         keys |= {f"new:{src[1]}" for ev in merges if ev["kind"] == "into_new" for src in ev["sources"]}   # gemeldet
         tag_of = {e["stfc_id"]: e["tag"] for e in known}
         holders = [x for x in (tag_of.get(ranking.get("qoda_a_id")), tag_of.get(ranking.get("qoda_b_id"))) if x]
-        # Review R12 M2: Reihenfolge und Qoda-Paar wie beim Start (apply_start_merges + start_qoda_pair)
-        after, _merged = _draft.apply_start_merges(entries, merges)
         after = [e for e in after if e["tag"] not in set(gone)]
         kept = [e["tag"] for e in after]
         tag_by_id = _draft.holder_tags(after, {e["stfc_id"]: e["tag"] for e in after if e.get("stfc_id") is not None},
