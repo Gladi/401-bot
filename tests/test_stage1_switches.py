@@ -43,8 +43,11 @@ def _texts(cog):
 
 
 class Switch1Tests(unittest.TestCase):
+    def test_on_by_default_since_package_4(self):
+        self.assertTrue(draft.AUTO_HEALTH_ACTIONS)
+
+    @patch.object(draft, "AUTO_HEALTH_ACTIONS", False)
     def test_off_reports_dissolution_but_changes_nothing(self):
-        self.assertFalse(draft.AUTO_HEALTH_ACTIONS)        # Standard im Code bis Paket 4
         did = setup_running_draft(1901, SPEC)
         db.update_slot_sync(did, 2, status="done", picks=json.dumps([I["E"], I["F"]]), picked_at=2.0)
         db.save_draft_snapshot_sync(did, SNAP)
@@ -98,6 +101,7 @@ class Switch1Tests(unittest.TestCase):
             asyncio.run(cog.check_draft_health(guild, now=10_000.0 + DAY + 1))
         self.assertIsNotNone(db.draft_snapshot_sync(did)[2]["dissolve_alerted_at"])
 
+    @patch.object(draft, "AUTO_HEALTH_ACTIONS", False)    # nur Erkennung: Alarm wird zurückgesetzt, nichts ausgeführt
     def test_merge_back_requires_more_than_five_and_under_sixty_percent_at_target(self):
         did = setup_running_draft(1904, SPEC)
         db.save_draft_snapshot_sync(did, SNAP)

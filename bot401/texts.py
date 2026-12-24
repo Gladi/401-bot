@@ -512,6 +512,8 @@ T = {
     "draft_dissolved_freed": "💨 **[{tag}]** (rank {rank}) dissolved on stfc.pro - its territories ({names}) are free again and everyone below moves up one place.",
     "draft_dropped_counts": "New territory numbers (only for alliances that have not picked yet): {counts}",
     "draft_turn_count_changed": "ℹ️ A place above you dropped out - you now pick up to {count} territories. Your deadline stays.",
+    "draft_turn_qoda_missed": "⏰ Missed deadline - you now pick up to {count} territories and have {hours} more "
+                              "hours. If you miss again, you move down another rank.",
     "draft_turn_now_solo": "👑 [{tag}] dropped out - you now hold the Qoda claim alone and your pick must include Qoda.",
     "draft_qlost_a": "👑 Qoda Alliance A **[{tag}]** is gone (dissolved or merged) - it counts as pass and leaves the turn order. The rules for this case apply right away; the admins have been informed.",
     "draft_qlost_b": "👑 Qoda Alliance B **[{tag}]** is gone (dissolved or merged) - it counts as pass and leaves the turn order. The rules for this case apply right away; the admins have been informed.",
@@ -948,6 +950,14 @@ T = {
     "draft_missed_last": "⏰ **[{tag}]** did not pick in time - as the last alliance it stays on rank {rank} and gets "
                          "a new deadline.",
     "draft_missed_qoda": "⏰ **[{tag}]** did not pick in time and loses the first pick - it picks on its regular rank.",
+    "draft_missed_qoda_swap": "⏰ **[{tag}]** did not pick in time as Qoda A. The roles swap: **[{other}]** now picks "
+                              "first as Qoda A, then [{tag}] picks as Qoda B.",
+    "draft_missed_qoda_chain": "⏰ **[{tag}]** did not pick in time as Qoda B. It keeps the Qoda pick and gets "
+                               "{hours} more hours.",
+    "draft_missed_qoda_fixed": "⏰ **[{tag}]** did not pick in time as Qoda B again. To keep the Qoda rotation "
+                               "working, it gets these territories: **{names}**.",
+    "draft_missed_moved": "[{tag_down}] moves down to rank {down} ({down_count} territories), **[{up}]** moves up to "
+                          "rank {up_rank} ({up_count} territories).",
     "draft_paused": "⏸️ The territory selection is paused ({user}).",
     "draft_resumed": "▶️ The territory selection continues ({user}).",
     "draft_resumed_deadline": "▶️ The territory selection continues ({user}). [{tag}] now has until {when}.",
@@ -1047,6 +1057,16 @@ T = {
     "draft_log_missed_last": "[{tag}] missed the deadline on rank {rank} (last alliance) - new deadline. Admins: "
                              "decide whether to wait or /draft skip.",
     "draft_log_missed_qoda": "[{tag}] missed the Qoda first pick and picks on its regular rank.",
+    "draft_log_season_started_running": "⚠️ Season {season} has started, but the territory selection is still "
+                                        "running (status: {status}). Nothing happens automatically - please decide "
+                                        "how to finish it (/draft status).",
+    "draft_log_missed_qoda_swap": "[{tag}] missed its turn as Qoda A - roles swapped, [{other}] is now Qoda A, [{tag}] "
+                                  "is Qoda B on rank {down}.",
+    "draft_log_missed_qoda_chain": "[{tag}] missed its turn as Qoda {role} - now rank {rank} with up to {count} "
+                                   "territories, 4 more hours, Territory/Admiral/Vice pinged.",
+    "draft_log_missed_qoda_fixed": "[{tag}] missed its Qoda B turn at 3 territories - fixed allocation: {names}.",
+    "draft_log_missed_qoda_fixed_failed": "[{tag}] missed its Qoda B turn at 3 territories, but no valid fixed "
+                                          "allocation exists - it got 4 more hours instead. Please check.",
     "draft_log_done": "Season {season} is complete - final allocations posted.",
     "draft_log_done_unposted": "Season {season} is complete - the final allocations are not posted yet (the bot tries "
                                "again).",

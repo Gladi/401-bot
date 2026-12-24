@@ -47,6 +47,9 @@ DISCUSSION = (("territory_discuss_en", "en"), ("territory_discuss_de", "de"))   
 NO_T1 = "no_t1"         # Slot-Status: automatisch übersprungen, weil kein freies T1 mehr da war
 QODA_CARDS = ("qoda_rules_msg", "qoda_history_msg")      # Config-Schlüssel der Karten im Qoda-Kanal, in Reihenfolge
 HOUR = 3600
+QODA_MISS_HOURS = 4               # G1 [N]: B-Kette - versäumter Qoda-Zug, je Stufe 4 h mehr
+QODA_B_FIXED_SETS = {"Framtid": ("Aylus", "Duportas", "Nujord"),    # G1 [N]: feste Zuteilung für B bei 3 Gebieten,
+                     "Duportas": ("Nujord", "Framtid", "Hrojost")}  # je nachdem, was A genommen hat
 QODA_REMIND_STEPS = (480, 840)    # 4.2 U6.1 [A]: Qoda-Erinnerungen nach 480 und 840 Min (Frage + 2 = 3 Pings)
 SNAPSHOT_PAUSE = 1.0    # Pause zwischen stfc.pro-Spielerabrufen beim Start-Snapshot (2c)
 HEALTH_CHECK_EVERY = 6 * HOUR    # Auflösungs-/Fusionserkennung während des Drafts alle 6 h (schont stfc.pro)
@@ -56,8 +59,8 @@ MERGE_CHOICE_AFTER = 24 * HOUR   # 24-h-Frist für Auswahlkarte wenn A und B bei
 MERGE_THRESHOLD = 0.60           # 60 % der Start-Mitglieder in anderer Allianz (Q4-B)
 MERGE_SHRINK_MAX = 5             # fehlend oder <= 5 Spieler -> Fusionskandidat
 # Schalter 1 (b3/b4): aus = Auflösungen und Fusionen nur erkennen und melden, nie automatisch ausführen (auch nicht
-# über Flush oder /draft resume). Geht mit Paket 4 an; aufgestaute Ereignisse werden dann vor der Ausführung frisch geprüft.
-AUTO_HEALTH_ACTIONS = False
+# über Flush oder /draft resume). Seit Paket 4 an; aufgestaute Ereignisse werden vor der Ausführung frisch geprüft.
+AUTO_HEALTH_ACTIONS = True
 OUTBOX_RETRY = (300, 900, 1800, 3600, 3600, 3600)   # Z50: Abstände der Nachholversuche (s), danach aufgeben
 STALL_AFTER = 180                 # Review R15 H1/M1: so lange muss ein Zug ohne Karte bzw. ohne Zug bestehen
 REPOST_MAX_WAIT = 3600            # Review R16 M5: Nachposten der Zugkarte nach Fehlschlag 6, 12, 24 … Min, höchstens 1 h
@@ -4565,9 +4568,13 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
         return vid, link
 
     async def post_turn(self, guild: discord.Guild, draft: dict, slot: dict, slots: List[dict], reduced=False,
-                        note: Optional[Tuple[str, dict]] = None):
-        """note: (Textschlüssel, Werte) für einen Hinweis über dem Zug (in beiden Sprachen)."""
-        ping = await self.first_ping(guild, slot["tag"])
+                        note: Optional[Tuple[str, dict]] = None, ping_all: bool = False):
+        """note: (Textschlüssel, Werte) für einen Hinweis über dem Zug (in beiden Sprachen).
+        ping_all: Territory, Admiral und Vize pingen (G1 B-Kette), sonst nur first_ping."""
+        if ping_all:
+            ping = list(dict.fromkeys(u for group in await self.contact_groups(guild, slot["tag"]) for u in group))
+        else:
+            ping = await self.first_ping(guild, slot["tag"])
         role = slot["qoda"]
         restart_vote = await self.active_restart_vote(guild, draft)
         roe_pending = slot["tag"] in set(await db.pending_roe_tags(guild.id))
@@ -4968,6 +4975,13 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
                     await self.remind_qoda(guild, draft)
                 except Exception:  # noqa: BLE001 - nicht erneut versuchen (Zeitpunkt ist schon gelöscht)
                     log.exception("Qoda-Erinnerung nicht gesendet")
+        for draft in await db.season_ping_due():                  # X6/F16: einmal Admin-Ping, keine Automatik
+            guild = self.bot.get_guild(draft["guild_id"])
+            if guild:
+                try:
+                    await self.season_start_ping(guild, draft)
+                except Exception:  # noqa: BLE001 - nächste Minute erneut
+                    log.exception("Hinweis „Draft läuft bei Season-Start noch“ nicht gesendet")
         for draft in await db.running_drafts():
             guild = self.bot.get_guild(draft["guild_id"])
             slot = next((s for s in await db.draft_slots(draft["id"]) if s["status"] == "active"), None)
@@ -5169,7 +5183,10 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
                     or slot["deadline"] >= time.time():          # inzwischen gewählt, verlängert oder pausiert
                 return
             await self._close_turn_message(guild, slot)
-            if slot["tag"] in holders(draft):                       # Qoda-Allianz: verliert nur das Vorrecht
+            role = qoda_role(draft, slot["tag"])
+            if role in ("A", "B"):                                  # G1 [N]: Rollentausch bzw. B-Kette
+                await self._missed_holder_locked(guild, draft, slots, slot, role)
+            elif slot["tag"] in holders(draft):                     # alleiniger Halter: verliert nur das Vorrecht
                 side = "a" if slot["tag"] == draft["qoda_a"] else "b"
                 await db.update_draft(draft["id"], **{f"{side}_choice": "missed"})
                 await db.update_slot(draft["id"], slot["rank"], status="waiting", deadline=None, qoda=None,
@@ -5201,6 +5218,87 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
                                up_rank=pos(slot), up_count=band_count(bands, pos(slot)))
                 await self._admin(guild, t("draft_log_missed", tag=slot["tag"], down=pos(below), up=below["tag"]))
         await self.next_turn(guild, draft["id"])
+
+    async def _slide_down_locked(self, draft: dict, slot: dict, below: dict, bands) -> dict:
+        """Regel 4.4: slot rutscht einen Platz ab, below rückt auf; die Zahlen folgen den Positionen."""
+        await db.update_slot(draft["id"], slot["rank"], count=band_count(bands, pos(slot)))
+        await db.update_slot(draft["id"], below["rank"], count=band_count(bands, pos(below)))
+        await db.swap_slots(draft["id"], slot["rank"], below["rank"])
+        return {"tag_down": slot["tag"], "down": pos(below), "down_count": band_count(bands, pos(below)), "up": below["tag"],
+                "up_rank": pos(slot), "up_count": band_count(bands, pos(slot))}
+
+    async def _missed_holder_locked(self, guild: discord.Guild, draft: dict, slots: List[dict], slot: dict,
+                                    role: str):
+        """G1 [N, 2026-12-24]: ein Qoda-Halter (beide behalten) verpasst seine Gebiets-Zugfrist.
+        A versäumt (einmal, B wartet noch): Rollen tauschen, A rutscht einen Platz ab (4.4); der neue A wählt mit
+        vollem Zug, danach der alte A als B. B versäumt (B-Kette): einen Platz ab, Zug +4 h mit Ping an Territory,
+        Admiral und Vize, solange B noch 4 oder 5 Gebiete hat; bei 3 feste Zuteilung (Qoda-Rotation)."""
+        bands = (await self.draft_values(draft))["bands"]
+        other_tag = draft["qoda_b"] if role == "A" else draft["qoda_a"]
+        other = next((s for s in slots if s["tag"] == other_tag), None)
+        below = next((s for s in slots if pos(s) > pos(slot) and s["status"] == "waiting"), None)
+        moved = await self._slide_down_locked(draft, slot, below, bands) if below else None
+        if role == "A" and other is not None and other["status"] == "waiting" and not draft.get("qoda_swapped"):
+            await db.update_slot(draft["id"], slot["rank"], status="waiting", deadline=None, qoda=None,
+                                 misses=slot["misses"] + 1)
+            await db.update_draft(draft["id"], qoda_a=other_tag, qoda_b=slot["tag"], qoda_swapped=1)
+            await self._say_moved(guild, "draft_missed_qoda_swap", moved, tag=slot["tag"], other=other_tag)
+            await self._admin(guild, t("draft_log_missed_qoda_swap", tag=slot["tag"], other=other_tag,
+                                       down=moved["down"] if moved else pos(slot)))
+            await self.refresh_qoda_history(guild, await db.get_draft(draft["id"]))
+            await self.write_sheet(draft["id"])
+            return
+        slots = await db.draft_slots(draft["id"])
+        fresh = next(s for s in slots if s["rank"] == slot["rank"])
+        if role == "B" and moved and fresh["count"] <= 3:
+            picks = await asyncio.to_thread(self._qoda_b_fixed, draft, slots, fresh)
+            if picks:
+                await db.update_slot(draft["id"], slot["rank"], status="done", picks=json.dumps(picks),
+                                     picked_at=time.time(), picked_by=None, deadline=None, qoda="B",
+                                     count=max(fresh["count"], len(picks)), misses=slot["misses"] + 1)
+                names = self.map.names(picks)
+                await self._say_moved(guild, "draft_missed_qoda_fixed", moved, tag=slot["tag"], names=names)
+                await self._admin(guild, t("draft_log_missed_qoda_fixed", tag=slot["tag"], names=names))
+                slots = await db.draft_slots(draft["id"])
+                try:
+                    await self.post_auto(guild, draft, slots, next(s for s in slots if s["rank"] == slot["rank"]),
+                                         picks)
+                except Exception:  # noqa: BLE001
+                    log.exception("Feste Qoda-B-Zuteilung für [%s] nicht öffentlich gepostet", slot["tag"])
+                    await self.queue_announcement(guild, draft["id"], "auto", rank=slot["rank"])
+                await self.write_sheet(draft["id"])
+                return
+            await self._admin(guild, t("draft_log_missed_qoda_fixed_failed", tag=slot["tag"]))
+        deadline = time.time() + QODA_MISS_HOURS * HOUR
+        await db.update_slot(draft["id"], slot["rank"], deadline=deadline, misses=slot["misses"] + 1, remind_at=None)
+        slots = await db.draft_slots(draft["id"])
+        fresh = next(s for s in slots if s["rank"] == slot["rank"])
+        await self._say_moved(guild, "draft_missed_qoda_chain", moved, tag=slot["tag"], hours=QODA_MISS_HOURS)
+        await self.post_turn(guild, draft, fresh, slots, ping_all=True,
+                             note=("draft_turn_qoda_missed", {"hours": QODA_MISS_HOURS, "count": fresh["count"]}))
+        await self._admin(guild, t("draft_log_missed_qoda_chain", tag=slot["tag"], role=role, rank=pos(fresh),
+                                   count=fresh["count"]))
+        await self.write_sheet(draft["id"])
+
+    async def _say_moved(self, guild: discord.Guild, key: str, moved: Optional[dict], **kw):
+        """Meldung im Draft-Kanal, bei einem Abrutschen (4.4) mit dem Satz, wer wohin rückt - in jeder Sprache."""
+        await self.post(guild, lambda lang: (tl(lang, key, **kw)
+                                             + (" " + tl(lang, "draft_missed_moved", **moved) if moved else ""), None))
+
+    def _qoda_b_fixed(self, draft: dict, slots: List[dict], slot: dict) -> Optional[List[str]]:
+        """G1: feste Auswahl für B (3 Gebiete) nach dem, was A genommen hat. Sonst (Namen fehlen, Gebiet belegt,
+        Regeln verletzt) die erste gültige Auswahl mit den Qoda-Vorgaben für B; None, wenn es keine gibt."""
+        a_slot = next((s for s in slots if s["tag"] == draft["qoda_a"]), None)
+        a_picks = picks_of(a_slot) if a_slot and a_slot["status"] == "done" else []
+        taken = taken_by(slots) - set(picks_of(slot))
+        for key, names in QODA_B_FIXED_SETS.items():
+            if self.map.tid(key) not in a_picks:
+                continue
+            ids = [self.map.tid(n) for n in names]
+            if all(ids) and not self.map.validate(ids, len(ids), taken, qoda="B", qoda_taken=a_picks, strict=False)[0]:
+                return sorted(ids)
+        options = suggest.candidates(self.map, max(slot["count"], 2), taken, "B", a_picks, strict=False)
+        return sorted(options[0]) if options else None
 
     # ---------- Admin-Befehle ----------
     async def _current(self, interaction: discord.Interaction, failed_ok: bool = False) -> Optional[dict]:
@@ -6065,6 +6163,16 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
         ranking = await db.get_ranking(draft["ranking_id"]) if draft.get("ranking_id") else None
         start = ranking.get("season_start") if ranking else None
         return bool(start) and (time.time() if now is None else now) >= float(start)
+
+    async def season_start_ping(self, guild: discord.Guild, draft: dict, now: Optional[float] = None) -> bool:
+        """X6/F16 [N]: läuft der Draft am Season-Start noch, einmal die Admins pingen (keine Automatik)."""
+        if not await self.season_started(draft, now):
+            return False
+        if not await db.update_draft(draft["id"], only_if={"season_pinged": 0}, season_pinged=1):
+            return False
+        await self._admin(guild, t("draft_log_season_started_running", season=draft["season"],
+                                   status=draft["status"]), ping=True)
+        return True
 
     async def _check_pending_restarts(self, guild: discord.Guild, inline: bool = False):
         """Backup/Recovery: holt abgeschlossene oder mitten im Neustart abgebrochene (restart_handled=2)

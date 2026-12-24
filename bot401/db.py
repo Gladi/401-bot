@@ -258,7 +258,9 @@ MIGRATIONS = {                                           # neue Spalten in vorha
                "qoda_force_at": "REAL",                     # Z39: ab hier dürfen Admins offene Qoda-Antworten als pass werten
                "paused_force": "REAL",                      # Z39: Pause in der Qoda-Phase: Restzeit bis qoda_force_at
                "restart_stfc_since": "REAL",                # Z42: Neustart wartet seit hier auf stfc.pro (max. 2 h)
-               "restart_stfc_next": "REAL"},                # Z42: nächster stfc.pro-Versuch für den Neustart
+               "restart_stfc_next": "REAL",                 # Z42: nächster stfc.pro-Versuch für den Neustart
+               "qoda_swapped": "INTEGER NOT NULL DEFAULT 0",  # G1: Rollen A/B nach versäumtem A-Zug getauscht
+               "season_pinged": "INTEGER NOT NULL DEFAULT 0"},  # X6: Admin-Ping „Draft läuft noch bei Season-Start“
     "draft_slots": {"remind_at": "REAL",                   # Erinnerung des Zugs (Territory, Admiral, Vize)
                     "revision": "INTEGER NOT NULL DEFAULT 0",    # Stufe 2: Revision des Platzes
                     "position": "INTEGER",        # Paket 4: wirksamer Rang (leer = rank); rank bleibt die feste Zeile
@@ -759,7 +761,8 @@ set_close_message = _async(set_close_message_sync)
 # ----------------- Gebietswahl (Territory Draft) -----------------
 DRAFT_FIELDS = {"qoda_start_at", "qoda_force_at", "paused_force", "frozen_values", "wait_until", "status", "start_date", "begin_at", "ranking_id", "paused_remind", "qoda_remind_at", "qoda_a", "qoda_b", "a_choice", "b_choice", "qoda_message_id", "paused_left",
                 "finished_at", "final_message_id", "corrected_at", "restart_vote_id", "restart_handled",
-                "restart_new_draft_id", "initial_ranking", "restart_stfc_since", "restart_stfc_next"}
+                "restart_new_draft_id", "initial_ranking", "restart_stfc_since", "restart_stfc_next",
+                "qoda_swapped", "season_pinged"}
 # Stufe 2 Revisionen: nur fachliche Änderungen zählen (nicht turn_message_id, remind_at, deadline u. Ä.)
 DRAFT_REV_FIELDS = {"status", "qoda_a", "qoda_b", "a_choice", "b_choice"}
 SLOT_REV_FIELDS = {"tag", "count", "status", "picks", "qoda", "position"}
@@ -984,6 +987,24 @@ def tag_history_sync(stfc_id: int) -> List[dict]:
             "SELECT * FROM alliance_tag_history WHERE stfc_id = ? ORDER BY id DESC", (stfc_id,))]
 
 
+def _json_of(text, default):
+    """JSON-Text lesen; bei Fehler oder anderem Typ als default: default (wie draft._json_of)."""
+    try:
+        value = json.loads(text) if text else default
+    except (TypeError, ValueError):
+        return default
+    return value if isinstance(value, type(default)) else default
+
+
+def _swap_tag(value, old_tag: str, new_tag: str):
+    """Kürzel in JSON-Daten (Karten, Erinnerungen) ersetzen - nur exakt gleiche Texte, auch in Listen."""
+    if isinstance(value, dict):
+        return {k: _swap_tag(v, old_tag, new_tag) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_swap_tag(v, old_tag, new_tag) for v in value]
+    return new_tag if value == old_tag else value
+
+
 def rename_alliance_sync(guild_id: int, stfc_id: Optional[int], old_tag: str, new_tag: str, new_name: str,
                          reason: str = "rename") -> dict:
     """Atomare botweite Umbenennung einer Allianz in allen Live-Tabellen (c1_v4).
@@ -1111,12 +1132,27 @@ def rename_alliance_sync(guild_id: int, stfc_id: Optional[int], old_tag: str, ne
                 "UPDATE draft_merge_choices SET drop_tag = ? WHERE draft_id = ? AND drop_tag = ? AND status = 'pending'",
                 (new_tag, did, old_tag),
             )
+            raw = conn.execute("SELECT initial_ranking FROM drafts WHERE id = ?", (did,)).fetchone()[0]
+            items = _json_of(raw, [])                    # 4.3: Z übernimmt auch die gezogene Rangliste (Top 6, V3)
+            if any(isinstance(i, dict) and i.get("tag") == old_tag for i in items):
+                conn.execute("UPDATE drafts SET initial_ranking = ? WHERE id = ?", (json.dumps(
+                    [dict(i, tag=new_tag) if isinstance(i, dict) and i.get("tag") == old_tag else i for i in items]), did))
             for aid, new_raw, aff_raw in conn.execute(
                 "SELECT id, new, affected FROM draft_amends WHERE draft_id = ? AND status = 'pending'", (did,)
             ).fetchall():
                 if old_tag in json.loads(aff_raw or "[]") or old_tag in json.loads(new_raw or "{}"):
                     conn.execute("UPDATE draft_amends SET status = 'cancelled', closed_at = ? WHERE id = ?",
                                  (now, aid))
+
+        # 8b) offene Admin-Karten und Erinnerungen (Paket 4/5.4): Kürzel in ref und data mitziehen
+        for table in ("admin_cards", "reminders"):
+            for rid, ref, data in conn.execute(
+                f"SELECT id, ref, data FROM {table} WHERE guild_id = ? AND status = 'open'", (guild_id,)  # nosec B608
+            ).fetchall():
+                new_data = _swap_tag(_json_of(data, {}), old_tag, new_tag)
+                if ref == old_tag or new_data != _json_of(data, {}):
+                    conn.execute(f"UPDATE {table} SET ref = ?, data = ? WHERE id = ?",  # nosec B608 - feste Namen
+                                 (new_tag if ref == old_tag else ref, json.dumps(new_data), rid))
 
         # 9) offene Vote-Proposals & vote_support
         conn.execute(
@@ -1282,6 +1318,16 @@ def qoda_reminders_due_sync(now: float) -> List[dict]:
 def running_drafts_sync() -> List[dict]:
     with _conn() as conn:
         return [dict(r) for r in _row(conn).execute("SELECT * FROM drafts WHERE status = 'running'")]
+
+
+def season_ping_due_sync() -> List[dict]:
+    """X6/F16: Drafts, die noch laufen (Qoda-Phase, Wahl, Pause) und deren Season-Start-Ping noch fehlt."""
+    with _conn() as conn:
+        return [dict(r) for r in _row(conn).execute(
+            "SELECT * FROM drafts WHERE status IN ('qoda', 'running', 'paused') AND season_pinged = 0")]
+
+
+season_ping_due = _async(season_ping_due_sync)
 
 
 def undo_window_start(now: float) -> float:

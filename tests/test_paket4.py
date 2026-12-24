@@ -331,3 +331,134 @@ class QodaDeadlineTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+SPEC8 = [(1, "ALP", 5), (2, "BRV", 5), (3, "CRN", 5), (4, "DLT", 4), (5, "ECH", 4), (6, "FOX", 4), (7, "GLF", 3),
+         (8, "HTL", 3)]
+
+
+class MissedHolderTests(unittest.TestCase):
+    """G1 [N]: Qoda-Halter verpasst die Gebiets-Zugfrist."""
+
+    def run_missed(self, gid, did, rank, cog=None):
+        cog = cog or cog_for()
+        cog.post_auto = AsyncMock()
+        slot = next(s for s in db.draft_slots_sync(did) if s["rank"] == rank)
+        with patch.object(draft, "_channel", return_value=None):
+            asyncio.run(cog.missed(MagicMock(id=gid), db.get_draft_sync(did), slot))
+        return cog
+
+    def test_a_misses_roles_swap_and_a_moves_down_one(self):
+        did = setup_running_draft(4401, SPEC8)
+        db.update_draft_sync(did, qoda_a="ALP", qoda_b="CRN", a_choice="keep", b_choice="keep")
+        db.update_slot_sync(did, 1, status="active", qoda="A", deadline=time.time() - 1)
+        cog = self.run_missed(4401, did, 1)
+        d, s = db.get_draft_sync(did), by_tag(did)
+        self.assertEqual((d["qoda_a"], d["qoda_b"], d["qoda_swapped"]), ("CRN", "ALP", 1))
+        self.assertEqual((s["ALP"]["status"], s["ALP"]["position"], s["ALP"]["qoda"]), ("waiting", 2, None))
+        self.assertEqual(s["BRV"]["position"], 1)
+        self.assertEqual(draft.next_slot(d, db.draft_slots_sync(did))["tag"], "CRN")   # neuer A zuerst
+        self.assertEqual(draft.qoda_role(d, "ALP"), "B")
+        cog.next_turn.assert_awaited()
+
+    def test_second_a_miss_after_swap_uses_the_chain_not_another_swap(self):
+        did = setup_running_draft(4402, SPEC8)
+        db.update_draft_sync(did, qoda_a="CRN", qoda_b="ALP", a_choice="keep", b_choice="keep", qoda_swapped=1)
+        db.update_slot_sync(did, 3, status="active", qoda="A", deadline=time.time() - 1)
+        cog = self.run_missed(4402, did, 3)
+        d, s = db.get_draft_sync(did), by_tag(did)
+        self.assertEqual((d["qoda_a"], d["qoda_b"]), ("CRN", "ALP"))
+        self.assertEqual((s["CRN"]["status"], s["CRN"]["position"], s["CRN"]["count"]), ("active", 4, 4))
+        self.assertTrue(cog.post_turn.call_args.kwargs["ping_all"])
+
+    def test_b_chain_moves_down_with_four_more_hours_while_four_or_five(self):
+        did = setup_running_draft(4403, SPEC8)
+        db.update_draft_sync(did, qoda_a="ALP", qoda_b="DLT", a_choice="keep", b_choice="keep")
+        db.update_slot_sync(did, 1, status="done", qoda="A", picks=json.dumps([I["Q"], I["G"], I["C"], I["B"], I["A"]]),
+                            picked_at=1.0)
+        db.update_slot_sync(did, 4, status="active", qoda="B", deadline=time.time() - 1)
+        before = time.time()
+        cog = self.run_missed(4403, did, 4)
+        s = by_tag(did)
+        self.assertEqual((s["DLT"]["status"], s["DLT"]["position"], s["DLT"]["count"]), ("active", 5, 4))
+        self.assertEqual(s["ECH"]["position"], 4)
+        self.assertAlmostEqual(s["DLT"]["deadline"], before + draft.QODA_MISS_HOURS * 3600, delta=60)
+        kw = cog.post_turn.call_args.kwargs
+        self.assertTrue(kw["ping_all"])
+        self.assertEqual(kw["note"][0], "draft_turn_qoda_missed")
+
+    def test_b_at_three_territories_gets_the_fixed_allocation(self):
+        did = setup_running_draft(4404, SPEC8)
+        db.update_draft_sync(did, qoda_a="ALP", qoda_b="FOX", a_choice="keep", b_choice="keep")
+        db.update_slot_sync(did, 1, status="done", qoda="A", picks=json.dumps([I["Q"], I["G"], I["C"], I["B"], I["A"]]),
+                            picked_at=1.0)
+        db.update_slot_sync(did, 6, status="active", qoda="B", deadline=time.time() - 1)
+        with patch.dict(draft.QODA_B_FIXED_SETS, {"Framtid": ("Nujord", "Duportas", "Helvi")}):
+            cog = self.run_missed(4404, did, 6)
+        s = by_tag(did)
+        self.assertEqual((s["FOX"]["status"], s["FOX"]["position"]), ("done", 7))
+        self.assertEqual(set(json.loads(s["FOX"]["picks"])), {I["E"], I["F"], I["H"]})
+        cog.post_auto.assert_awaited_once()
+
+    def test_fixed_allocation_falls_back_to_a_valid_b_choice(self):
+        did = setup_running_draft(4405, SPEC8)
+        db.update_draft_sync(did, qoda_a="ALP", qoda_b="FOX", a_choice="keep", b_choice="keep")
+        db.update_slot_sync(did, 1, status="done", qoda="A", picks=json.dumps([I["Q"], I["G"], I["C"], I["B"], I["A"]]),
+                            picked_at=1.0)
+        db.update_slot_sync(did, 6, status="active", qoda="B", deadline=time.time() - 1)
+        self.run_missed(4405, did, 6)                       # Testkarte: Aylus/Hrojost gibt es nicht
+        s = by_tag(did)
+        self.assertEqual(s["FOX"]["status"], "done")
+        self.assertEqual(set(json.loads(s["FOX"]["picks"])), {I["E"], I["F"], I["H"]})
+
+    def test_solo_holder_still_only_loses_the_first_pick(self):
+        did = setup_running_draft(4406, SPEC8)
+        db.update_draft_sync(did, qoda_a="ALP", qoda_b="CRN", a_choice="keep", b_choice="pass")
+        db.update_slot_sync(did, 1, status="active", qoda="solo", deadline=time.time() - 1)
+        self.run_missed(4406, did, 1)
+        d = db.get_draft_sync(did)
+        self.assertEqual(d["a_choice"], "missed")
+        self.assertEqual(by_tag(did)["ALP"]["position"] or 1, 1)
+
+
+class SeasonStartPingTests(unittest.TestCase):
+    """X6/F16: läuft der Draft am Season-Start noch, genau ein Admin-Ping."""
+
+    def test_pings_admins_once_after_season_start(self):
+        did = setup_running_draft(4501, SPEC)
+        cog = cog_for()
+        cog.season_started = AsyncMock(return_value=True)
+        d = db.get_draft_sync(did)
+        self.assertTrue(asyncio.run(cog.season_start_ping(MagicMock(id=4501), d)))
+        self.assertFalse(asyncio.run(cog.season_start_ping(MagicMock(id=4501), d)))
+        cog._admin.assert_awaited_once()
+        self.assertTrue(cog._admin.call_args.kwargs["ping"])
+        self.assertNotIn(did, [x["id"] for x in db.season_ping_due_sync()])
+
+    def test_no_ping_before_season_start(self):
+        did = setup_running_draft(4502, SPEC)
+        cog = cog_for()
+        cog.season_started = AsyncMock(return_value=False)
+        self.assertFalse(asyncio.run(cog.season_start_ping(MagicMock(id=4502), db.get_draft_sync(did))))
+        cog._admin.assert_not_awaited()
+        self.assertIn(did, [x["id"] for x in db.season_ping_due_sync()])
+
+
+class RenameCarryTests(unittest.TestCase):
+    """4.3: rename_alliance zieht initial_ranking, offene Admin-Karten und Erinnerungen mit."""
+
+    def test_rename_carries_initial_ranking_cards_and_reminders(self):
+        did = setup_running_draft(4601, SPEC)
+        db.update_draft_sync(did, initial_ranking=json.dumps([{"rank": 1, "tag": "ALP"}, {"rank": 2, "tag": "BRV"}]))
+        cid = db.open_card_sync(4601, did, "qoda_lost", ref="BRV", data={"tag": "BRV", "other": ["ALP", "BRV"]})
+        db.create_reminder_sync(4601, "qoda_answer", "start", time.time() + 60, [1], ref="BRV", draft_id=did,
+                                data={"tags": ["BRV"]})
+        res = db.rename_alliance_sync(4601, None, "BRV", "BRX", "Bravo X")
+        self.assertTrue(res["ok"])
+        d = db.get_draft_sync(did)
+        self.assertEqual([i["tag"] for i in json.loads(d["initial_ranking"])], ["ALP", "BRX"])
+        card = db.get_card_sync(cid)
+        self.assertEqual((card["ref"], json.loads(card["data"])), ("BRX", {"tag": "BRX", "other": ["ALP", "BRX"]}))
+        with db._conn() as conn:
+            ref, data = conn.execute("SELECT ref, data FROM reminders WHERE draft_id = ?", (did,)).fetchone()
+        self.assertEqual((ref, json.loads(data)), ("BRX", {"tags": ["BRX"]}))

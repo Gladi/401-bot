@@ -1317,6 +1317,8 @@ TR_MIRROR = {
         "draft_merged_skipped": "🔀 **[{tag}]** ist in **[{into}]** aufgegangen - [{into}] behält den höheren der beiden Plätze; alle darunter rücken einen Platz auf.",
         "draft_dropped_counts": "Neue Gebietszahlen (nur für Allianzen, die noch nicht gewählt haben): {counts}",
         "draft_turn_count_changed": "ℹ️ Ein Platz über euch ist weggefallen - ihr wählt jetzt bis zu {count} Gebiete. Eure Frist bleibt.",
+        "draft_turn_qoda_missed": "⏰ Frist verpasst - ihr wählt jetzt bis zu {count} Gebiete und habt {hours} Stunden "
+                                  "mehr. Verpasst ihr erneut, rutscht ihr einen weiteren Rang ab.",
         "draft_turn_now_solo": "👑 [{tag}] ist weggefallen - ihr habt den Qoda-Anspruch jetzt allein, eure Wahl muss Qoda enthalten.",
         "draft_qlost_a": "👑 Qoda-Allianz A **[{tag}]** ist weg (aufgelöst oder fusioniert) - sie zählt als Pass und verlässt die Zugfolge. Die Regeln für diesen Fall gelten sofort; die Admins sind informiert.",
         "draft_qlost_b": "👑 Qoda-Allianz B **[{tag}]** ist weg (aufgelöst oder fusioniert) - sie zählt als Pass und verlässt die Zugfolge. Die Regeln für diesen Fall gelten sofort; die Admins sind informiert.",
@@ -1342,6 +1344,14 @@ TR_MIRROR = {
                           "Gebiete einreichen oder bestätigen über die Buttons hier: {link}",
         "draft_missed_qoda": "⏰ **[{tag}]** hat nicht rechtzeitig gewählt und verliert das Vorrecht – die Allianz "
                              "wählt auf ihrem normalen Rang.",
+        "draft_missed_qoda_swap": "⏰ **[{tag}]** hat als Qoda A nicht rechtzeitig gewählt. Die Rollen tauschen: "
+                                  "**[{other}]** wählt jetzt zuerst als Qoda A, danach [{tag}] als Qoda B.",
+        "draft_missed_qoda_chain": "⏰ **[{tag}]** hat als Qoda B nicht rechtzeitig gewählt. Die Allianz behält das "
+                                   "Qoda-Vorrecht und bekommt {hours} Stunden mehr.",
+        "draft_missed_qoda_fixed": "⏰ **[{tag}]** hat als Qoda B erneut nicht rechtzeitig gewählt. Damit die "
+                                   "Qoda-Rotation funktioniert, bekommt die Allianz diese Gebiete: **{names}**.",
+        "draft_missed_moved": "[{tag_down}] rutscht auf Rang {down} ({down_count} Gebiete), **[{up}]** rückt auf Rang "
+                              "{up_rank} ({up_count} Gebiete).",
         "draft_missed": "⏰ **[{tag}]** hat nicht rechtzeitig gewählt und rutscht auf Rang {down} ({down_count} Gebiete). "
                         "**[{up}]** rückt auf Rang {up_rank} ({up_count} Gebiete) und ist als Nächstes dran.",
         "draft_missed_last": "⏰ **[{tag}]** hat nicht rechtzeitig gewählt – als letzte Allianz bleibt sie auf Rang "
