@@ -35,6 +35,17 @@ class Round14Tests(unittest.TestCase):
         taken = {I["Q"]}                                     # Qoda vergeben: Alliance A hat keine gültige Wahl
         self.assertGreater(M.max_possible(2, taken), 0)
         self.assertEqual(M.max_possible(2, taken, qoda="A"), 0)
+        self.assertEqual(M.max_possible(2, taken, qoda="solo"), 0)       # 8.2: alleiniger Halter braucht Qoda
+
+    def test_solo_holder_must_take_qoda(self):
+        q = I["Q"]
+        errors, _h = M.validate([q], 1, set(), qoda="solo")
+        self.assertNotIn("terr_qoda_solo", [getattr(e, "key", None) for e in errors])
+        t1 = next(tid for tid in M.selectable if M.territories[tid].tier == 1 and tid != q)
+        errors, _h = M.validate([t1], 1, set(), qoda="solo")
+        self.assertIn("terr_qoda_solo", [getattr(e, "key", None) for e in errors])
+        self.assertTrue(M.role_ok({q}, "solo"))
+        self.assertFalse(M.role_ok({t1}, "solo"))
 
     def test_release_hold_does_nothing_when_the_draft_runs_again(self):
         did = db.create_draft_sync(14102, "15", "202701212000", [], begin_at=time.time() + 60)

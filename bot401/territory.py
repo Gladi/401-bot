@@ -263,7 +263,8 @@ class TerritoryMap:
                  qoda_taken: Iterable[str] = (), strict: bool = True,
                  reach: Optional[int] = None, min_tier: int = 2,
                  least: Optional[int] = None) -> Tuple[List[str], List[str]]:
-        """-> (Fehler, Hinweise). qoda: "A"/"B" für die Qoda-Allianzen der Regel 3.5, sonst None.
+        """-> (Fehler, Hinweise). qoda: "A"/"B" für die Qoda-Allianzen der Regel 3.5, "solo" für den alleinigen
+        Halter (8.2: muss Qoda nehmen), sonst None.
         qoda_taken: Gebiete, die Alliance A schon gewählt hat (für B). strict=False: Regel 4.2 ist nicht mehr
         einzuhalten (keine Wahl ohne Isolierung) - dann kein Fehler, siehe stranded. reach: siehe isolated."""
         errors, hints = [], []
@@ -289,6 +290,8 @@ class TerritoryMap:
                 errors.append(Msg("terr_qoda_a"))
             if n in chosen:
                 errors.append(Msg("terr_nujord_reserved", nujord=QODA_B_FIXED))
+        elif qoda == "solo" and q not in chosen:       # 8.2: alleiniger Halter (3.4.4) - Claim heißt Qoda nehmen
+            errors.append(Msg("terr_qoda_solo"))
         elif qoda == "B":
             rest = pair - set(qoda_taken)
             if n not in chosen or not rest <= chosen or len(chosen & pair) != len(rest):
@@ -322,6 +325,8 @@ class TerritoryMap:
         if qoda == "B":
             rest = pair - set(qoda_taken)
             return n in subset and rest <= subset and len(subset & pair) == len(rest)
+        if qoda == "solo":
+            return q in subset
         return True
 
     def least_isolated(self, k: int, taken: Set[str], qoda: Optional[str] = None, qoda_taken: Iterable[str] = (),

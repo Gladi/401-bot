@@ -347,8 +347,7 @@ T = {
                                       "(rule 3.1.1).",
     "draft_log_qoda_forced_pass": "⚠️ {user} treated the open Qoda answers as pass (side {sides}) and continued.",
     "draft_log_qoda_solo_hint": "ℹ️ **[{tag}]** kept its claim and now holds Qoda alone: it has the first pick for "
-                                "Qoda (rule 3.4.1) and takes it (claim = taking Qoda). The bot does not check this "
-                                "yet - please check its pick by hand.",
+                                "Qoda (rule 3.4.1) and must take it (claim = taking Qoda) - the bot checks this.",
     "draft_resume_new_reason": "ℹ️ Still paused - a new reason came in meanwhile: {reasons}. Check it and run "
                                "/draft resume again.",
     "rank_log_hand_replaced": "⚠️ Season {season}: the hand-picked Qoda holder is no longer in the top - the start "
@@ -414,7 +413,8 @@ T = {
     "draft_log_auto": "🤖 [{tag}] (rank {rank}) had only one valid selection left and got it automatically: {names}.",
     "draft_turn_qoda_a": "👑 Alliance A (rule 3.5.2): Qoda + Framtid **or** Duportas, then the rest.",
     "draft_turn_qoda_b": "👑 Alliance B (rule 3.5.3): Nujord + the remaining one of Framtid/Duportas, then the rest.",
-    "draft_turn_qoda_first": "👑 You hold the Qoda claim and pick first.",
+    "draft_turn_qoda_first": "👑 You hold the Qoda claim alone and pick first - your pick must include Qoda "
+                             "(claim = taking Qoda).",
     "draft_footer": "Season {season} · Rules in #territory · Map data: territory.lol",
     "draft_notice": "📢 {text}\n👉 {link}",
     "draft_btn_agree": "Agree", "draft_btn_amend_cancel": "Cancel (admins)",
@@ -562,6 +562,7 @@ T = {
     "terr_need_t1": "Your selection needs at least one Tier 1 territory.",
     "terr_connected": "Your territories must be connected to each other.",
     "terr_qoda_a": "Alliance A (rule 3.5.2): take Qoda and exactly one of Framtid or Duportas.",
+    "terr_qoda_solo": "You hold the Qoda claim alone (rule 3.4.4): your pick must include Qoda.",
     "terr_nujord_reserved": "{nujord} is reserved for Alliance B (rule 3.5.3).",
     "terr_qoda_b": "Alliance B (rule 3.5.3): take {nujord} and {rest}.",
     "terr_qoda_b_any": "Alliance B (rule 3.5.3): take {nujord} and the remaining one of Framtid/Duportas.",

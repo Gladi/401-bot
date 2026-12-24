@@ -121,9 +121,13 @@ def holders(draft: dict) -> List[str]:
 
 
 def qoda_role(draft: dict, tag: str) -> Optional[str]:
-    """Regel 3.5 gilt nur, wenn beide behalten; passt eine, wählt die andere ohne Vorgaben zuerst (3.4.4)."""
-    if len(holders(draft)) == 2:
+    """Regel 3.5 gilt nur, wenn beide behalten. Behält nur eine den Claim, wählt sie zuerst und muss Qoda nehmen
+    (8.2, Rolle „solo“; 3.5/3.6 entfallen, 3.4.4)."""
+    keep = holders(draft)
+    if len(keep) == 2:
         return "A" if tag == draft["qoda_a"] else "B" if tag == draft["qoda_b"] else None
+    if keep == [tag]:
+        return "solo"
     return None
 
 
@@ -1202,13 +1206,14 @@ def qoda_dropped(m: Optional[tt.TerritoryMap], slots: List[dict], new: Dict[str,
         if slot is None:
             continue
         role = slot.get("qoda")
-        if role not in ("A", "B") and tag not in active_holders:
+        if role not in ("A", "B", "solo") and tag not in active_holders:
             continue
         old, cur = set(picks_of(slot)), set(tids)
         if old and not cur:
             out[tag] = "all"
             continue
-        watched = qoda_a_set if role == "A" else qoda_b_set if role == "B" else (qoda_a_set | qoda_b_set)
+        watched = qoda_a_set if role == "A" else qoda_b_set if role == "B" else {tt.QODA_ID} if role == "solo" \
+            else (qoda_a_set | qoda_b_set)
         if (old - cur) & watched:
             out[tag] = "qoda"
     return out
@@ -4134,7 +4139,7 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
                 lines.append(tl(lang, "draft_turn_qoda_a"))
             elif role == "B":
                 lines.append(tl(lang, "draft_turn_qoda_b"))
-            elif slot["tag"] in holders(draft):
+            elif role == "solo" or slot["tag"] in holders(draft):
                 lines.append(tl(lang, "draft_turn_qoda_first"))
             lines.append(tl(lang, "draft_map_link", url=self.link(draft, slots)))
             title = tl(lang, "draft_turn_title", tag=slot["tag"], rank=slot["rank"])
@@ -5290,13 +5295,14 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
         for tag, tids in new.items():
             slot = by_tag.get(tag)
             if slot is not None and not tids and picks_of(slot):
-                out.append(t("draft_amend_empty_qoda" if (slot["qoda"] in ("A", "B") or tag in drops)
+                out.append(t("draft_amend_empty_qoda" if (slot["qoda"] in ("A", "B", "solo") or tag in drops)
                              else "draft_amend_empty", tag=tag))
             elif drops.get(tag) == "qoda" and slot is not None and self.map is not None:
                 second = {tid for tid, ter in self.map.territories.items() if ter.name in tt.QODA_A_SECOND}
                 nujord = {tid for tid, ter in self.map.territories.items() if ter.name == tt.QODA_B_FIXED}
                 watched = ({tt.QODA_ID} | second) if slot["qoda"] == "A" else (
-                    (nujord | second) if slot["qoda"] == "B" else ({tt.QODA_ID} | second | nujord))
+                    (nujord | second) if slot["qoda"] == "B" else {tt.QODA_ID} if slot["qoda"] == "solo"
+                    else ({tt.QODA_ID} | second | nujord))
                 lost = sorted((set(picks_of(slot)) - set(tids)) & watched)
                 out.append(t("draft_amend_qoda_drop", tag=tag, names=self.map.names(lost)))
         lonely = amend_isolates(self.map, slots, new) if isolates and self.map is not None else []

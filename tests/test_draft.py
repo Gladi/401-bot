@@ -46,7 +46,8 @@ class OrderTests(unittest.TestCase):
         d = {"qoda_a": "CRN", "qoda_b": "DLT", "a_choice": "pass", "b_choice": "keep"}
         s = slots((1, "ALP", "waiting", []), (3, "CRN", "waiting", []), (4, "DLT", "waiting", []))
         self.assertEqual(draft.next_slot(d, s)["tag"], "DLT")           # B wählt allein zuerst
-        self.assertIsNone(draft.qoda_role(d, "DLT"))                    # 3.5 entfällt (3.4.4)
+        self.assertEqual(draft.qoda_role(d, "DLT"), "solo")             # 3.5 entfällt (3.4.4), muss Qoda nehmen (8.2)
+        self.assertIsNone(draft.qoda_role(d, "CRN"))
         d["b_choice"] = "pass"
         self.assertEqual(draft.next_slot(d, s)["tag"], "ALP")
 
@@ -451,7 +452,7 @@ class FixesDec13Tests(unittest.TestCase):
         d = db.get_draft_sync(did)
         self.assertEqual(d["a_choice"], "skipped")
         self.assertEqual(draft.holders(d), ["ZA"])
-        self.assertIsNone(draft.qoda_role(d, "ZA"))                      # ZA wählt ohne Regel 3.5
+        self.assertEqual(draft.qoda_role(d, "ZA"), "solo")              # ZA wählt ohne Regel 3.5, aber mit Qoda (8.2)
         c.refresh_qoda_history.assert_awaited_once()
         self.assertEqual(draft.qoda_rows([], d)[0][3], ["VXN"])          # Historie: VXN hat Qoda nicht genommen
 
