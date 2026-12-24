@@ -483,10 +483,8 @@ class RankingMixin:
         after, _merged = _draft.apply_start_merges(entries, merges)
         after = [e for e in after if e["tag"] not in set(gone)]
         kept = [e["tag"] for e in after]
-        tag_by_id = {e["stfc_id"]: e["tag"] for e in after if e.get("stfc_id") is not None}
-        for e in after:                                 # Z übernimmt die Qoda-Rolle seiner Quellen (4.3)
-            for old_id in e.get("from_ids") or ():
-                tag_by_id.setdefault(old_id, e["tag"])
+        tag_by_id = _draft.holder_tags(after, {e["stfc_id"]: e["tag"] for e in after if e.get("stfc_id") is not None},
+                                       ranking)        # wie beim Start (4.3, V3)
         a, b = _draft.start_qoda_pair(ranking, kept, tag_by_id, values["qoda_top"], await self.qoda_history())
         return {"gone": gone, "merges": merges, "lost": lost, "keys": keys, "holders": holders,
                 "next_pair": (a, b)}

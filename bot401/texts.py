@@ -304,6 +304,12 @@ T = {
                                   "was started. Please run `/draft start` again to see the current preview.",
     "rank_btn_unchecked_start": "Start unchecked",
     "rank_btn_unchecked_wait": "Keep waiting (auto start)",
+    "rank_late_t": "Season already started – territory selection not started",
+    "rank_late_card": "The territory selection of season **{season}** would start now, but the season started on "
+                      "{start}. The bot does not start it by itself after the season start. **Start now (late)** "
+                      "starts it (with the usual checks); to drop it use /draft cancel.",
+    "rank_btn_late_start": "Start now (late)",
+    "draft_log_late_start": "⚠️ {user} started the territory selection of season **{season}** after the season start.",
     "rank_unchecked_t": "stfc.pro unreachable – territory selection not started",
     "rank_unchecked_card": "The territory selection of season **{season}** is due, but stfc.pro has not answered since "
                            "the planned start (tried every 30 minutes). **Start unchecked** uses the frozen ranking "

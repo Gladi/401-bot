@@ -487,6 +487,23 @@ class UncheckedButton(discord.ui.DynamicItem[discord.ui.Button],
         await interaction.client.get_cog("DraftCog").unchecked_click(interaction, self.card_id, self.act)
 
 
+class LateStartButton(discord.ui.DynamicItem[discord.ui.Button], template=r"b401:card:late:start:(?P<cid>\d+)"):
+    """Review R13 M1 [A-auto, Z45]: Start erst nach dem Season-Start fällig - nur nach Admin-Klick."""
+
+    def __init__(self, card_id: int):
+        super().__init__(discord.ui.Button(label=t("rank_btn_late_start"), style=discord.ButtonStyle.danger,
+                                           custom_id=f"b401:card:late:start:{card_id}"))
+        self.card_id = card_id
+
+    @classmethod
+    async def from_custom_id(cls, interaction: discord.Interaction, item: discord.ui.Button, match):
+        return cls(int(match["cid"]))
+
+    @guarded
+    async def callback(self, interaction: discord.Interaction):
+        await interaction.client.get_cog("DraftCog").late_click(interaction, self.card_id)
+
+
 class EarlyRankingView(SafeView):
     """/draft ranking vor dem Ranking-Termin (Review R9 M7): erst nach Bestätigung, Admin-Log."""
 
@@ -865,13 +882,34 @@ def apply_start_merges(entries: List[dict], merges: List[dict]) -> Tuple[List[di
         if src is None or dst is None:
             continue
         i, j = out.index(src), out.index(dst)
+        dst = dict(dst, absorbed_ids=list(dst.get("absorbed_ids") or ()) + [src.get("stfc_id")])   # für V3
         if i < j:                                       # X übernimmt den höheren Platz von Y
             out[i] = dst
             del out[j]
         else:
             del out[i]
+            out[out.index(next(e for e in out if e["rank"] == dst["rank"]))] = dst
         merged.append((src["tag"], dst["tag"]))
     return out, merged
+
+
+def holder_tags(entries: List[dict], tag_by_id: Dict[int, str], ranking: dict) -> Dict[int, str]:
+    """stfc-ID -> Tag für die Qoda-Rollen nach Fusionen vor dem Start (4.3): Z übernimmt die Rollen seiner Quellen
+    (`from_ids`); fusionieren die beiden Halter miteinander, trägt die bleibende Allianz beide IDs [N, V3] - dann
+    bleibt sie A und B wird die nächste berechtigte (start_qoda_pair, both_in_one). Review R13 M3."""
+    out = dict(tag_by_id)
+    holders = {x for x in (ranking.get("qoda_a_id"), ranking.get("qoda_b_id")) if x is not None}
+    for e in entries:
+        own = e.get("stfc_id")
+        if own not in out:
+            continue
+        for old_id in e.get("from_ids") or ():
+            out.setdefault(old_id, out[own])
+        if own in holders:
+            for old_id in e.get("absorbed_ids") or ():
+                if old_id in holders and old_id not in out:
+                    out[old_id] = out[own]
+    return out
 
 
 def start_qoda_pair(ranking: dict, kept: List[str], tag_by_id: Dict[int, str], qoda_top: int,
@@ -1018,7 +1056,8 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
 
     async def cog_load(self):
         self.bot.add_dynamic_items(SubmitButton, SuggestButton, QodaButton, AmendButton, MergeChoiceButton,
-                                   RankQodaButton, RankCacheButton, UncheckedButton)
+                                   RankQodaButton, RankCacheButton, UncheckedButton,
+                                   LateStartButton)
         stfc.SERVER_HOOK = self.save_server_page          # X12: Serverseite mit Abrufzeit speichern
         self.deadlines.start()
         if self.map is None:
@@ -1537,11 +1576,8 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
         slots, dropped, renamed, initial = await self.check_ranking_live(
             [(e["tag"], e.get("stfc_id")) for e in entries], bands=values["bands"])
         kept = [tag for _r, tag, _c in slots]
-        tag_by_id = {i["stfc_id"]: i["tag"] for i in initial if i.get("stfc_id") is not None}
-        for e in entries:                             # Z übernimmt die Qoda-Rolle seiner Quellen (4.3)
-            for old_id in e.get("from_ids") or ():
-                if e.get("stfc_id") in tag_by_id and old_id not in tag_by_id:
-                    tag_by_id[old_id] = tag_by_id[e["stfc_id"]]
+        tag_by_id = holder_tags(entries, {i["stfc_id"]: i["tag"] for i in initial if i.get("stfc_id") is not None},
+                                ranking)               # Z bzw. bleibende Allianz übernimmt Qoda-Rollen (4.3, V3)
         history = [row for row in await self.qoda_history()       # Neustart: eigene Season-Zeile nicht zählen
                    if exclude_season is None or str(row[0]).strip() != str(exclude_season).strip()]
         a, b = start_qoda_pair(ranking, kept, tag_by_id, values["qoda_top"], history)
@@ -1941,7 +1977,7 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
 
     # ---------- Kartenregister (Stufe 2) ----------
     # kind -> Name der Methode, die eine Karte (neu) postet: (guild, card) -> msg
-    CARD_POSTERS: Dict[str, str] = {"start_unchecked": "_post_unchecked_card"}
+    CARD_POSTERS: Dict[str, str] = {"start_unchecked": "_post_unchecked_card", "start_late": "_post_late_card"}
 
     async def close_all_cards(self, guild: discord.Guild, draft_id: int, reason: str):
         """cancel/restart/finish: alle offenen Register-Karten des Drafts schließen und ihre Knöpfe entfernen; die
@@ -1976,7 +2012,14 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
         message = await poster(guild, card)
         if message is None:
             return False
-        await db.update_card(card["id"], channel_id=message.channel.id, message_id=message.id)
+        if not await db.update_card(card["id"], channel_id=message.channel.id, message_id=message.id):
+            # Review R13 N1 (Opus): währenddessen geschlossen (z. B. /draft cancel) - keine Knöpfe stehen lassen
+            await db.update_card(card["id"], only_open=False, channel_id=message.channel.id, message_id=message.id)
+            try:
+                await message.edit(view=None)
+            except discord.HTTPException:
+                pass
+            return False
         return True
 
     async def card_still_valid(self, card_id: int, draft_id: Optional[int], revision: Optional[int] = None,
@@ -2656,6 +2699,48 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
                                       if isinstance(card["data"], dict) else json.loads(card["data"])["season"])),
                                   view=view, allowed_mentions=discord.AllowedMentions(roles=True))
 
+    async def _post_late_card(self, guild: discord.Guild, card: dict) -> Optional[discord.Message]:
+        channel = admin_channel(guild, await db.get_config(guild.id))
+        if channel is None:
+            return None
+        view = discord.ui.View(timeout=None)
+        view.add_item(LateStartButton(card["id"]))
+        data = card["data"] if isinstance(card["data"], dict) else json.loads(card["data"])
+        role = _role(guild, await db.get_config(guild.id), "admin")
+        return await channel.send(content=role.mention if role else None,
+                                  embed=logs.embed(t("rank_late_t"), logs.ORANGE, [], description=t(
+                                      "rank_late_card", season=data["season"], start=f"<t:{int(data['start'])}:F>")),
+                                  view=view, allowed_mentions=discord.AllowedMentions(roles=True))
+
+    async def late_start_held(self, guild: discord.Guild, draft: dict, ranking: Optional[dict]) -> bool:
+        """Review R13 M1 [A-auto, Z45]: ab dem Season-Start startet der Bot nie von selbst (Warten auf stfc.pro, Z34,
+        Ranking-Verzug). Einmal Admin-Karte „Start now (late)“ (abbrechen: /draft cancel). True = angehalten."""
+        if ranking is None or not ranking.get("season_start") or time.time() < ranking["season_start"]:
+            return False
+        if await db.card_closed_with(draft["id"], "start_late", "start"):
+            return False                                    # Admins haben den späten Start schon bestätigt
+        card_id = await db.hold_for_card(draft["id"], guild.id, "start_late",
+                                         data={"season": draft["season"], "start": ranking["season_start"]})
+        card = await db.get_card(card_id) if card_id else None
+        if card is not None and not card.get("message_id"):
+            await self.post_registered_card(guild, card)
+        return True
+
+    async def late_click(self, interaction: discord.Interaction, card_id: int):
+        if not is_admin(interaction.user, await db.get_config(interaction.guild_id)):
+            await interaction.response.send_message(t("admin_only"), ephemeral=True)
+            return
+        card = await db.get_card(card_id)
+        reason = await self.card_still_valid(card_id, card and card["draft_id"], statuses=("scheduled",))
+        if reason or not await db.close_card(card_id, "start"):
+            await interaction.response.send_message(t(reason or "card_closed"), ephemeral=True)
+            return
+        await interaction.response.edit_message(view=None)
+        draft = await db.get_draft(card["draft_id"])
+        await self._admin(interaction.guild, t("draft_log_late_start", user=interaction.user.mention,
+                                               season=draft["season"]))
+        await self.launch(interaction.guild, draft)
+
     async def unchecked_click(self, interaction: discord.Interaction, card_id: int, act: str):
         if not is_admin(interaction.user, await db.get_config(interaction.guild_id)):
             await interaction.response.send_message(t("admin_only"), ephemeral=True)
@@ -2698,6 +2783,8 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
                                                when=f"<t:{int(begin_at)}:t>"), ping=ping)
                 return
             ranking = None                                 # ersetzt/abgebrochen: unten scheitert der Start laut
+        if not await db.draft_slots(draft["id"]) and await self.late_start_held(guild, draft, ranking):
+            return
         if ranking is not None and not unchecked and not await db.draft_slots(draft["id"]) and \
                 await self.wait_for_stfc(guild, draft):
             return
