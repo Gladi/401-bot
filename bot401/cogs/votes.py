@@ -55,7 +55,8 @@ SUPPORT_RETRY_MAX = 3           # verdächtiger Unterstützer-Check (leer / >50 
 CHUNK = 1900
 OPEN_PROPOSAL = ("discussion", "queued", "voting")
 PER_PERSON = ("senate", "role", "everyone")                 # eine Stimme je Person (Admirale: je Allianz)
-NO_ALLIANCES = ("role", "everyone")                         # Wählergruppe ohne Allianz-Berechtigung
+NO_ALLIANCES = ("role", "everyone")
+SWEEP_EVERY = 600               # Paket 7: Aufräumliste alter Karten alle 10 Minuten abarbeiten                         # Wählergruppe ohne Allianz-Berechtigung
 
 PROPOSAL_BUTTONS = {
     "yes": ("vote_b_second", "👍", discord.ButtonStyle.success),
@@ -548,6 +549,34 @@ REMINDER_RETRY = 3600            # nicht löschbare Erinnerung: höchstens stün
 REMINDER_GIVE_UP = 24 * 3600     # einen Tag nach dem Ende und dem ersten Fehlversuch aufgeben, einmal Admin-Log
 
 
+CLEANUP_GIVE_UP = 144               # alle 10 min ein Versuch: nach etwa einem Tag aufgeben (Rechte fehlen dauerhaft)
+
+
+async def sweep_cleanup(guild: discord.Guild) -> int:
+    """Paket 7: alte Karten aus der Aufräumliste löschen. Erst nach bestätigtem Löschen (oder wenn es Nachricht bzw.
+    Kanal nicht mehr gibt) verlässt ein Eintrag die Liste; sonst beim nächsten Durchlauf erneut. -> Zahl gelöschter."""
+    done = 0
+    for row in await db.cleanups(guild.id):
+        channel = guild.get_channel(row["channel_id"])
+        try:
+            if channel is None:
+                channel = await guild.fetch_channel(row["channel_id"])
+            await channel.get_partial_message(row["message_id"]).delete()
+        except discord.NotFound:
+            pass                                         # Nachricht oder Kanal schon weg
+        except discord.HTTPException as exc:
+            if row["tries"] + 1 < CLEANUP_GIVE_UP:
+                log.warning("Alte Karte %s nicht löschbar: %s", row["message_id"], exc)
+                await db.bump_cleanup(row["channel_id"], row["message_id"])
+                continue
+            log.warning("Alte Karte %s nach %s Versuchen aufgegeben: %s", row["message_id"], CLEANUP_GIVE_UP, exc)
+            await db.drop_cleanup(row["channel_id"], row["message_id"])
+            continue
+        await db.drop_cleanup(row["channel_id"], row["message_id"])
+        done += 1
+    return done
+
+
 def reminder_refs(v: dict) -> List[Tuple[Optional[int], int]]:
     """Alle gespeicherten Erinnerungsnachrichten einer Abstimmung als (Kanal-ID oder None, Nachrichten-ID). Neue
     Einträge tragen den Kanal beim Posten (R8: nach einem Kanalwechsel nicht im falschen Kanal „gelöscht“); ältere
@@ -585,6 +614,7 @@ class VotesCog(commands.GroupCog, group_name="votes", group_description="Senate 
         self._card_locks: Dict[Tuple[str, int], asyncio.Lock] = {}
         self._channel_missing: set = set()
         self._pending_refresh: set = set()
+        self._sweep_at: Dict[int, float] = {}
         super().__init__()
 
     async def cog_load(self):
@@ -996,8 +1026,8 @@ class VotesCog(commands.GroupCog, group_name="votes", group_description="Senate 
             except discord.HTTPException as exc:
                 log.warning("Vorschlagskarte %s nicht aktualisierbar: %s", pid, exc)
 
-    async def _repost_card_locked(self, guild: discord.Guild, pid: int,
-                                  expected_mid: Optional[int] = None) -> Optional[discord.Message]:
+    async def _repost_card_locked(self, guild: discord.Guild, pid: int, expected_mid: Optional[int] = None,
+                                  delete_old: bool = True) -> Optional[discord.Message]:
         p = await db.get_proposal(pid)
         if p is None or p["kind"] not in CHANNELS:
             return None
@@ -1009,7 +1039,8 @@ class VotesCog(commands.GroupCog, group_name="votes", group_description="Senate 
         embed, view = await self.card(guild, p)
         message = await channel.send(embed=embed, view=view, allowed_mentions=NONE)
         await db.update_proposal(p["id"], message_id=message.id)
-        await _delete_quietly(channel, p["message_id"])
+        if delete_old:
+            await _delete_quietly(channel, p["message_id"])
         return message
 
     async def repost_card(self, guild: discord.Guild, p: dict) -> Optional[discord.Message]:
@@ -1017,8 +1048,8 @@ class VotesCog(commands.GroupCog, group_name="votes", group_description="Senate 
         async with self._card_lock("prop", p["id"]):
             return await self._repost_card_locked(guild, p["id"], expected_mid=p["message_id"])
 
-    async def _repost_vote_locked(self, guild: discord.Guild, vid: int,
-                                  expected_mid: Optional[int] = None) -> Optional[discord.Message]:
+    async def _repost_vote_locked(self, guild: discord.Guild, vid: int, expected_mid: Optional[int] = None,
+                                  delete_old: bool = True) -> Optional[discord.Message]:
         v = await db.get_vote(vid)
         if v is None:
             return None
@@ -1031,7 +1062,8 @@ class VotesCog(commands.GroupCog, group_name="votes", group_description="Senate 
                                               json.loads(v["result"]) if v["result"] else None)
         message = await channel.send(embed=embed, view=view, allowed_mentions=NONE)
         await db.update_vote(v["id"], message_id=message.id)
-        await _delete_quietly(channel, v["message_id"])
+        if delete_old:
+            await _delete_quietly(channel, v["message_id"])
         return message
 
     async def repost_vote(self, guild: discord.Guild, v: dict) -> Optional[discord.Message]:
@@ -1228,6 +1260,12 @@ class VotesCog(commands.GroupCog, group_name="votes", group_description="Senate 
                 await self.remove_closed_cards(guild, config)
             except Exception:  # noqa: BLE001 - nächste Minute erneut
                 log.exception("Abgeschlossene Karten nicht aufgeräumt")
+            if time.time() - self._sweep_at.get(guild.id, 0) >= SWEEP_EVERY:
+                self._sweep_at[guild.id] = time.time()
+                try:
+                    await sweep_cleanup(guild)
+                except Exception:  # noqa: BLE001 - nächster Durchlauf erneut
+                    log.exception("Alte Karten nach Kanalwechsel nicht gelöscht")
 
     async def _refresh_sizes_safe(self, guild: discord.Guild):
         try:
@@ -2026,6 +2064,63 @@ class VotesCog(commands.GroupCog, group_name="votes", group_description="Senate 
             return
         menu = AdminVoteMenu(self, interaction.user.id)
         await interaction.response.send_message(embed=menu.embed(), view=menu, ephemeral=True)
+
+    # ---------- Kanalwechsel (Paket 7) ----------
+    async def _move_reminders(self, guild: discord.Guild, v: dict, old_id: Optional[int]) -> bool:
+        """Erinnerungen einer Abstimmung aus dem alten Kanal in die Aufräumliste; True, wenn welche da waren."""
+        refs = reminder_refs(v)
+        if not refs or old_id is None:
+            return False
+        moved = [(cid, mid) for cid, mid in refs if cid in (None, old_id)]
+        for _cid, mid in moved:
+            await db.add_cleanup(guild.id, old_id, mid, "reminder")
+        left = [r for r in refs if r not in moved]
+        await db.update_vote(v["id"], reminder_ids=_dump_refs(left), reminder_id=left[-1][1] if left else None)
+        return bool(moved)
+
+    async def move_cards(self, guild: discord.Guild, key: str, old_id: Optional[int], new_id: int) -> int:
+        """Paket 7: nach /setup channels die Karten aus dem alten Kanal in den neuen holen - neue Karte posten,
+        speichern, alte in die Aufräumliste (gelöscht wird erst danach). Vorschläge (offen oder noch angezeigt),
+        Abstimmungen samt Erinnerungen (neu gepostet mit Ping) und Admin-Abstimmungen mit diesem Kanal. -> Anzahl."""
+        moved, now = 0, time.time()
+        prop_kind = {chans[0]: kind for kind, chans in CHANNELS.items()}.get(key)
+        vote_kind = {chans[1]: kind for kind, chans in CHANNELS.items()}.get(key)
+        if prop_kind:
+            for p in await db.proposals(guild.id):
+                if p["kind"] != prop_kind or not p["message_id"]:
+                    continue
+                if p["status"] not in OPEN_PROPOSAL and not (p.get("closed_at") and now - p["closed_at"] < vt.CARD_KEEP):
+                    continue
+                async with self._card_lock("prop", p["id"]):
+                    old_mid = p["message_id"]
+                    if await self._repost_card_locked(guild, p["id"], expected_mid=old_mid,
+                                                     delete_old=not old_id) is not None:
+                        if old_id:
+                            await db.add_cleanup(guild.id, old_id, old_mid, "proposal")
+                        moved += 1
+        candidates = []
+        for v in await db.votes(guild.id):
+            if not v["message_id"] and not reminder_refs(v):
+                continue
+            if vote_kind and v["kind"] == vote_kind:
+                candidates.append(v)
+            elif v["kind"] == "admin" and old_id and int(self.opts(v).get("channel") or 0) == old_id:
+                settings = dict(self.opts(v), channel=new_id)
+                await db.update_vote(v["id"], settings=json.dumps(settings))
+                candidates.append(await db.get_vote(v["id"]))
+        for v in candidates:
+            had = await self._move_reminders(guild, v, old_id)
+            if v["message_id"]:
+                async with self._card_lock("vote", v["id"]):
+                    old_mid = v["message_id"]
+                    if await self._repost_vote_locked(guild, v["id"], expected_mid=old_mid,
+                                                         delete_old=not old_id) is not None:
+                        if old_id:
+                            await db.add_cleanup(guild.id, old_id, old_mid, "vote")
+                        moved += 1
+            if had and v["status"] == "running":
+                await self.remind(guild, await db.get_vote(v["id"]))
+        return moved
 
     # ---------- Warteschleife (Paket 9) ----------
     async def blockers_for(self, guild: discord.Guild, p: dict) -> dict:

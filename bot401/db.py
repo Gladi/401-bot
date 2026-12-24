@@ -193,6 +193,10 @@ CREATE TABLE IF NOT EXISTS draft_events (
     draft_id INTEGER NOT NULL, seq INTEGER NOT NULL, kind TEXT NOT NULL, slot INTEGER, revision INTEGER NOT NULL,
     feasible INTEGER, created_at REAL NOT NULL,
     PRIMARY KEY (draft_id, seq));
+-- Paket 7: alte Karten nach einem Kanalwechsel - bleiben hier, bis das Löschen bestätigt ist
+CREATE TABLE IF NOT EXISTS card_cleanup (
+    guild_id INTEGER NOT NULL, channel_id INTEGER NOT NULL, message_id INTEGER NOT NULL, what TEXT NOT NULL,
+    tries INTEGER NOT NULL DEFAULT 0, created_at REAL NOT NULL, PRIMARY KEY (channel_id, message_id));
 """
 
 
@@ -2693,3 +2697,33 @@ verified_counts = _async(verified_counts_sync)
 confirmed_tags = _async(confirmed_tags_sync)
 save_alliance_size = _async(save_alliance_size_sync)
 alliance_sizes = _async(alliance_sizes_sync)
+
+
+# ---------- Paket 7: Aufräumliste alter Karten ----------
+def add_cleanup_sync(guild_id: int, channel_id: int, message_id: int, what: str):
+    with _conn() as conn:
+        conn.execute("INSERT OR IGNORE INTO card_cleanup (guild_id, channel_id, message_id, what, created_at) "
+                     "VALUES (?, ?, ?, ?, ?)", (guild_id, channel_id, message_id, what, time.time()))
+
+
+def cleanups_sync(guild_id: int) -> List[dict]:
+    with _conn() as conn:
+        return [dict(r) for r in _row(conn).execute("SELECT * FROM card_cleanup WHERE guild_id = ? ORDER BY created_at",
+                                              (guild_id,))]
+
+
+def drop_cleanup_sync(channel_id: int, message_id: int):
+    with _conn() as conn:
+        conn.execute("DELETE FROM card_cleanup WHERE channel_id = ? AND message_id = ?", (channel_id, message_id))
+
+
+def bump_cleanup_sync(channel_id: int, message_id: int):
+    with _conn() as conn:
+        conn.execute("UPDATE card_cleanup SET tries = tries + 1 WHERE channel_id = ? AND message_id = ?",
+                     (channel_id, message_id))
+
+
+add_cleanup = _async(add_cleanup_sync)
+cleanups = _async(cleanups_sync)
+drop_cleanup = _async(drop_cleanup_sync)
+bump_cleanup = _async(bump_cleanup_sync)

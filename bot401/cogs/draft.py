@@ -2348,6 +2348,59 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
         except discord.HTTPException:
             pass
 
+    async def move_admin_cards(self, guild: discord.Guild, old_id: Optional[int], new_id: int) -> int:
+        """Paket 7 / Z31: Admin-Kanal gewechselt - offene Register-Karten neu posten (ihr Poster nimmt den neuen
+        Kanal), Qoda- und Cache-Karte als Kopie mit denselben Knöpfen in den neuen Kanal. Neue Karte erst speichern
+        (only_if: nicht gerade angeklickt), alte in die Aufräumliste. -> Zahl umgezogener Karten."""
+        if not old_id:
+            return 0
+        moved = 0
+        for card in await db.open_cards(guild.id):
+            if card.get("channel_id") != old_id or not card.get("message_id"):
+                continue
+            if await self.post_registered_card(guild, card):
+                fresh = await db.get_card(card["id"])
+                if fresh and fresh.get("channel_id") != old_id:
+                    await db.add_cleanup(guild.id, old_id, card["message_id"], "admin_card")
+                    moved += 1
+        old, new = guild.get_channel(old_id), guild.get_channel(new_id)
+        if old is None or new is None:
+            return moved
+        for row in await db.open_rankings(guild.id):
+            for field, buttons in (("card_message_id", lambda r: [RankQodaButton(r["id"])]),
+                                   ("cache_offer_id", lambda r: [RankCacheButton("use", r["id"], ""),
+                                                                 RankCacheButton("wait", r["id"])])):
+                mid = row.get(field)
+                if not mid:
+                    continue
+                try:
+                    msg = await old.fetch_message(mid)
+                except discord.HTTPException as exc:
+                    log.info("Admin-Karte %s nicht lesbar: %s", mid, exc)
+                    continue
+                view = discord.ui.View(timeout=None)
+                for item in buttons(row):
+                    view.add_item(item)
+                if msg.components:                          # Beschriftungen wie auf der alten Karte (Zeitstempel)
+                    labels = [c.label for comp in msg.components for c in getattr(comp, "children", [])]
+                    for item, label in zip(view.children, labels):
+                        if label:
+                            getattr(item, "item", item).label = label
+                try:
+                    copy = await new.send(content=msg.content or None, embeds=msg.embeds, view=view)
+                except discord.HTTPException as exc:
+                    log.warning("Admin-Karte %s nicht umgezogen: %s", mid, exc)
+                    continue
+                if await db.update_ranking(row["id"], only_if={field: mid}, **{field: copy.id}):
+                    await db.add_cleanup(guild.id, old_id, mid, "admin_card")
+                    moved += 1
+                else:                                       # inzwischen beantwortet - die Kopie bleibt ohne Knöpfe
+                    try:
+                        await copy.delete()
+                    except discord.HTTPException:
+                        pass
+        return moved
+
     async def post_registered_card(self, guild: discord.Guild, card: dict) -> bool:
         """Karte aus dem Register posten (nach dem Anlegen oder durch recover, wenn message_id fehlt)."""
         poster = getattr(self, self.CARD_POSTERS.get(card["kind"], ""), None)

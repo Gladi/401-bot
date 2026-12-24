@@ -5,6 +5,8 @@ T = {
     "admin_only": "🔒 Only server admins can do this.",
     # /setup
     "setup_saved": "✅ Saved: {items}",
+    "setup_draft_channels_locked": "⚠️ The territory selection for season {season} has started - these channels cannot change until it ends: {items}. Nothing was saved.",
+    "setup_cards_moved": "📦 {n} card(s) moved to the new channel(s). The old ones are deleted (retried every 10 minutes if Discord refuses).",
     "setup_nothing": "ℹ️ Nothing given - nothing was changed.",
     "setup_role_twice": "⚠️ Each bot role needs its own Discord role - one role cannot be used for two of them. "
                         "Nothing was changed.",

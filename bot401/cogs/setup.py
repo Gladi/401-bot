@@ -15,6 +15,10 @@ from bot401 import db, settings as st
 from bot401.util import fit_lines
 from bot401.texts import t
 
+DRAFT_CHANNELS = {"territory", "qoda", "final_allocations"}          # Paket 7: Wechsel gesperrt, solange ein Draft läuft
+DRAFT_LOCK_STATUS = ("launching", "qoda", "running", "paused")      # F8: erst ab dem tatsächlichen Start gesperrt
+ADMIN_LOCK_STATUS = ("launching",)          # Z31: Admin-Kanal nur während eines Starts, sonst ziehen die Karten um
+
 log = logging.getLogger("bot401.setup")
 
 CHANNEL_PERMS = {
@@ -60,6 +64,12 @@ def _role(guild: discord.Guild, config: Dict[str, str], key: str) -> Optional[di
 def _channel(guild: discord.Guild, config: Dict[str, str], key: str):
     value = config.get(st.channel_key(key))
     return guild.get_channel_or_thread(int(value)) if value else None
+
+
+def _admin_channel_id(config: Dict[str, str]) -> Optional[int]:
+    """ID des Kanals, den admin_channel nimmt (log_admin, sonst log_reports)."""
+    value = config.get(st.channel_key("log_admin")) or config.get(st.channel_key("log_reports"))
+    return int(value) if value else None
 
 
 def admin_channel(guild: discord.Guild, config: Dict[str, str]):
@@ -210,7 +220,60 @@ class SetupCog(commands.GroupCog, group_name="setup", group_description="Set up 
                  "admiral_voting": admiral_voting, "vote_archive": vote_archive, "link_card": link_card}
         values = {st.channel_key(k): str(c.id) for k, c in given.items() if c is not None}
         labels = [f"{st.CHANNEL_KEYS[k]} = #{c.name}" for k, c in given.items() if c is not None]
+        before = await db.get_config(interaction.guild_id)
+        changes = {k: (int(before[st.channel_key(k)]) if before.get(st.channel_key(k)) else None, c.id)
+                   for k, c in given.items() if c is not None and before.get(st.channel_key(k)) != str(c.id)}
+        admin_before = _admin_channel_id(before)
+        admin_after = _admin_channel_id(before | values)
+        draft = await db.current_draft(interaction.guild_id) if changes else None
+        status = draft["status"] if draft is not None else None
+        locked = sorted(DRAFT_CHANNELS & set(changes)) if status in DRAFT_LOCK_STATUS else []
+        if status in ADMIN_LOCK_STATUS and admin_before != admin_after:
+            locked += [k for k in ("log_admin", "log_reports") if k in changes]
+        if locked:                                                          # Paket 7: nie mitten im Draft umziehen
+            await interaction.response.send_message(t("setup_draft_channels_locked", season=draft["season"],
+                                                      items=", ".join(st.CHANNEL_KEYS[k] for k in locked)),
+                                                    ephemeral=True)
+            return
         await self._save(interaction, values, labels)
+        if admin_before != admin_after and admin_after:
+            changes["admin_cards"] = (admin_before, admin_after)
+        if changes:
+            try:
+                moved = await self.move_after_change(interaction.guild, changes)
+            except Exception:  # noqa: BLE001 - die Einstellung ist gespeichert; alte Karten bleiben stehen
+                log.exception("Karten nach Kanalwechsel nicht umgezogen")
+                moved = None
+            if moved:
+                await interaction.followup.send(t("setup_cards_moved", n=moved), ephemeral=True)
+
+    async def move_after_change(self, guild: discord.Guild, changes: Dict[str, Tuple[Optional[int], int]]) -> int:
+        """Paket 7: Karten aus geänderten Kanälen umziehen (Vorschläge, Abstimmungen, Erinnerungen, Panels). Erst die
+        neue Karte, dann die alte in die Aufräumliste; gelöscht wird zum Schluss (und später erneut, falls nötig)."""
+        from bot401 import panels
+        from bot401.cogs.votes import sweep_cleanup
+        moved = 0
+        votes = self.bot.get_cog("VotesCog")
+        if votes is not None:
+            for key, (old_id, new_id) in changes.items():
+                if key != "admin_cards":
+                    moved += await votes.move_cards(guild, key, old_id, new_id)
+        draft_cog = self.bot.get_cog("DraftCog")
+        if "admin_cards" in changes and draft_cog is not None:              # Z31: Register-, Qoda-, Cache-Karte
+            moved += await draft_cog.move_admin_cards(guild, *changes["admin_cards"])
+        config = await db.get_config(guild.id)
+        repost = False
+        for kind, (channel_key, *_rest) in panels.PANELS.items():
+            if channel_key in changes and config.get(f"panel_{kind}"):
+                old_id = changes[channel_key][0]
+                if old_id:
+                    await db.add_cleanup(guild.id, old_id, int(config[f"panel_{kind}"]), "panel")
+                repost = True
+        if repost:
+            posted, _missing = await panels.post_panels(guild)
+            moved += len([k for k, (ck, *_r) in panels.PANELS.items() if ck in changes])
+        await sweep_cleanup(guild)
+        return moved
 
     @app_commands.command(name="roles", description="Set the server roles the bot works with")
     async def roles(self, interaction: discord.Interaction, admiral: Optional[discord.Role] = None,
