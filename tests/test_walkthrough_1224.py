@@ -333,5 +333,130 @@ class PartlyHandQodaTests(Base):
         self.assertLessEqual(db.get_draft_sync(did)["begin_at"], time.time())
 
 
+def save_snapshot(taken_at, n=8):
+    """Gespeicherte stfc.pro-Serverseite (X12) mit A0..A(n-1), IDs 600+i, wie live()."""
+    import json
+    db.save_stfc_snapshot_sync(401, taken_at, json.dumps(
+        [{"alliance_id": 600 + i, "tag": f"A{i}", "name": f"Alliance {i}", "server": 401, "power": 900 - i,
+          "rank": i + 1, "players": 30} for i in range(n)]))
+
+
+class CacheFallbackTests(Base):
+    """F2: ohne Admin-Antwort auf die Cache-Karte friert der Bot zum geplanten Draftstart mit dem gespeicherten Stand
+    ein und startet; „Keep waiting“ verschiebt das (neue Karte nach 24 h, ohne Antwort 24 h später)."""
+
+    def delayed(self, gid, planned_in, ch, waited=None, card=True):
+        """Ranking seit dem Ranking-Tag verzögert (stfc.pro weg), geplanter Draftstart in planned_in Sekunden."""
+        from test_draft_ranking_schedule import FakeChannel  # noqa: F401
+        now = time.time()
+        planned = now + planned_in
+        r0 = planned - 4 * DAY + 3600                                     # Ranking 13:00, Draft 4 Tage später 12:00
+        season = planned + 10 * DAY
+        rid = db.create_ranking_sync(gid, "15", season, r0, planned, 9)
+        shift = now - 30 - r0
+        fields = dict(ranking_at=now - 30, delayed_since=r0, draft_at=planned + shift, delay_pinged_at=now - 600,
+                      cache_offered_at=r0 + DAY, cache_waited_at=waited)
+        if card:
+            fields["cache_offer_id"] = asyncio.run(ch.send(content="card")).id
+        db.update_ranking_sync(rid, **fields)
+        did = db.create_draft_sync(gid, "15", rk.when_of(season), [], begin_at=planned + shift, ranking_id=rid)
+        return rid, did, now
+
+    def run_due(self, c, gid, ch, now):
+        from unittest.mock import patch
+        from test_draft_ranking_schedule import forums
+        from bot401.cogs import draft_ranking
+        with forums(), patch.object(draft_ranking, "admin_channel", return_value=ch):
+            asyncio.run(c.due_rankings(MagicMock(id=gid), now=now))
+
+    def test_unanswered_card_freezes_at_the_planned_start_and_starts_unchecked(self):
+        from test_draft_ranking_schedule import FakeChannel
+        c, ch = cog(None), FakeChannel()                                 # stfc.pro antwortet nicht
+        rid, did, now = self.delayed(24701, -60, ch)
+        save_snapshot(now - 4 * DAY)
+        card = db.get_ranking_sync(rid)["cache_offer_id"]
+        self.run_due(c, 24701, ch, now)
+        r = db.get_ranking_sync(rid)
+        self.assertEqual((r["status"], r["source"], r["cache_offer_id"]), ("frozen", "cache_auto", None))
+        self.assertEqual([e["tag"] for e in c.frozen(r)[0]][:3], ["A0", "A1", "A2"])
+        self.assertLessEqual(db.get_draft_sync(did)["begin_at"], now)   # Start gleich fällig
+        self.assertIn("took the saved stfc.pro data", ch.msgs[card].edits[-1]["content"])
+        auto = [x for x in c._admin.await_args_list if "No admin answered" in x.args[1]]
+        self.assertEqual(len(auto), 1)
+        self.assertIn("(96 h old)", auto[0].args[1])
+        self.assertTrue(auto[0].kwargs.get("ping"))
+        c.kickoff, c.reset_channels = AsyncMock(), AsyncMock(return_value=[])
+        c.load_map = AsyncMock(return_value=MagicMock())
+        c.wait_for_stfc = AsyncMock(return_value=True)                   # würde ohne F2 auf stfc.pro warten
+        asyncio.run(c.launch(MagicMock(id=24701), db.get_draft_sync(did)))
+        c.wait_for_stfc.assert_not_awaited()
+        c.kickoff.assert_awaited_once()
+
+    def test_not_before_the_planned_start_but_on_time(self):
+        from test_draft_ranking_schedule import FakeChannel
+        c, ch = cog(None), FakeChannel()
+        rid, _did, now = self.delayed(24702, 1800, ch)
+        save_snapshot(now - 4 * DAY)
+        self.run_due(c, 24702, ch, now)
+        r = db.get_ranking_sync(rid)
+        self.assertEqual(r["status"], "planned")
+        self.assertAlmostEqual(r["ranking_at"], now + 1800, delta=1)    # nächster Versuch genau zum Draftstart
+        self.run_due(c, 24702, ch, now + 1800)
+        self.assertEqual(db.get_ranking_sync(rid)["source"], "cache_auto")
+
+    def test_keep_waiting_postpones_the_fallback_by_48_hours(self):
+        from test_draft_ranking_schedule import FakeChannel
+        c, ch = cog(None), FakeChannel()
+        rid, _did, now = self.delayed(24703, -60, ch, waited=time.time() - 3600, card=False)
+        save_snapshot(now - 4 * DAY)
+        n = len(ch.sent)
+        self.run_due(c, 24703, ch, now)
+        r = db.get_ranking_sync(rid)
+        self.assertEqual(r["status"], "planned")
+        self.assertEqual(len(ch.sent), n)                                # neue Karte erst 24 h nach dem Klick
+        db.update_ranking_sync(rid, ranking_at=now - 30, cache_waited_at=now - 48 * 3600 - 60)
+        self.run_due(c, 24703, ch, now)
+        self.assertEqual(db.get_ranking_sync(rid)["source"], "cache_auto")
+
+    def test_without_saved_data_it_keeps_waiting(self):
+        from test_draft_ranking_schedule import FakeChannel
+        c, ch = cog(None), FakeChannel()
+        rid, _did, now = self.delayed(24704, -60, ch)
+        with db._conn() as conn:
+            conn.execute("DELETE FROM stfc_snapshots")
+        self.run_due(c, 24704, ch, now)
+        self.assertEqual(db.get_ranking_sync(rid)["status"], "planned")
+
+    def test_card_and_wait_click_name_the_automatic_time(self):
+        from unittest.mock import patch
+        from types import SimpleNamespace
+        from test_draft_ranking_schedule import FakeChannel
+        from bot401.cogs import draft_ranking
+        c, ch = cog(None), FakeChannel()
+        rid, _did, now = self.delayed(24705, 2 * DAY, ch, card=False)
+        save_snapshot(now - DAY)
+        row = db.get_ranking_sync(rid)
+        planned = row["draft_planned_at"]
+        with patch.object(draft_ranking, "admin_channel", return_value=ch):
+            self.assertTrue(asyncio.run(c.offer_cache(MagicMock(id=24705), row, now)))
+        self.assertIn(f"takes the saved data itself at <t:{int(planned)}:F>", ch.sent[-1].kw["embed"].description)
+        i = inter(24705)
+        i.message = SimpleNamespace(id=db.get_ranking_sync(rid)["cache_offer_id"])
+        i.response.edit_message = AsyncMock()
+        with patch.object(draft_ranking, "is_admin", return_value=True):
+            asyncio.run(c.rank_cache(i, rid, "wait"))
+        r = db.get_ranking_sync(rid)
+        self.assertIsNotNone(r["cache_waited_at"])
+        self.assertIn(f"itself at <t:{int(r['cache_waited_at'] + 48 * 3600)}:F>",
+                      i.response.edit_message.await_args.kwargs["content"])
+
+    def test_older_records_derive_the_planned_start_from_the_delay(self):
+        from bot401.cogs.draft_ranking import RankingMixin
+        row = {"draft_planned_at": None, "draft_at": 5000.0 + 700, "ranking_at": 1000.0 + 700,
+               "delayed_since": 1000.0}
+        self.assertEqual(RankingMixin.cache_auto_at(row), 5000.0)
+        self.assertIsNone(RankingMixin.cache_auto_at({"draft_at": None}))
+
+
 if __name__ == "__main__":
     unittest.main()

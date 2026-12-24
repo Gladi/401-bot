@@ -1495,8 +1495,11 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
         if existing is not None and existing["status"] == "planned" and \
                 rk.when_of(existing["season_start"])[:8] != rk.when_of(dates["season_at"])[:8]:
             # Review R9 N5: noch nicht eingefroren - Datensatz bekommt den neuen Season-Start und die neuen Termine
+            # F2: neuer Termin = neuer Verzug (Ping, Cache-Karte und automatischer Rückfall zählen neu)
             await db.update_ranking(existing["id"], only_if={"status": "planned"}, season_start=dates["season_at"],
-                                    ranking_at=dates["ranking_at"], draft_at=dates["draft_at"])
+                                    ranking_at=dates["ranking_at"], draft_at=dates["draft_at"],
+                                    draft_planned_at=dates["draft_at"], delayed_since=None, delay_pinged_at=None,
+                                    cache_waited_at=None)
             existing = await db.get_ranking(existing["id"])
         if existing is not None:
             plan["ranking_id"] = existing["id"]
@@ -1634,7 +1637,7 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
         if await db.draft_started_for(guild.id, row["season_start"], STARTED):
             await interaction.followup.send(t("rank_locked", season=row["season"]), ephemeral=True)
             return
-        fields = {"season_start": plan["season_at"], "draft_at": plan["draft_at"]}
+        fields = {"season_start": plan["season_at"], "draft_at": plan["draft_at"], "draft_planned_at": plan["draft_at"]}
         changes = []
         if not new and row["status"] == "frozen":        # R8/F3: Werte für den neuen Season-Start neu bestimmen
             values, sources, _notes = await self.season_values(guild.id, plan["season_at"])
@@ -1679,7 +1682,7 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
                                               plan["draft_at"], user.id)
             else:
                 rid = row["id"]
-                fields = {"draft_at": plan["draft_at"]}
+                fields = {"draft_at": plan["draft_at"], "draft_planned_at": plan["draft_at"]}
                 if row["status"] == "planned":
                     fields.update(season_start=plan["season_at"], ranking_at=plan["ranking_at"])
                 await db.update_ranking(rid, **fields)
@@ -1810,7 +1813,12 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
             if fresh is None or fresh["status"] != "planned":         # inzwischen von Hand eingefroren
                 continue
             since = r["delayed_since"] or r["ranking_at"]
+            if await self.cache_fallback(guild, dict(fresh, delayed_since=since), now):   # F2 [N]
+                continue
             new_at = now + RANKING_DELAY_RETRY
+            auto_at = self.cache_auto_at(dict(fresh, delayed_since=since))
+            if auto_at is not None and now < auto_at < new_at:      # F2: der Rückfall kommt pünktlich
+                new_at = auto_at
             shift = new_at - r["ranking_at"]
             fields = {"ranking_at": new_at, "delayed_since": since}
             if r["draft_at"]:
@@ -1818,9 +1826,10 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
             draft = await db.scheduled_draft_for(r["id"])
             if draft is not None and draft.get("begin_at"):
                 await db.update_draft(draft["id"], begin_at=draft["begin_at"] + shift)
+            # X12: Karte nach 24 h Verzug; nach „Keep waiting“ frühestens 24 h nach dem Klick erneut (F2)
             if now - since >= CACHE_OFFER_AFTER and not r.get("cache_offer_id") and \
-                    now - (r.get("cache_offered_at") or 0) >= CACHE_OFFER_AFTER:
-                await self.offer_cache(guild, dict(r, delayed_since=since), now)    # X12
+                    now - max(r.get("cache_offered_at") or 0, r.get("cache_waited_at") or 0) >= CACHE_OFFER_AFTER:
+                await self.offer_cache(guild, dict(r, delayed_since=since), now)
             if now - since >= RANKING_DELAY_PING and (not r["delay_pinged_at"] or
                                                      now - r["delay_pinged_at"] >= RANKING_DELAY_PING):
                 fields["delay_pinged_at"] = now
@@ -2948,6 +2957,10 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
         # Review R14 N3 (Opus): ein schon geklicktes „Start unchecked“ gilt auch nach einem Absturz (Z44)
         if not unchecked and draft["status"] == "scheduled" and \
                 await db.card_closed_with(draft["id"], "start_unchecked", "start"):
+            unchecked = True
+        # F2 [N]: ohne Admin-Antwort mit dem gespeicherten Stand eingefroren - Start ohne Warten auf stfc.pro und ohne
+        # Karte „Start unchecked“ (antwortet stfc.pro doch, gleicht der Start trotzdem ab, F15)
+        if not unchecked and ranking is not None and ranking.get("source") == "cache_auto":
             unchecked = True
         # Review R14 M1 (Sonnet): „Start unchecked“ ist schon eine Admin-Entscheidung - keine zweite Karte
         if not unchecked and not await db.draft_slots(draft["id"]) and await self.late_start_held(guild, draft, ranking):

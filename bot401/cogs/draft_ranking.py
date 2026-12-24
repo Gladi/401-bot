@@ -30,6 +30,7 @@ MONITOR_EVERY = 24 * 3600    # W2: zwischen Ranking und Start einmal täglich ..
 MONITOR_BEFORE = 3600        # ... und zusätzlich 1 h vor dem Start
 MONITOR_RETRY = 600          # stfc.pro nicht erreichbar bei der Prüfung vor dem Start: nach 10 Minuten erneut
 SNAPSHOT_EVERY = 600            # gespeicherte Serverseite höchstens alle 10 Minuten erneuern
+CACHE_AUTO_AFTER_WAIT = 48 * 3600   # F2: nach „Keep waiting“ neue Karte nach 24 h, ohne Antwort darauf 24 h später Rückfall
 
 
 class RankQodaButton(discord.ui.DynamicItem[discord.ui.Button], template=r"b401:rank:qoda:(?P<rid>\d+)"):
@@ -120,10 +121,14 @@ class RankingMixin:
         stamp = dt_text(taken_at)
         view.add_item(RankCacheButton("use", ranking["id"], stamp))
         view.add_item(RankCacheButton("wait", ranking["id"]))
+        auto_at = self.cache_auto_at(ranking)
+        text = t("rank_cache_card", season=ranking["season"], when=when,
+                 hours=int((now - (ranking.get("delayed_since") or ranking["ranking_at"])) // 3600))
+        if auto_at is not None:                             # F2 [N]: ohne Antwort nimmt der Bot den Stand selbst
+            text += "\n\n" + t("rank_cache_card_auto", auto=f"<t:{int(max(auto_at, now))}:F>")
         try:
-            msg = await channel.send(embed=logs.embed(t("rank_cache_card_t"), logs.ORANGE, [], description=t(
-                "rank_cache_card", season=ranking["season"], when=when,
-                hours=int((now - (ranking.get("delayed_since") or ranking["ranking_at"])) // 3600))), view=view)
+            msg = await channel.send(embed=logs.embed(t("rank_cache_card_t"), logs.ORANGE, [], description=text),
+                                     view=view)
         except discord.HTTPException as exc:
             log.warning("Cache-Karte nicht gepostet: %s", exc)
             return False
@@ -145,7 +150,11 @@ class RankingMixin:
             await interaction.response.send_message(t("rank_card_closed"), ephemeral=True)
             return
         if act == "wait":
-            await interaction.response.edit_message(view=None, content=t("rank_cache_waiting"))
+            now = time.time()
+            await db.update_ranking(ranking_id, cache_waited_at=now)            # F2: verschiebt den Rückfall
+            auto_at = self.cache_auto_at(dict(row, cache_waited_at=now))
+            await interaction.response.edit_message(view=None, content=t("rank_cache_waiting") + (
+                " " + t("rank_cache_waiting_auto", auto=f"<t:{int(auto_at)}:F>") if auto_at is not None else ""))
             await self._admin(interaction.guild, t("rank_log_cache_wait", season=row["season"],
                                                    user=interaction.user.mention))
             return
@@ -161,6 +170,56 @@ class RankingMixin:
                                                                       when=f"<t:{int(taken_at)}:f>"))
         await self._admin(interaction.guild, t("rank_log_cache", season=row["season"], user=interaction.user.mention,
                                                when=f"<t:{int(taken_at)}:f>"), ping=True)
+
+    @staticmethod
+    def cache_auto_at(ranking: dict) -> Optional[float]:
+        """F2 [N]: ab wann der Bot ohne Admin-Antwort selbst mit dem gespeicherten Stand einfriert und startet - der
+        geplante Draftstart (ohne den W4-Verzug); nach „Keep waiting“ frühestens 48 h nach dem Klick (24 h bis zur
+        neuen Karte, dann 24 h für eine Antwort). None = kein Draftstart geplant."""
+        planned = ranking.get("draft_planned_at")
+        if planned is None and ranking.get("draft_at") and ranking.get("ranking_at"):
+            # ältere Datensätze: draft_at ist um denselben Verzug verschoben wie ranking_at
+            planned = ranking["draft_at"] - (ranking["ranking_at"] - (ranking.get("delayed_since") or
+                                                                      ranking["ranking_at"]))
+        if planned is None:
+            return None
+        waited = ranking.get("cache_waited_at")
+        return planned if waited is None else max(planned, waited + CACHE_AUTO_AFTER_WAIT)
+
+    async def cache_fallback(self, guild: discord.Guild, ranking: dict, now: float) -> bool:
+        """F2 [N] (bewusst gegen V9): stfc.pro ist bis zum geplanten Draftstart weg und kein Admin hat die Cache-Karte
+        beantwortet - Einfrieren mit dem gespeicherten Stand (Quelle cache_auto), offene Karte schließen, der geplante
+        Draft wird gleich fällig und startet ohne stfc.pro-Prüfung (launch). Lautes Admin-Log mit dem Alter des Stands.
+        True = eingefroren."""
+        auto_at = self.cache_auto_at(ranking)
+        if auto_at is None or now < auto_at:
+            return False
+        found, taken_at = await self.cached_server_page()
+        if not found:
+            return False
+        frozen = await self.freeze_season(guild, ranking, "cache_auto", found=found)
+        if frozen is None:
+            return False
+        await db.update_ranking(ranking["id"], draft_at=now)
+        draft = await db.scheduled_draft_for(ranking["id"])
+        if draft is not None:
+            await db.update_draft(draft["id"], only_if={"status": "scheduled"}, begin_at=now)
+        when = f"<t:{int(taken_at)}:f>"
+        mid = ranking.get("cache_offer_id")
+        if mid and await db.update_ranking(ranking["id"], only_if={"cache_offer_id": mid}, cache_offer_id=None):
+            channel = admin_channel(guild, await db.get_config(guild.id))
+            if channel is not None:
+                try:
+                    msg = await channel.fetch_message(mid)
+                    await msg.edit(view=None, content=t("rank_cache_auto_used", when=when))
+                except discord.HTTPException as exc:
+                    log.info("Cache-Karte %s nicht geschlossen: %s", mid, exc)
+        since = ranking.get("delayed_since") or ranking.get("ranking_at") or now
+        await self._admin(guild, t("rank_log_cache_auto", season=ranking["season"], when=when,
+                                   age=int((now - taken_at) // 3600), hours=int((now - since) // 3600),
+                                   start=t("rank_cache_auto_start") if draft is not None
+                                   else t("rank_cache_auto_nostart")), ping=True)
+        return True
 
     async def season_values(self, guild_id: int, season_start: float) -> Tuple[dict, Dict[str, int], List[str]]:
         rc = self.bot.get_cog("RulesCog")
@@ -235,7 +294,7 @@ class RankingMixin:
             a, b = sheets.qoda_proposal(await self.qoda_history(), [e["tag"] for e in entries], values["qoda_top"])
             qa, qb = id_of.get(a), id_of.get(b)
         ok = await db.freeze_ranking(
-            ranking["id"], None, planned_only=source == "auto", force=force, taken_at=now,
+            ranking["id"], None, planned_only=source in ("auto", "cache_auto"), force=force, taken_at=now,
             monitor_at=None, monitor_pre=0, monitor_seen="[]",           # Review R9 N5: Prüfzustand neu
             source=source, entries=json.dumps(entries),
             rosters=json.dumps({str(k): sorted(v) for k, v in rosters.items()}), missing_rosters=json.dumps(missing),

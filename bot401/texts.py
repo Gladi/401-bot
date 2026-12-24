@@ -610,6 +610,7 @@ T = {
     "rank_log_late": "Note: ranking taken later than 14 days before season start (rule 2.2.2).",
     "rank_source_auto": "on schedule", "rank_source_late": "taken when planning", "rank_source_manual": "/draft ranking",
     "rank_source_sheet": "from the sheet", "rank_source_cache": "from saved stfc.pro data",
+    "rank_source_cache_auto": "automatically from saved stfc.pro data (no admin answer)",
     "rules_first_run_next": "Version {version} of the territory rules was found on the first check.",
     "rank_locked": "The selection for season **{season}** has already started - its ranking can no longer be replaced "
                    "(emergency exit for a restart: `/draft ranking force:True`).",
@@ -677,6 +678,16 @@ T = {
     "rank_btn_cache_use": "Use saved data ({when})", "rank_btn_cache_wait": "Keep waiting",
     "rank_cache_used": "🗄️ Ranking taken from the saved stfc.pro data from {when}.",
     "rank_cache_waiting": "⏳ Keep waiting - the bot tries again every hour (asks again after 24 h).",
+    "rank_cache_card_auto": "Without an answer, the bot takes the saved data itself at {auto} and starts the territory "
+                            "selection then, without a fresh stfc.pro check.",
+    "rank_cache_waiting_auto": "Without an answer to the next card, it takes the saved data itself at {auto}.",
+    "rank_cache_auto_used": "🗄️ No answer - the bot took the saved stfc.pro data from {when} itself at the planned start.",
+    "rank_log_cache_auto": "🗄️ No admin answered: the ranking for season **{season}** was taken automatically from the "
+                           "saved stfc.pro data from {when} ({age} h old). stfc.pro has not answered for {hours} h. "
+                           "{start}",
+    "rank_cache_auto_start": "The territory selection starts now without a fresh stfc.pro check (if stfc.pro answers "
+                             "at the start, it still compares).",
+    "rank_cache_auto_nostart": "No territory selection is planned for this season yet - plan it with `/draft start`.",
     "rank_cache_gone": "The saved data could not be used - the bot keeps trying.",
     "rank_log_cache": "🗄️ Ranking for season **{season}** taken by {user} from the saved stfc.pro data from {when} "
                       "(stfc.pro did not answer for more than 24 h). Member lists are fetched at the start.",

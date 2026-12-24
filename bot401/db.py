@@ -222,7 +222,9 @@ MIGRATIONS = {                                           # neue Spalten in vorha
     "rankings": {"monitor_at": "REAL", "monitor_pre": "INTEGER NOT NULL DEFAULT 0",   # W2: Überwachung bis zum Start
                  "monitor_seen": "TEXT NOT NULL DEFAULT '[]'", "cache_offer_id": "INTEGER",   # X12: Karte
                  "cache_offered_at": "REAL",
-                 "qoda_wait_until": "REAL"},           # X14: Start wartet bis dahin auf die Karte „Change Qoda“
+                 "qoda_wait_until": "REAL",            # X14: Start wartet bis dahin auf die Karte „Change Qoda“
+                 "cache_waited_at": "REAL",            # F2: letzter Klick „Keep waiting“ auf der Cache-Karte
+                 "draft_planned_at": "REAL"},          # F2: geplanter Draftstart ohne Verzug (W4 verschiebt draft_at)
     "members": {"missing_since": "REAL", "verified_by": "INTEGER",
                 "pronouns": "TEXT"},                                # she/her, he/him, they/them, any (To-do 4)
     "verifications": {"kind": "TEXT NOT NULL DEFAULT 'verify'",       # verify / name (manuelle Prüfung)
@@ -2429,16 +2431,18 @@ def stfc_snapshot_sync(server: int) -> Optional[dict]:
 RANKING_FIELDS = {"season", "season_start", "ranking_at", "draft_at", "status", "taken_at", "source", "entries",
                   "rosters", "missing_rosters", "rule_values", "value_sources", "qoda_a_id", "qoda_b_id", "qoda_hand",
                   "qoda_by", "excluded", "delayed_since", "delay_pinged_at", "card_message_id", "monitor_at",
-                  "monitor_pre", "monitor_seen", "cache_offer_id", "cache_offered_at", "qoda_wait_until"}
+                  "monitor_pre", "monitor_seen", "cache_offer_id", "cache_offered_at", "qoda_wait_until",
+                  "cache_waited_at", "draft_planned_at"}
 RANKING_OPEN = ("planned", "frozen")
 
 
 def create_ranking_sync(guild_id: int, season: str, season_start: float, ranking_at: Optional[float],
                         draft_at: Optional[float], created_by: Optional[int]) -> int:
     with _conn() as conn:
-        return conn.execute("INSERT INTO rankings (guild_id, season, season_start, ranking_at, draft_at, created_at, "
-                            "created_by) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                            (guild_id, season, season_start, ranking_at, draft_at, time.time(), created_by)).lastrowid
+        return conn.execute("INSERT INTO rankings (guild_id, season, season_start, ranking_at, draft_at, "
+                            "draft_planned_at, created_at, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                            (guild_id, season, season_start, ranking_at, draft_at, draft_at, time.time(),
+                             created_by)).lastrowid
 
 
 def get_ranking_sync(ranking_id: int) -> Optional[dict]:
