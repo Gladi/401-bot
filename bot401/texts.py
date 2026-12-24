@@ -638,6 +638,7 @@ T = {
     "rank_table_alliance": "Alliance",
     "rank_table_power": "Power",
     "draft_ranking_link": "Ranking with the stfc.pro screenshot from the freeze (rule 2.2.2): {link}",
+    "draft_ranking_pending": "RoE pending: {tags}",
     "rank_log_shot_failed": "📸 No stfc.pro screenshot ({reason}) - the public ranking is posted without it.",
     "draft_log_partial_page": "⚠️ Season **{season}**: stfc.pro showed only {seen} of {total} alliances of the ranking "
                               "and nobody checks this again (start unchecked or saved data) - so nobody was left out. "
@@ -964,14 +965,13 @@ T = {
     "draft_log_early": "⚠️ Season {season}: {user} confirmed a start before the date of rule 1.3.4 ({day}).",
     "draft_log_cleared": "Channels cleared for the new season: {channels}.",
     "qoda_rules_title": "📜 Qoda rotation - how the bot applies rule 3",
-    "qoda_rules_text": "**In rotation (3.1):** the two highest-ranked alliances of the top 6 (ranking snapshot, 2.2.2) "
-                       "that have not had their turn in the current rotation yet. The higher one is **Alliance A**, "
-                       "the other **Alliance B**.\n"
-                       "**Had their turn:** whoever was A or B in this rotation - no matter if they kept or passed "
-                       "Qoda (3.4.3). Missing the Qoda first pick counts as passing.\n"
+    "qoda_rules_text": "**In rotation (3.1):** of the top 6 (ranking snapshot, 2.2.2), the two alliances that have "
+                       "waited longest since their last turn - never had one comes first, a tie goes to the higher "
+                       "rank. The higher-ranked of the two is **Alliance A**, the other **Alliance B**.\n"
+                       "**Had their turn:** whoever was A or B in the last 3 seasons - no matter if they kept or "
+                       "passed Qoda (3.4.3). Missing the Qoda first pick counts as passing.\n"
                        "**Blocked (3.1.1):** whoever held Qoda in the last 30 weeks (= the last 2 seasons) is "
-                       "skipped, unless nobody else is left.\n"
-                       "**New rotation:** once all current top 6 alliances have had their turn, it starts again.\n"
+                       "skipped. Passing is not holding.\n"
                        "**Keep or pass (3.4):** both answer here with the buttons.\n"
                        "· Both keep → A picks first, then B, before everyone else (3.5.1): A takes Qoda + Framtid "
                        "**or** Duportas (3.5.2), B takes Nujord + the other one (3.5.3).\n"
@@ -983,7 +983,10 @@ T = {
                        "Admins check the proposal before the start and can change it.",
     "qoda_rules_state": "Current rotation",
     "qoda_rules_state_text": "Based on the Season {season} ranking - top 6: {top6}\n"
-                             "Started in: {start}\nHad their turn: {done}\nBlocked (held in the last 2 seasons, 3.1.1): {held}",
+                             "Last 3:\n{last}\nHad their turn (last 3 seasons): {done}\n"
+                             "Blocked (held in the last 2 seasons, 3.1.1): {held}",
+    "qoda_rules_last_line": "  Season {season} - top 6: {top6}",
+    "qoda_rules_last_bare": "  Season {season}",
     "qoda_history_title": "👑 Qoda history",
     "qoda_history_empty": "No Qoda decisions yet.",
     "qoda_history_line": "**Season {season}** - A: {a} · B: {b}",

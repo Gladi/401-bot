@@ -1267,6 +1267,7 @@ TR_MIRROR = {
         "rank_table_alliance": "Allianz",
         "rank_table_power": "Macht",
         "draft_ranking_link": "Rangliste mit dem stfc.pro-Screenshot vom Einfrieren (Regel 2.2.2): {link}",
+        "draft_ranking_pending": "RoE ausstehend: {tags}",
         "draft_ranking_title": "📋 Gebietswahl – Saison {season}",
         "draft_ranking_group": "**Ränge {low}-{high} · {count} Gebiete:** {tags}",
         "draft_ranking_qoda": "Allianz A: **[{a}]** · Allianz B: **[{b}]** – sie werden zuerst gefragt und wählen vor "

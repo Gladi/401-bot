@@ -159,6 +159,19 @@ def qoda_rows(history: List[Tuple[str, str, str, List[str]]], draft: Optional[di
     return rows
 
 
+def season_top(draft: Optional[dict], slots: Optional[List[dict]], n: int = 6) -> List[str]:
+    """Top N der Season in der Reihenfolge beim Start (initial_ranking, sonst die Plätze nach Rang) - für die Spalte
+    „Top 6“ der Qoda History und die Zeilen „Last 3“ der Karte."""
+    items = []
+    if draft and draft.get("initial_ranking"):
+        try:
+            items = sorted(json.loads(draft["initial_ranking"]), key=lambda i: int(i.get("rank") or 0))
+        except (TypeError, ValueError):
+            items = []
+    tags = [i.get("tag") for i in items if i.get("tag")] or [s["tag"] for s in sorted(slots or [], key=lambda s: s["rank"])]
+    return list(dict.fromkeys(tags))[:n]
+
+
 def qoda_history_lines(history: List[Tuple[str, str, str, List[str]]], draft: Optional[dict] = None,
                        slots: Optional[List[dict]] = None) -> List[str]:
     """Qoda-Entscheidungen je Saison als Zeilen der Karte "Qoda history"."""
@@ -3685,12 +3698,13 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
         if channel is None or not (self.sheet and self.sheet.client):
             return
         try:
-            history = sheets.parse_qoda_history(await self.sheet.client.values(sheets.QODA))
+            raw = await self.sheet.client.values(sheets.QODA)
+            history, tops = sheets.parse_qoda_history(raw), sheets.parse_qoda_tops(raw)
         except Exception as exc:  # noqa: BLE001 - lieber alte Karten stehen lassen als leere posten
             log.warning("Qoda History nicht lesbar: %s", exc)
             return
         slots = await db.draft_slots(draft["id"]) if draft else None      # G2: Qoda im normalen Zug
-        cards = [await self._qoda_rules_card(guild, history, draft, slots),
+        cards = [await self._qoda_rules_card(guild, history, draft, slots, tops),
                  self._qoda_history_card(history, draft, slots)]
         ids = [int(config.get(key) or 0) for key in QODA_CARDS]
         if all(ids):
@@ -3714,17 +3728,27 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
         await db.set_config(guild.id, new)
 
     async def _qoda_rules_card(self, guild: discord.Guild, history, draft: Optional[dict],
-                               slots: Optional[List[dict]] = None) -> discord.Embed:
+                               slots: Optional[List[dict]] = None,
+                               tops: Optional[Dict[str, List[str]]] = None) -> discord.Embed:
+        """Nutzer 2026-12-24: „Last 3“ - die letzten 3 Seasons mit ihren Top 6 (Spalte „Top 6“ der Qoda History bzw.
+        der laufende Draft), „Had their turn“ laufend über dieselben 3 Seasons, „Blocked“ nach 3.1.1."""
         embed = discord.Embed(title=t("qoda_rules_title"), description=t("qoda_rules_text"),
                               color=discord.Color.dark_gold())
         base = draft or await db.latest_draft(guild.id)
         if base:
-            ranking = [s["tag"] for s in sorted(await db.draft_slots(base["id"]), key=lambda s: s["rank"])]
-            done, held, start = sheets.qoda_rotation(qoda_rows(history, draft, slots), ranking)
+            base_slots = await db.draft_slots(base["id"])
+            ranking = [s["tag"] for s in sorted(base_slots, key=lambda s: s["rank"])]
+            rows = qoda_rows(history, draft, slots)
+            done, held, _start = sheets.qoda_rotation(rows, ranking)
+            tops = dict(tops or {})
+            tops.setdefault(str(base["season"]).casefold(), season_top(base, base_slots))
             tags = lambda xs: " · ".join(f"[{x}]" for x in xs) or "–"        # noqa: E731
+            last = [t("qoda_rules_last_line", season=s, top6=tags(tops[s.casefold()])) if tops.get(s.casefold())
+                    else t("qoda_rules_last_bare", season=s) for s, *_r in rows[-sheets.QODA_WINDOW:]] or ["  –"]
+            top6 = ranking[:6]
             embed.add_field(name=t("qoda_rules_state"), inline=False, value=t(
-                "qoda_rules_state_text", season=base["season"], top6=tags(ranking[:6]),
-                start=f"Season {start}" if start else "–", done=tags(done), held=tags(sorted(held))))
+                "qoda_rules_state_text", season=base["season"], top6=tags(top6), last="\n".join(last),
+                done=tags(done), held=tags(sorted(held, key=lambda x: (top6 + [x]).index(x))))[:1024])
         return embed
 
     @staticmethod
@@ -3750,8 +3774,11 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
                 if tags:
                     groups.append(tl(lang, "draft_ranking_group", low=low, high=high, count=count,
                                      tags=" · ".join(tags)))
+            if link:                                             # Nutzer 2026-12-24: Rangliste steht im Ranking-Post
+                pending = [f"**[{s['tag']}]**" for s in slots if s["tag"] in pending_roe]
+                groups = [tl(lang, "draft_ranking_pending", tags=" · ".join(pending))] if pending else []
             embed = discord.Embed(title=tl(lang, "draft_ranking_title", season=draft["season"]),
-                                  color=discord.Color.blurple(), description="\n".join(groups))
+                                  color=discord.Color.blurple(), description="\n".join(groups) or None)
             if draft["qoda_a"] or draft["qoda_b"]:
                 embed.add_field(name="👑 Qoda", value=tl(lang, "draft_ranking_qoda", a=draft["qoda_a"] or "–",
                                                           b=draft["qoda_b"] or "–"), inline=False)
@@ -4113,16 +4140,19 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
                                     intro=tu(interaction, f"draft_suggest_{mode}"))
 
     async def shortfall(self, draft: dict, slots: List[dict], rank: int, picks: Iterable[str]) -> bool:
-        """To-do 34: True, wenn vor dieser Wahl noch alle folgenden Ränge ihre volle Anzahl bekommen konnten, danach
-        aber nicht mehr. War es schon vorher unmöglich oder ist die Suche zu groß (None): keine Warnung."""
+        """To-do 34: True, wenn vor dieser Wahl diese Allianz und alle folgenden Ränge noch ihre volle Anzahl bekommen
+        konnten, danach die folgenden aber nicht mehr. War es schon vorher unmöglich (hat eine frühere Wahl die Lage
+        gekippt) oder ist die Suche zu groß (None): keine Warnung - Nutzer 2026-12-24, S14-Probelauf: gewarnt werden
+        soll nur, wer es kippt."""
         sizes, taken = upcoming(draft, slots, rank, (await self.draft_values(draft))["bands"]), taken_by(slots)
         if not sizes:
             return False
-        key = (draft["id"], rank, frozenset(taken), tuple(sizes))
+        own = next((s["count"] for s in slots if s["rank"] == rank), 0)
+        key = (draft["id"], rank, frozenset(taken), tuple(sizes), own)
         async with self.search:
             before = self._fill_before.get(key)
             if before is None:
-                before = await asyncio.to_thread(self.map.can_fill, sizes, taken)
+                before = await asyncio.to_thread(self.map.can_fill, [own] + list(sizes), taken)
                 self._fill_before = {key: before}             # nur den aktuellen Zug merken
             if before is not True:
                 return False
@@ -5017,8 +5047,9 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
             took = [tag for tag, c in ((draft["qoda_a"], draft["a_choice"]), (draft["qoda_b"], draft["b_choice"]))
                     if tag and c != "keep" and tag not in passed]          # G2 [N]: nach beidseitigem Pass genommen
             note = "added by the bot" + "".join(f"; [{x}] took Qoda in its regular turn" for x in took)
+            top = season_top(draft, slots, int((await self.draft_values(draft)).get("qoda_top") or 6))
             await self.sheet.queue(sheets.QODA, [draft["season"], draft["qoda_a"] or "", draft["qoda_b"] or "",
-                                                 ", ".join(passed), note])
+                                                 ", ".join(passed), note, ", ".join(top)])
             for tag in took:
                 await self._admin(guild, t("draft_log_qoda_took_after_pass", season=draft["season"], tag=tag))
             await self.refresh_qoda_history(guild, draft)

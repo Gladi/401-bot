@@ -154,13 +154,15 @@ class TerritorySheetTests(unittest.TestCase):
         # ZEST fällt auf Rang 4 - ändert nichts (gesperrt), QRK hat gepasst und wartet
         self.assertEqual(sheets.qoda_proposal(history, ["QRK", "ZA", "VXN", "ZEST", "HUTS", "KØRN"]), ("ZA", "VXN"))
         history += [("14", "ZA", "VXN", []), ("15", "HUTS", "KØRN", [])]
-        # alle sechs durch -> neuer Durchlauf; gesperrt sind die Halter der letzten zwei Saisons
+        # alle sechs waren dran -> am längsten nicht dran: ZEST, QRK (S13); gesperrt die Halter der letzten zwei
         self.assertEqual(sheets.qoda_proposal(history, top), ("ZEST", "QRK"))
         self.assertEqual(sheets.qoda_proposal([], top), ("ZEST", "QRK"))
         # Stand für die Karte im Qoda-Kanal
         done, held, start = sheets.qoda_rotation(history[:2], top)
         self.assertEqual((done, held, start), (["ZEST", "QRK", "ZA", "VXN"], {"ZEST", "ZA", "VXN"}, "13"))
-        self.assertEqual(sheets.qoda_rotation(history, top), ([], {"ZA", "VXN", "HUTS", "KØRN"}, None))
+        # laufend (Nutzer 2026-12-24): die letzten 3 Seasons, kein Neustart
+        self.assertEqual(sheets.qoda_rotation(history, top),
+                         (["ZEST", "QRK", "ZA", "VXN", "HUTS", "KØRN"], {"ZA", "VXN", "HUTS", "KØRN"}, "13"))
 
     def test_qoda_history_deduplicates_season(self):
         """Gemini R35: eine doppelte Saisonzeile (z. B. doppelt geschrieben) darf die Rotation nicht verfälschen."""
@@ -172,7 +174,7 @@ class TerritorySheetTests(unittest.TestCase):
                ["15", "HUTS", "KØRN", "", "added by the bot"]]
         history = sheets.parse_qoda_history(raw)
         self.assertEqual(len(history), 3)
-        self.assertEqual(sheets.qoda_rotation(history, top), ([], {"ZA", "VXN", "HUTS", "KØRN"}, None))
+        self.assertEqual(sheets.qoda_rotation(history, top)[1:], ({"ZA", "VXN", "HUTS", "KØRN"}, "13"))
         self.assertEqual(sheets.qoda_proposal(history, ["ZA", "VXN", "ZEST", "QRK", "HUTS", "KØRN"]), ("ZEST", "QRK"))
 
 

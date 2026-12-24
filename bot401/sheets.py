@@ -31,7 +31,7 @@ HEADERS = {
               "Status", "Resolved on", "Resolution"],                   # kein Link: der Thread wird nach dem Abschluss gelöscht
     MEMBERS: ["Discord name", "Discord ID", "In-game name", "Alliance", "Server", "Verified on", "Verified by"],
     TERRITORY: ["Rank", "Territories", "Alliance", "Picks", "Status"],
-    QODA: ["Season", "Alliance A", "Alliance B", "Passed", "Note"],
+    QODA: ["Season", "Alliance A", "Alliance B", "Passed", "Note", "Top 6"],   # Top 6 = Reihenfolge beim Ranking
     VOTES: ["Date", "Type", "Title", "Result", "Participation", "Archive"],
     RANKING: ["Rank", "Tag", "Name", "Power", "Players"],
 }
@@ -246,37 +246,50 @@ def parse_qoda_history(rows: List[List[str]]) -> List[Tuple[str, str, str, List[
     return out
 
 
+QODA_WINDOW = 3      # „Had their turn“: die letzten 3 Seasons (6 Allianzen, 2 je Season)
+QODA_BLOCK = 2       # Regel 3.1.1 „30 weeks“ = die letzten zwei Seasons (so auch 5.2.3)
+
+
+def parse_qoda_tops(rows: List[List[str]]) -> Dict[str, List[str]]:
+    """Blatt Qoda History, Spalte F „Top 6“ -> {Saison: Kürzel in Rangfolge beim Ranking}. Leere Zellen fehlen."""
+    out = {}
+    for row in rows[1:]:
+        cells = (row + [""] * 6)[:6]
+        season = cells[0].strip()
+        tags = [x.strip().strip("[]").upper() for x in re.split(r"[,;·/ ]+", cells[5]) if x.strip().strip("[]")]
+        if season and tags:
+            out[season.casefold()] = tags
+    return out
+
+
 def qoda_rotation(history: List[Tuple[str, str, str, List[str]]],
                   ranking: List[str], top: int = 6) -> Tuple[List[str], set, Optional[str]]:
-    """Stand der Qoda-Rotation (Regel 3, "Lesart 1") für die Top 6 dieser Rangliste.
-    -> (in der laufenden Rotation schon dran gewesen - gehalten oder gepasst, gesperrt weil in den letzten 30 Wochen
-    = den letzten zwei Saisons gehalten, Saison in der die laufende Rotation begann). top: Regel 3.1 („top 6“)."""
-    top6 = ranking[:top]
-    done: List[str] = []
-    start: Optional[str] = None
-    for season, a, b, _passed in history:
-        if not done:
-            start = season
-        done += [x for x in (a, b) if x and x not in done]
-        if set(top6) <= set(done):
-            done, start = [], None                      # alle durch: Rotation beginnt neu
+    """Stand der Qoda-Rotation (Regel 3, laufend - Nutzer 2026-12-24 statt „Lesart 1“ mit Neustart):
+    -> (dran gewesen in den letzten QODA_WINDOW Seasons - gehalten oder gepasst, in Reihenfolge; gesperrt nach 3.1.1 =
+    in den letzten QODA_BLOCK Seasons gehalten; erste Season des Fensters). ranking/top bleiben für die Aufrufer."""
+    window = history[-QODA_WINDOW:]
+    turn = list(dict.fromkeys(x for _s, a, b, _p in window for x in (a, b) if x))
     held = set()
-    for _season, a, b, passed in history[-2:]:
+    for _season, a, b, passed in history[-QODA_BLOCK:]:
         held |= {x for x in (a, b) if x and x not in passed}
-    return done, held, start
+    return turn, held, (window[0][0] if window else None)
 
 
 def qoda_proposal(history: List[Tuple[str, str, str, List[str]]], ranking: List[str],
                   top: int = 6) -> Tuple[Optional[str], Optional[str]]:
-    """Regel 3 ("Lesart 1"): die zwei ranghöchsten Top-6-Allianzen, die in der laufenden Rotation Qoda weder gehalten
-    noch gepasst haben; gesperrt ist, wer Qoda in den letzten 30 Wochen hielt (= die letzten zwei Saisons).
-    ranking: Kürzel nach Rang. top: Regel 3.1. -> (A, B)."""
+    """Regel 3 laufend, Gleichstand nach Variante 2 (Nutzer 2026-12-24): aus den Top N (3.1) ohne die nach 3.1.1
+    Gesperrten die zwei, die am längsten nicht dran waren (gepasst zählt als dran, nie dran = zuerst), bei Gleichstand
+    der bessere Rang. A/B nach Rang (A = besserer Rang). ranking: Kürzel nach Rang. -> (A, B)."""
     top6 = ranking[:top]
-    done, held, _start = qoda_rotation(history, ranking, top)
-    candidates = [t for t in top6 if t not in done and t not in held]
-    if len(candidates) < 2:
-        candidates = [t for t in top6 if t not in held]
-    return (candidates + [None, None])[0], (candidates + [None, None])[1]
+    _turn, held, _start = qoda_rotation(history, ranking, top)
+    last: Dict[str, int] = {}
+    for i, (_s, a, b, _p) in enumerate(history):
+        for x in (a, b):
+            if x:
+                last[x] = i
+    chosen = sorted((t for t in top6 if t not in held), key=lambda t: (last.get(t, -1), top6.index(t)))[:2]
+    pair = sorted(chosen, key=top6.index)
+    return (pair + [None, None])[0], (pair + [None, None])[1]
 
 
 def config_template() -> List[List[str]]:
@@ -318,6 +331,8 @@ class SheetClient:
             if title in existing:
                 if title == CONFIG:
                     self._add_missing_settings(existing[title])
+                if title == QODA:
+                    self._add_missing_qoda_columns(existing[title])
                 continue
             if title == CONFIG:
                 rows = config_template()
@@ -340,6 +355,19 @@ class SheetClient:
             if created and title in DEFAULT_SHEET_NAMES and not any(any(c.strip() for c in r) for r in ws.get_all_values()):
                 sheet.del_worksheet(ws)
         return created
+
+    @staticmethod
+    def _add_missing_qoda_columns(ws):
+        """Älteres Blatt Qoda History (5 Spalten): Spalte „Top 6“ anhängen; vorhandene Zellen bleiben unangetastet."""
+        header = HEADERS[QODA]
+        first = ws.row_values(1)
+        missing = [i for i in range(5, len(header)) if i >= len(first) or not first[i].strip()]
+        if not missing:
+            return
+        if ws.col_count < len(header):
+            ws.add_cols(len(header) - ws.col_count)
+        for i in missing:
+            ws.update([[header[i]]], f"{chr(ord('A') + i)}1", value_input_option="RAW")
 
     def _add_missing_settings(self, ws):
         """Neue Einstellungen (z. B. Fristen) in ein vorhandenes Blatt Config eintragen - mit Standardwert in die
