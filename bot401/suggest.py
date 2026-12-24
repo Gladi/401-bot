@@ -64,7 +64,7 @@ def suggest(m: TerritoryMap, mode: str, count: int, taken: Set[str], qoda: Optio
     """Vorschlag für die Allianz am Zug. later: Gebietszahlen der folgenden Ränge in ihrer Reihenfolge.
     reach, min_tier: Regel 4.2 wie bei der Abgabe (siehe TerritoryMap.isolated)."""
     taken = set(taken)
-    strict = m.max_possible(count, taken, reach=reach, min_tier=min_tier) > 0
+    strict = m.max_possible(count, taken, reach=reach, min_tier=min_tier) == count   # Review R12 H1 (Z40)
     found = candidates(m, count, taken, qoda, qoda_taken, strict, reach, min_tier)
     if not found:
         return None

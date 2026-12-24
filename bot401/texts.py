@@ -370,6 +370,7 @@ T = {
                            "alliances follow by rank.",
     "draft_qoda_done": "ℹ️ This was already answered.",
     "draft_qoda_answer_keep": "👑 **[{tag}]** keeps the Qoda claim ({user}).",
+    "draft_qoda_timeout_pass": "⏳ No Qoda answer from **{tags}** within one turn - counted as pass (rule 3.4.3).",
     "draft_qoda_answer_pass": "↪️ **[{tag}]** passes on Qoda ({user}).",
     "draft_turn_title": "🗺️ [{tag}] - your turn (rank {rank})",
     "draft_turn_text": "Please pick **{count} territories** until {when} ({rel}). Click **Submit territories** and enter "
@@ -536,6 +537,11 @@ T = {
     "draft_isolates_warning": "This leaves **{names}** without a free neighbour - later alliances can only get "
                               "**1 territory** there, which is bad for them. It is not against the rules, but you have "
                               "to confirm it with **Confirm anyway** (this is logged).",
+    "draft_turn_full_breaks_42": "ℹ️ Your full number is only possible if a territory is left that nobody can claim "
+                                 "(rule 4.2). You can take fewer territories, or pick the full number - the bot asks "
+                                 "you to confirm.",
+    "draft_log_full_breaks_42": "ℹ️ [{tag}] (rank {rank}): the full number is only possible against rule 4.2 - full "
+                                "number allowed with warning (no help card yet).",
     "draft_turn_unavoidable": "ℹ️ Every possible selection now leaves a territory nobody can claim (rule 4.2 can "
                               "no longer be met). You can still pick - the bot asks you to confirm.",
     "draft_stranded_warning": "No selection is possible without this: **{names}** can then not be claimed by anyone "
@@ -602,6 +608,9 @@ T = {
                       "stfc.pro could not be reached. No member lists were saved.",
     "rank_log_delayed": "⚠️ Ranking for season **{season}** still not taken: stfc.pro has not answered for {hours} h. "
                         "Next try {when}; the territory selection start moves by the same time.",
+    "rank_log_delayed_empty": "⚠️ Ranking for season **{season}** still not taken for {hours} h: stfc.pro answers, "
+                              "but none of its alliances matches a forum in the RoE category (forum names changed?). "
+                              "Next try {when}; the territory selection start moves by the same time.",
     "rank_log_old_plan": "The planned selection for season **{season}** was made in the old way and was cancelled. "
                          "Please plan it again with /draft start (only the season start is needed now).",
     "rank_log_old_ranking_at": "The old ranking time {when} no longer applies - the ranking is now taken automatically "
@@ -653,7 +662,9 @@ T = {
     "rank_log_monitor": "🔎 Check before the territory selection of season **{season}** (starts {start}):",
     "rank_monitor_gone": "• [{tag}] is no longer listed on stfc.pro.",
     "rank_monitor_merge": "• [{src}] seems to have merged into [{dst}] ({pct} % of its members).",
-    "rank_monitor_merge_new": "• {src} seem to have merged into the new alliance [{dst}].",
+    "rank_monitor_merge_new": "• {src} seem to have merged into the new alliance [{dst}]. [{dst}] gets no place by "
+                              "itself yet: sources still listed on stfc.pro keep their places, sources that are gone "
+                              "are left out at the start (with their Qoda role).",
     "rank_monitor_footer": "Nothing is changed now. At the start the bot leaves out alliances that are gone and the "
                            "reserve moves up (rule 3.4).",
     "rank_card_hint": "⚠️ {tags} seems to be gone. Unless you change it here, the start uses A [{a}] · B [{b}].",

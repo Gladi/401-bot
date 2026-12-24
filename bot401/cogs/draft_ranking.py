@@ -198,9 +198,12 @@ class RankingMixin:
             await db.upsert_alliance_identities(id_items)
         config = await db.get_config(guild.id)
         entries = rk.build_entries(found.values(), forum_map(guild, config), await self.bot_tags())
+        empty = self.__dict__.setdefault("_freeze_empty", {})   # Review R12 N4 (Sonnet): Ursache in der Meldung
         if not entries:                                     # Review R9 M4: leeres Ranking wie „nicht erreichbar“
             log.warning("Ranking leer (keine Allianz aus der RoE-Kategorie auf stfc.pro gefunden)")
+            empty[ranking["id"]] = True
             return None
+        empty.pop(ranking["id"], None)
         rosters = await self._fetch_rosters(rename_cog, [e["stfc_id"] for e in entries if e["stfc_id"] is not None])
         missing = [e["tag"] for e in entries if e["stfc_id"] not in rosters]
         values, sources, notes = await self.season_values(guild.id, ranking["season_start"])

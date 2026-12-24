@@ -61,9 +61,12 @@ class ForcePassTimeTests(unittest.TestCase):
         i = resume_inter(12103)
         asyncio.run(draft.DraftCog.resume.callback(c, i))
         self.assertIsInstance(i.response.send_message.await_args.kwargs.get("view"), draft.QodaKeepView)
+        c.say = AsyncMock()
         asyncio.run(c.qoda_force_pass(resume_inter(12103), did))
         d = db.get_draft_sync(did)
         self.assertEqual((d["status"], d["a_choice"], d["b_choice"]), ("running", "pass", "pass"))
+        self.assertEqual(c.say.await_args.args[1], "draft_qoda_timeout_pass")       # öffentlich (Sonnet M3)
+        self.assertEqual(c.say.await_args.kwargs["tags"], "[A0], [A1]")
 
     def test_a_pause_does_not_count(self):
         did = qoda_draft(12104, 2 * HOUR)
@@ -186,6 +189,85 @@ class ResumeNewReasonTests(unittest.TestCase):
             db.unpause_draft = real
         self.assertIn("help", i.response.send_message.await_args.args[0])
         self.assertEqual(db.get_draft_sync(did)["status"], "paused")
+
+
+class NoSilentReduceTests(unittest.TestCase):
+    """Review R12 H1 (Sonnet) [Z40]: bis 2.7 nie still kürzen."""
+
+    def setUp(self):
+        db.init()
+
+    def run_turn(self, gid, strict_max, loose_max):
+        from _draftcog import make_cog
+        did = db.create_draft_sync(gid, "15", "202701212000", [(13, "VQN", 2), (14, "DZG", 2), (15, "XYZ", 2)])
+        db.update_draft_sync(did, status="running")
+        db.update_slot_sync(did, 13, status="done", picks=json.dumps(["10", "11"]), picked_at=1.0)
+        c = make_cog(map=MagicMock(), check_remind=AsyncMock(return_value=None), post_turn=AsyncMock(),
+                     write_sheet=AsyncMock(), _admin=AsyncMock(), finish=AsyncMock())
+        c.map.max_possible = MagicMock(side_effect=lambda count, taken, strict=True, **_k:
+                                       min(count, strict_max if strict else loose_max))
+        asyncio.run(c.next_turn(MagicMock(id=gid), did))
+        return c, next(x for x in db.draft_slots_sync(did) if x["rank"] == 14)
+
+    def test_full_count_only_against_42_keeps_the_full_count(self):
+        c, slot = self.run_turn(12701, 1, 2)
+        self.assertEqual((slot["status"], slot["count"]), ("active", 2))
+        self.assertEqual(c.post_turn.await_args.kwargs["note"][0], "draft_turn_full_breaks_42")
+        self.assertFalse(c.post_turn.await_args.kwargs["reduced"])
+        self.assertIn("rule 4.2", c._admin.await_args.args[1])
+
+    def test_a_real_shortage_still_reduces(self):
+        c, slot = self.run_turn(12702, 1, 1)
+        self.assertEqual(slot["count"], 1)
+        c._admin.assert_not_awaited()
+
+
+class SonnetRound12SmallTests(unittest.TestCase):
+    def setUp(self):
+        db.init()
+
+    def test_qoda_click_during_a_new_pause_says_paused(self):
+        c = cog(live())
+        did = qoda_draft(12801, 5 * HOUR)
+        c.may_act = AsyncMock(return_value=True)
+        real = db.update_draft
+
+        async def pause_first(draft_id, only_if=None, **fields):     # /draft pause kommt dazwischen
+            db.pause_draft_sync(draft_id, "manual")
+            return await real(draft_id, only_if=only_if, **fields)
+
+        i = MagicMock()
+        i.response.defer, i.followup.send = AsyncMock(), AsyncMock()
+        i.locale = "en-US"
+        try:
+            db.update_draft = pause_first
+            asyncio.run(c.qoda_answer(i, did, "a", "keep"))
+        finally:
+            db.update_draft = real
+        self.assertIn("paused", i.followup.send.await_args.args[0].lower())
+
+    def test_auto_start_after_stfc_returns_moves_the_next_card(self):
+        c = cog(live())
+        did = db.create_draft_sync(12802, "15", "202701212000", [], begin_at=time.time() + 60)
+        db.hold_for_card_sync(did, 12802, "start_unchecked", {"season": "15"})
+        db.update_draft_sync(did, wait_until=time.time() - 60)
+        c._strip_card = AsyncMock()
+        self.assertTrue(asyncio.run(c.stfc_back_while_card_open(MagicMock(id=12802))))
+        self.assertGreater(db.get_draft_sync(did)["wait_until"], time.time())
+
+    def test_missing_values_come_from_the_drafts_season(self):
+        c = cog(live())
+        rid = frozen_ranking(12803, c)
+        start = db.get_ranking_sync(rid)["season_start"]
+        did = db.create_draft_sync(12803, "15", "202701212000", [(1, "A0", 5)], ranking_id=rid)
+        db.update_draft_sync(did, frozen_values=json.dumps({"bands": [[1, 18, 2]], "min_tier": 2}))
+        rc = MagicMock()
+        rc.season_values = AsyncMock(return_value=({"hours": 7}, {}, []))
+        rc.value = AsyncMock(return_value=99)
+        c.bot.get_cog.side_effect = lambda name: rc if name == "RulesCog" else None
+        values = asyncio.run(c.draft_values(db.get_draft_sync(did)))
+        self.assertEqual(values["hours"], 7)
+        self.assertEqual(rc.season_values.await_args.args, (12803, start))
 
 
 if __name__ == "__main__":

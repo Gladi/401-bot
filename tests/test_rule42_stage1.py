@@ -42,7 +42,9 @@ class IsolatedStageTests(unittest.TestCase):
         found = suggest.candidates(M, 2, taken, min_tier=1)
         self.assertEqual(found, [])
         self.assertTrue(suggest.candidates(M, 2, taken))
-        self.assertIsNone(suggest.suggest(M, "community", 2, taken, min_tier=1))
+        # Review R12 H1 (Z40): volle Zahl nur mit 4.2-Verstoß -> Vorschlag mit Warnung statt keiner (wie unavoidable)
+        self.assertIn(sorted(suggest.suggest(M, "community", 2, taken, min_tier=1)),
+                      [sorted(x) for x in suggest.candidates(M, 2, taken)])
 
     def test_message_is_translated(self):
         msg = M.validate([I["E"], I["F"]], 2, set(), min_tier=1)[0][0]

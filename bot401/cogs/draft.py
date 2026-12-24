@@ -827,6 +827,15 @@ def prune_ranking_by_id(entries: List[Tuple[str, Optional[int]]], live_by_id: Di
     return slots, dropped, renamed, initial
 
 
+def next_card_cutoff(after: float) -> float:
+    """Nächste 18:00-UTC-Grenze nach `after` (Karte „Start unchecked / Wait“, Z25)."""
+    nxt = dt.datetime.fromtimestamp(after, dt.timezone.utc).replace(
+        hour=UNCHECKED_CUTOFF_HOUR, minute=0, second=0, microsecond=0)
+    if nxt.timestamp() <= after:
+        nxt += dt.timedelta(days=1)
+    return nxt.timestamp()
+
+
 def apply_start_merges(entries: List[dict], merges: List[dict]) -> Tuple[List[dict], List[Tuple[str, str]]]:
     """Fusionen vor dem Start auf die Ranking-Einträge anwenden (Review R12 M2: Start und Überwachung rechnen gleich).
     X + Y: Y's Platz entfällt, X bekommt den höheren der beiden Plätze. X + Y -> Z (nur mit MERGE_NEW_AT_START): Z
@@ -1054,12 +1063,17 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
             except (TypeError, ValueError):
                 values = {}
         rc = self.bot.get_cog("RulesCog") if self.bot is not None else None
+        season_start = None                               # Review R12 N6 (Sonnet): Lücken aus der Season des Drafts
+        if draft and draft.get("ranking_id") and any(values.get(n) in (None, [], "") for n in ("bands", "min_tier", "hours")):
+            ranking = await db.get_ranking(draft["ranking_id"])
+            season_start = ranking and ranking.get("season_start")
         for name in ("bands", "min_tier", "hours"):
             if values.get(name) in (None, [], ""):
                 value = None
                 if rc is not None and draft:
                     try:
-                        value = await rc.value(draft["guild_id"], name)
+                        value = (await rc.season_values(draft["guild_id"], season_start))[0][name] if season_start \
+                            else await rc.value(draft["guild_id"], name)
                     except Exception:  # noqa: BLE001 - Standard
                         log.exception("Regelwert %s nicht gelesen", name)
                 values[name] = value if value not in (None, [], "") else rv.DEFAULTS[name]
@@ -1645,7 +1659,9 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
             if now - since >= RANKING_DELAY_PING and (not r["delay_pinged_at"] or
                                                      now - r["delay_pinged_at"] >= RANKING_DELAY_PING):
                 fields["delay_pinged_at"] = now
-                await self._admin(guild, t("rank_log_delayed", season=r["season"], hours=int((now - since) // 3600),
+                key = "rank_log_delayed_empty" if self.__dict__.get("_freeze_empty", {}).get(r["id"]) \
+                    else "rank_log_delayed"
+                await self._admin(guild, t(key, season=r["season"], hours=int((now - since) // 3600),
                                            when=f"<t:{int(new_at)}:t>"), ping=True)
             await db.update_ranking(r["id"], **fields)
 
@@ -2604,7 +2620,9 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
         last[draft["id"]] = now
         if not await self.stfc_reachable():
             return False
-        if not await db.update_draft(draft["id"], only_if={"status": "scheduled"}, begin_at=now):
+        # Review R12 N3 (Sonnet): fällt stfc.pro beim Start gleich wieder aus, neue Karte erst zur nächsten 18:00-Grenze
+        if not await db.update_draft(draft["id"], only_if={"status": "scheduled"}, begin_at=now,
+                                     wait_until=max(draft.get("wait_until") or 0.0, next_card_cutoff(now))):
             return False
         for card in cards:
             if await db.close_card(card["id"], "auto"):
@@ -2642,13 +2660,10 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
             # antwortet; eine neue Karte erst bei der nächsten 18:00-UTC-Grenze
             now = time.time()
             at = now + STFC_RETRY
-            nxt = dt.datetime.fromtimestamp(now, dt.timezone.utc).replace(
-                hour=UNCHECKED_CUTOFF_HOUR, minute=0, second=0, microsecond=0)
-            if nxt.timestamp() <= at:
-                nxt += dt.timedelta(days=1)
-            await db.update_draft(draft["id"], only_if={"status": "scheduled"}, begin_at=at, wait_until=nxt.timestamp())
+            nxt = next_card_cutoff(at)
+            await db.update_draft(draft["id"], only_if={"status": "scheduled"}, begin_at=at, wait_until=nxt)
             await self._admin(interaction.guild, t("draft_log_unchecked_wait", user=interaction.user.mention,
-                                                   when=f"<t:{int(at)}:t>", cutoff=f"<t:{int(nxt.timestamp())}:F>"))
+                                                   when=f"<t:{int(at)}:t>", cutoff=f"<t:{int(nxt)}:F>"))
             return
         await self._admin(interaction.guild, t("draft_log_unchecked_start", user=interaction.user.mention,
                                                season=draft["season"]))
@@ -2940,7 +2955,10 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
         async with self.lock:
             if not await db.update_draft(draft_id, only_if={"status": "qoda", f"{side}_choice": "pending"},
                                          **{f"{side}_choice": act}):
-                await interaction.followup.send(tu(interaction, "draft_qoda_done"), ephemeral=True)
+                now_draft = await db.get_draft(draft_id)       # Review R12 N2 (Sonnet): gerade pausiert?
+                paused = bool(now_draft) and now_draft["status"] == "paused" and now_draft["paused_from"] == "qoda"
+                await interaction.followup.send(tu(interaction, "draft_click_paused" if paused else "draft_qoda_done"),
+                                                ephemeral=True)
                 return
             draft = await db.get_draft(draft_id)
             if "pending" not in (draft["a_choice"], draft["b_choice"]) and \
@@ -2961,6 +2979,7 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
         """Nächsten Zug öffnen. Statuswechsel laufen unter self.lock + only_if - so öffnen Neustart, pause/undo und
         parallele Aktionen nie denselben Zug zweimal. Schleife statt Rekursion bei NO_T1."""
         while True:
+            full_breaks_42: List[dict] = []
             async with self.lock:
                 draft = await db.get_draft(draft_id)
                 if not draft or draft["status"] != "running":
@@ -2983,6 +3002,12 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
                     unavoidable = not possible
                     if unavoidable:
                         possible = self.map.max_possible(rank_count, taken_by(slots), strict=False)
+                    elif possible < rank_count and \
+                            self.map.max_possible(rank_count, taken_by(slots), strict=False) == rank_count:
+                        # Review R12 H1 [A-auto, Z40]: bis 2.7 nie still kürzen - volle Zahl nur mit 4.2-Verstoß
+                        # möglich: volle Zahl bleibt, Wahl mit Warnung und Bestätigung (wie unavoidable), Admin-Log
+                        possible, unavoidable = rank_count, True
+                        full_breaks_42.append(slot)
                     if not possible:
                         if not await db.update_slot(draft_id, slot["rank"], only_if={"status": "waiting"},
                                                     status=NO_T1, deadline=None, qoda=role):
@@ -2999,6 +3024,8 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
                         action = ("turn", (draft, slot["rank"], await db.draft_slots(draft_id),
                                            possible < rank_count, unavoidable and bool(possible)))
             kind, payload = action
+            for broken in full_breaks_42 if kind in ("maybe_auto", "turn") else ():
+                await self._admin(guild, t("draft_log_full_breaks_42", tag=broken["tag"], rank=broken["rank"]))
             if kind == "finish":
                 await self.finish(guild, draft_id)
                 return
@@ -3027,13 +3054,15 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
                     fresh_slots = await db.draft_slots(draft_id)
                 await self.post_turn(guild, fresh_draft, next(s for s in fresh_slots if s["rank"] == slot["rank"]),
                                      fresh_slots, reduced=possible < rank_count,
-                                     note=("draft_turn_unavoidable", {}) if unavoidable and possible else None)
+                                     note=(("draft_turn_full_breaks_42" if full_breaks_42 else "draft_turn_unavoidable"),
+                                           {}) if unavoidable and possible else None)
                 await self.write_sheet(draft_id)
                 return
             draft, rank, fresh_slots, reduced, is_unavoidable = payload
             await self.post_turn(guild, draft, next(s for s in fresh_slots if s["rank"] == rank), fresh_slots,
                                  reduced=reduced,
-                                 note=("draft_turn_unavoidable", {}) if is_unavoidable else None)
+                                 note=(("draft_turn_full_breaks_42" if full_breaks_42 else "draft_turn_unavoidable"),
+                                       {}) if is_unavoidable else None)
             await self.write_sheet(draft_id)
             return
 
@@ -3221,7 +3250,8 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
         qoda_taken = [tid for s in slots if s["qoda"] == "A" and s["status"] == "done" for tid in picks_of(s)]
         reach = reach_of(slots, rank)
         min_tier = int((await self.draft_values(draft))["min_tier"])
-        strict = self.map.max_possible(slot["count"], taken, reach=reach, min_tier=min_tier) > 0
+        # Review R12 H1: streng nur, wenn die volle Zahl ohne 4.2-Verstoß geht (sonst Warnung + Bestätigung, Z40)
+        strict = self.map.max_possible(slot["count"], taken, reach=reach, min_tier=min_tier) == slot["count"]
         errors, hints = self.map.validate(picks, slot["count"], taken, slot["qoda"], qoda_taken, strict=strict,
                                           reach=reach, min_tier=min_tier)
         if errors:
@@ -3277,7 +3307,7 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
             taken = taken_by(slots)
             reach = reach_of(slots, rank)
             min_tier = int((await self.draft_values(draft))["min_tier"])
-            strict = self.map.max_possible(slot["count"], taken, reach=reach, min_tier=min_tier) > 0
+            strict = self.map.max_possible(slot["count"], taken, reach=reach, min_tier=min_tier) == slot["count"]
             errors, _hints = self.map.validate(picks, slot["count"], taken, slot["qoda"], qoda_taken, strict=strict,
                                                reach=reach, min_tier=min_tier)
             warn = (self.map.lonely_t1(taken, set(picks)) if min_tier >= 2 else []) + \
@@ -3686,6 +3716,9 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
         await interaction.response.edit_message(content="✅", view=None)
         await self._admin(interaction.guild, t("draft_log_qoda_forced_pass", user=interaction.user.mention,
                                                sides=", ".join(k[0].upper() for k in fields) or "–"))
+        tags = [draft[f"qoda_{k[0]}"] for k in fields if draft.get(f"qoda_{k[0]}")]
+        if tags:                                       # Review R12 M3 (Sonnet): öffentlich wie eine verpasste Frist
+            await self.say(interaction.guild, "draft_qoda_timeout_pass", tags=", ".join(f"[{x}]" for x in tags))
         await self._strip_qoda_question(interaction.guild, await db.get_draft(draft_id))
         await self.refresh_qoda_history(interaction.guild, await db.get_draft(draft_id))
         await self.after_resume(interaction, draft_id)
