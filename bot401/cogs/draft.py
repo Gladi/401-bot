@@ -2680,8 +2680,8 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
         # Review R12 N3 (Sonnet): fällt stfc.pro beim Start gleich wieder aus, neue Karte erst zur nächsten 18:00-Grenze
         closed = await db.release_hold(draft["id"], "start_unchecked", "auto", now,
                                        max(draft.get("wait_until") or 0.0, next_card_cutoff(now)))
-        if not closed:                                     # Review R14 M4: Karte + Startzeit in einer Transaktion
-            return False
+        if closed is None:                                 # Review R14 M4: Karte + Startzeit in einer Transaktion
+            return False                                   # Review R15 L4: leere Liste = Start gesetzt, keine Karte
         for card in cards:
             if card["id"] in closed:
                 await self._strip_card(guild, card)
@@ -2874,7 +2874,11 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
             if s["deadline"] or s["remind_at"]:
                 await db.update_slot(draft["id"], s["rank"], deadline=None, remind_at=None)
         await self._admin(guild, t("draft_log_start_failed", season=draft["season"],
-                                   reason=f"{type(exc).__name__}: {exc}"[:300]))
+                                   reason=f"{type(exc).__name__}: {exc}"[:300]), ping=True)
+        try:                    # Review R15 M2 (Sonnet): der Start läuft allein, der Kanal ist evtl. schon geleert
+            await self.say(guild, "draft_start_failed_public")
+        except Exception:  # noqa: BLE001 - der öffentliche Hinweis darf die Meldung nie verhindern
+            log.exception("Öffentlicher Hinweis zum gescheiterten Start nicht gepostet")
 
     async def kickoff(self, guild: discord.Guild, did: int, cleared: List[str]):
         config = await db.get_config(guild.id)
@@ -3111,12 +3115,14 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
                     unavoidable = not possible
                     if unavoidable:
                         possible = self.map.max_possible(rank_count, taken_by(slots), strict=False, **roles)
-                    elif possible < rank_count and \
-                            self.map.max_possible(rank_count, taken_by(slots), strict=False, **roles) == rank_count:
-                        # Review R12 H1 [A-auto, Z40]: bis 2.7 nie still kürzen - volle Zahl nur mit 4.2-Verstoß
-                        # möglich: volle Zahl bleibt, Wahl mit Warnung und Bestätigung (wie unavoidable), Admin-Log
-                        possible, unavoidable = rank_count, True
-                        full_breaks_42.append(slot)
+                    elif possible < rank_count:
+                        # Review R12 H1 [A-auto, Z40]: bis 2.7 nie still kürzen - mehr nur mit 4.2-Verstoß möglich:
+                        # die höchste mögliche Zahl bleibt, Wahl mit Warnung und Bestätigung, Admin-Log.
+                        # Review R15 (Sonnet): auch wenn selbst ohne 4.2 nicht die volle Zahl geht
+                        loose = self.map.max_possible(rank_count, taken_by(slots), strict=False, **roles)
+                        if loose > possible:
+                            possible, unavoidable = loose, True
+                            full_breaks_42.append(slot)
                     if not possible:
                         if not await db.update_slot(draft_id, slot["rank"], only_if={"status": "waiting"},
                                                     status=NO_T1, deadline=None, qoda=role):
@@ -3736,8 +3742,8 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
         elif draft["status"] == "scheduled" and draft.get("wait_until") and draft.get("begin_at"):
             until = f"<t:{int(draft['wait_until'])}:t>"
             state += " · " + t("draft_waiting_stfc", until=until)
-        await interaction.response.send_message(f"**Season {draft['season']}** · {state}\n{qoda}\n"
-                                                + "\n".join(lines)[:1800], ephemeral=True)
+        await interaction.response.send_message(fit_lines([f"**Season {draft['season']}** · {state}", qoda] + lines),
+                                                ephemeral=True)   # Review R15 L3: nur ganze Zeilen
 
     @app_commands.command(name="pause", description="Pause the territory selection (stops the timer)")
     async def pause(self, interaction: discord.Interaction):
@@ -3759,7 +3765,6 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
 
     @app_commands.command(name="resume", description="Resume the territory selection")
     async def resume(self, interaction: discord.Interaction):
-        refresh_qoda = False
         async with self.lock:
             draft = await self._current(interaction)
             if draft is None:
@@ -3793,8 +3798,6 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
                 await interaction.response.send_message(t("draft_not_paused"), ephemeral=True)
                 return
             draft_id = draft["id"]
-        if refresh_qoda:
-            await self.refresh_qoda_history(interaction.guild, await db.get_draft(draft_id))
         await self.after_resume(interaction, draft_id)
 
     async def after_resume(self, interaction: discord.Interaction, draft_id: int):

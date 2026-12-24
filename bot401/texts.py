@@ -549,11 +549,11 @@ T = {
     "draft_isolates_warning": "This leaves **{names}** without a free neighbour - later alliances can only get "
                               "**1 territory** there, which is bad for them. It is not against the rules, but you have "
                               "to confirm it with **Confirm anyway** (this is logged).",
-    "draft_turn_full_breaks_42": "ℹ️ Your full number is only possible if a territory is left that nobody can claim "
-                                 "(rule 4.2). You can take fewer territories, or pick the full number - the bot asks "
+    "draft_turn_full_breaks_42": "ℹ️ This number is only possible if a territory is left that nobody can claim "
+                                 "(rule 4.2). You can take fewer territories, or pick this number - the bot asks "
                                  "you to confirm.",
-    "draft_log_full_breaks_42": "ℹ️ [{tag}] (rank {rank}): the full number is only possible against rule 4.2 - full "
-                                "number allowed with warning (no help card yet).",
+    "draft_log_full_breaks_42": "ℹ️ [{tag}] (rank {rank}): this number is only possible against rule 4.2 - "
+                                "allowed with warning (no help card yet).",
     "draft_turn_unavoidable": "ℹ️ Every possible selection now leaves a territory nobody can claim (rule 4.2 can "
                               "no longer be met). You can still pick - the bot asks you to confirm.",
     "draft_stranded_warning": "No selection is possible without this: **{names}** can then not be claimed by anyone "
@@ -748,6 +748,8 @@ T = {
     "draft_log_scheduled": "Season {season} scheduled by {user} for {when}.",
     "draft_log_launched": "Season {season} started as scheduled.",
     "draft_log_unscheduled": "Scheduled selection for season {season} cancelled by {user}.",
+    "draft_start_failed_public": "⚠️ The territory selection could not start. The admins are informed - please "
+                                 "wait for their message.",
     "draft_log_start_failed": "🚨 Season {season}: the territory selection could not start ({reason}). It is stopped "
                               "and will not try again - usually a missing channel permission. Fix it, then "
                               "/draft cancel and /draft start again (before the season start; after it a new "

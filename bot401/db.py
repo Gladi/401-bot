@@ -1795,16 +1795,17 @@ def hold_for_card_sync(draft_id: int, guild_id: int, kind: str, data: Optional[d
         return row[0] if row else open_card_in(conn, guild_id, draft_id, kind, data=data)
 
 
-def release_hold_sync(draft_id: int, kind: str, reason: str, begin_at: float, wait_until: Optional[float]) -> List[int]:
+def release_hold_sync(draft_id: int, kind: str, reason: str, begin_at: float,
+                      wait_until: Optional[float]) -> Optional[List[int]]:
     """Review R14 M4 (Sonnet): angehaltenen Draft fortsetzen und seine offenen Karten `kind` schließen - in einer
     Transaktion (kein Fenster für hold_for_card dazwischen). Nur, wenn der Draft noch angehalten ist (begin_at leer).
-    Rückgabe: IDs der geschlossenen Karten (leer = nichts geändert)."""
+    Rückgabe: IDs der geschlossenen Karten; None = nichts geändert (Review R15 L4: [] = Start gesetzt, keine Karte)."""
     now = time.time()
     with _conn() as conn:
         conn.execute("BEGIN IMMEDIATE")
         if conn.execute("UPDATE drafts SET begin_at = ?, wait_until = COALESCE(?, wait_until) WHERE id = ? "
                         "AND status = 'scheduled' AND begin_at IS NULL", (begin_at, wait_until, draft_id)).rowcount != 1:
-            return []
+            return None
         ids = [r[0] for r in conn.execute("SELECT id FROM admin_cards WHERE draft_id = ? AND kind = ? AND "
                                           "status = 'open'", (draft_id, kind))]
         conn.executemany("UPDATE admin_cards SET status = 'closed', closed_at = ?, closed_reason = ? WHERE id = ?",

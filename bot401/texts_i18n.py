@@ -1297,9 +1297,11 @@ TR_MIRROR = {
         "draft_turn_qoda_first": "👑 Ihr habt den Qoda-Anspruch und wählt zuerst.",
         "draft_qoda_timeout_pass": "⏳ Keine Qoda-Antwort von **{tags}** innerhalb eines Zugs – zählt als Pass "
                                    "(Regel 3.4.3).",
-        "draft_turn_full_breaks_42": "ℹ️ Eure volle Zahl geht nur, wenn ein Gebiet übrig bleibt, das niemand mehr "
-                                     "beanspruchen kann (Regel 4.2). Ihr könnt weniger Gebiete nehmen oder die volle Zahl "
+        "draft_turn_full_breaks_42": "ℹ️ Diese Zahl geht nur, wenn ein Gebiet übrig bleibt, das niemand mehr "
+                                     "beanspruchen kann (Regel 4.2). Ihr könnt weniger Gebiete nehmen oder diese Zahl "
                                      "wählen – der Bot fragt nach einer Bestätigung.",
+        "draft_start_failed_public": "⚠️ Die Gebietswahl konnte nicht starten. Die Admins sind informiert – bitte "
+                                     "wartet auf ihre Nachricht.",
         "draft_turn_unavoidable": "ℹ️ Jede mögliche Auswahl lässt jetzt ein Gebiet übrig, das niemand mehr beanspruchen "
                                   "kann (Regel 4.2 ist nicht mehr einzuhalten). Ihr könnt trotzdem wählen – der Bot "
                                   "fragt nach einer Bestätigung.",

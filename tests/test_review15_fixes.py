@@ -1,0 +1,92 @@
+"""Review-Runde 15: gescheiterter Start laut (Ping + öffentlicher Hinweis), nie still auf weniger als die höchste
+mögliche Zahl kürzen, Vorschlag mit Qoda-Rolle, /draft status mit ganzen Zeilen, release_hold ohne Karte."""
+import asyncio
+import json
+import time
+import unittest
+from unittest.mock import AsyncMock, MagicMock
+
+import _testenv  # noqa: F401
+
+from test_draft_ranking_schedule import cog, live  # noqa: E402
+from test_territory import M  # noqa: E402
+from bot401 import db, suggest  # noqa: E402
+from bot401.cogs import draft  # noqa: E402
+
+
+class Round15Tests(unittest.TestCase):
+    def setUp(self):
+        db.init()
+
+    def test_a_failed_start_pings_and_tells_the_members(self):
+        c = cog(live())
+        did = db.create_draft_sync(15101, "15", "202701212000", [(1, "A0", 5)])
+        db.update_draft_sync(did, status="launching")
+        c._admin = AsyncMock()
+        c.say = AsyncMock()
+        asyncio.run(c.start_failed(MagicMock(id=15101), db.get_draft_sync(did), RuntimeError("boom")))
+        self.assertEqual(db.get_draft_sync(did)["status"], "failed")
+        self.assertTrue(c._admin.await_args.kwargs.get("ping"))
+        c.say.assert_awaited_once()
+        self.assertEqual(c.say.await_args.args[1], "draft_start_failed_public")
+
+    def test_the_public_note_never_hides_the_admin_message(self):
+        c = cog(live())
+        did = db.create_draft_sync(15102, "15", "202701212000", [(1, "A0", 5)])
+        db.update_draft_sync(did, status="launching")
+        c._admin = AsyncMock()
+        c.say = AsyncMock(side_effect=RuntimeError("no channel"))
+        asyncio.run(c.start_failed(MagicMock(id=15102), db.get_draft_sync(did), RuntimeError("boom")))
+        c._admin.assert_awaited_once()
+
+    def test_no_silent_reduce_below_the_highest_possible_number(self):
+        from _draftcog import make_cog
+        did = db.create_draft_sync(15103, "15", "202701212000", [(7, "VQN", 3), (8, "DZG", 3), (9, "XYZ", 3)])
+        db.update_draft_sync(did, status="running")
+        db.update_slot_sync(did, 7, status="done", picks=json.dumps(["10", "11", "12"]), picked_at=1.0)
+        c = make_cog(map=MagicMock(), check_remind=AsyncMock(return_value=None), post_turn=AsyncMock(),
+                     write_sheet=AsyncMock(), _admin=AsyncMock(), finish=AsyncMock())
+        c.map.max_possible = MagicMock(side_effect=lambda count, taken, strict=True, **_k: 1 if strict else 2)
+        asyncio.run(c.next_turn(MagicMock(id=15103), did))
+        slot = next(x for x in db.draft_slots_sync(did) if x["rank"] == 8)
+        self.assertEqual((slot["status"], slot["count"]), ("active", 2))
+        self.assertEqual(c.post_turn.await_args.kwargs["note"][0], "draft_turn_full_breaks_42")
+
+    def test_suggest_passes_the_qoda_role_to_the_strictness(self):
+        m = MagicMock(wraps=M)
+        seen = {}
+
+        def fake(count, taken, **kw):
+            seen.update(kw)
+            return 0
+        m.max_possible = MagicMock(side_effect=fake)
+        try:
+            suggest.suggest(m, "community", 2, set(), qoda="A", qoda_taken=["x"])
+        except Exception:  # noqa: BLE001 - nur die Argumente zählen
+            pass
+        self.assertEqual((seen.get("qoda"), seen.get("qoda_taken")), ("A", ["x"]))
+
+    def test_status_keeps_whole_lines(self):
+        c = cog(live())
+        slots = [(r, f"T{r:02d}" + "X" * 40, 2) for r in range(1, 61)]
+        did = db.create_draft_sync(15104, "15", "202701212000", slots)
+        db.update_draft_sync(did, status="running")
+        c._current = AsyncMock(return_value=db.get_draft_sync(did))
+        c.map = MagicMock()
+        i = MagicMock(guild_id=15104)
+        i.response.send_message = AsyncMock()
+        asyncio.run(draft.DraftCog.status.callback(c, i))
+        text = i.response.send_message.await_args.args[0]
+        self.assertLessEqual(len(text), 2000)
+        self.assertIn("more", text.splitlines()[-1])
+
+    def test_release_hold_without_a_card_still_reports_the_start(self):
+        did = db.create_draft_sync(15105, "15", "202701212000", [], begin_at=time.time() + 60)
+        cid = db.hold_for_card_sync(did, 15105, "start_unchecked", {"season": "15"})
+        db.close_card_sync(cid, "test")
+        self.assertEqual(db.release_hold_sync(did, "start_unchecked", "auto", time.time(), None), [])
+        self.assertIsNotNone(db.get_draft_sync(did)["begin_at"])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -44,7 +44,7 @@ class Round14Tests(unittest.TestCase):
         self.assertIsNotNone(db.get_draft_sync(did)["begin_at"])
         cid2 = db.hold_for_card_sync(did, 14102, "start_unchecked", {"season": "15"})   # wieder angehalten
         db.update_draft_sync(did, begin_at=time.time())                                   # Start läuft
-        self.assertEqual(db.release_hold_sync(did, "start_unchecked", "auto", time.time(), None), [])
+        self.assertIsNone(db.release_hold_sync(did, "start_unchecked", "auto", time.time(), None))
         self.assertEqual(db.get_card_sync(cid2)["status"], "open")
 
     def test_status_shows_the_time_left_in_a_pause(self):
