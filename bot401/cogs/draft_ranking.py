@@ -420,18 +420,36 @@ class RankingMixin:
             shot, why = await snapshot.take(fresh["id"])
             if shot is None:
                 lines.append(t("rank_log_shot_failed", reason=why))
+        if not force:                                       # Nutzer 2026-12-24: geräumt wird beim Einfrieren
+            cleared = await self.clear_for_freeze(guild)
+            if cleared:
+                lines.append(t("draft_log_cleared", channels=", ".join(cleared)))
         await self._admin(guild, "\n".join(lines), ping=history_failed)
         if not force:                                       # nach dem Start keine Karte „Change Qoda“ (gilt bis zum Start)
             await self.post_qoda_card(guild, fresh, hint=hint)
             await self.post_frozen_ranking(guild, fresh, shot)   # P1 [N]: Rangliste gleich öffentlich (2.2.3)
         return fresh
 
+    async def clear_for_freeze(self, guild: discord.Guild) -> List[str]:
+        """Nutzer 2026-12-24: „Das Clearing passiert zum Rank Freeze“ - Territory-Kanal leer, im Qoda-Kanal bleiben die
+        beiden Karten; danach kommt die Rangliste und bleibt bis zum nächsten Einfrieren stehen. Läuft gerade eine
+        Gebietswahl (sollte beim normalen Einfrieren nie sein), wird nichts geräumt. Ein Fehler hält nichts auf."""
+        try:
+            cur = await db.current_draft(guild.id)
+            if cur is not None and cur["status"] in ("launching", "qoda", "running", "paused"):
+                log.warning("Einfrieren ohne Räumen: Gebietswahl %s läuft (%s)", cur["id"], cur["status"])
+                return []
+            return await self.reset_channels(guild, await db.get_config(guild.id))
+        except Exception:                                   # noqa: BLE001 - Räumen ist Beiwerk
+            log.warning("Kanäle beim Einfrieren nicht geräumt", exc_info=True)
+            return []
+
     async def post_frozen_ranking(self, guild: discord.Guild, ranking: dict, shot: Optional[str] = None):
         """P1 [N] (Regel 2.2.3): beim Einfrieren die Rangliste als Tabelle (Rang, Platz auf dem Server, Kürzel, Name,
         Power, Gebiete) mit Qoda-Vorschlag und dem stfc.pro-Screenshot im Territory-Kanal posten - wie die Admins bisher
         von Hand (Nutzer 2026-12-24). Das Sheet „Territory Draft“ bekommt sie schon über _show_ranking_in_sheet. Beim
-        Draft-Start leert der Bot den Kanal und postet die Rangliste mit demselben Bild erneut. Ein Fehler hier hält das
-        Einfrieren nicht auf."""
+        Einfrieren räumt der Bot den Kanal vorher (clear_for_freeze); der Post bleibt beim Start stehen (seine ID steht
+        am Ranking, der Start-Post verlinkt ihn). Ein Fehler hier hält das Einfrieren nicht auf."""
         try:
             entries, _r, values = self.frozen(ranking)
             bands = values.get("bands") or []
@@ -459,7 +477,9 @@ class RankingMixin:
                 return None, embed
             image = discord.File(shot, filename=snapshot.FILENAME) if shot else None
             try:
-                await self.post(guild, build, image=image)
+                msg = await self.post(guild, build, image=image)
+                if msg is not None:
+                    await db.update_ranking(ranking["id"], public_message_id=msg.id)
             finally:                                        # ohne Senden (kein Kanal, Fehler) bleibt sie sonst offen
                 if image is not None:
                     image.close()

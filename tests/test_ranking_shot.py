@@ -100,7 +100,8 @@ class FreezeShotTests(Base):
     def run_freeze(self, gid, take, source="auto"):
         c = cog(live())
         c.post_qoda_card = AsyncMock()
-        c.post = AsyncMock()
+        c.post = AsyncMock(return_value=MagicMock(id=1))
+        c.reset_channels = AsyncMock(return_value=[])
         rid = db.create_ranking_sync(gid, "15", time.time() + 10 * DAY, time.time() - DAY, time.time() + 4 * DAY, 9)
         with patch.object(draft_ranking, "forum_map", return_value={f"A{i}": 1 for i in range(10)}), \
                 patch.object(draft_ranking.snapshot, "take", take):
@@ -146,40 +147,101 @@ class FreezeShotTests(Base):
         self.assertIn("saved", embed.description.splitlines()[0].lower())
 
 
-class StartShotTests(Base):
-    def run_start(self, gid, shot):
+class StartLinkTests(Base):
+    """Nutzer 2026-12-24: die Rangliste vom Einfrieren bleibt stehen - der Start-Post verlinkt sie statt das Bild neu
+    zu posten."""
+
+    def run_start(self, gid, message_id):
         c = make_cog(remind_hours=lambda: 2, draft_values=AsyncMock(return_value={"bands": BANDS, "hours": 4}),
                      image=AsyncMock(return_value=MagicMock(name="map")), post=AsyncMock())
         rid = db.create_ranking_sync(gid, "15", time.time() + 10 * DAY, time.time() - DAY, time.time() + 4 * DAY, 9)
-        db.update_ranking_sync(rid, taken_at=1_800_000_000)
+        if message_id:
+            db.update_ranking_sync(rid, public_message_id=message_id)
         draft = {"id": 1, "season": "15", "qoda_a": "A0", "qoda_b": "A1", "ranking_id": rid}
         slots = [{"rank": 1, "tag": "A0"}, {"rank": 3, "tag": "A2"}]
         with patch.object(draft_mod.db, "draft_slots", AsyncMock(return_value=slots)), \
                 patch.object(draft_mod.db, "pending_roe_tags", AsyncMock(return_value=[])), \
-                patch.object(draft_mod.snapshot, "stored", return_value=shot) as stored:
-            asyncio.run(c.post_ranking(MagicMock(id=gid), {}, draft))
-        stored.assert_called_once_with(rid)
+                patch.object(draft_mod, "_channel", return_value=MagicMock(id=555)):
+            asyncio.run(c.post_ranking(MagicMock(id=gid), {"x": 1}, draft))
         return c
 
-    def test_stored_shot_goes_with_the_start_ranking(self):
-        with tempfile.TemporaryDirectory(prefix="bot401_test_shot_") as tmp:
-            shot = os.path.join(tmp, "s.png")
-            png(shot)
-            c = self.run_start(28311, shot)
-            files = c.post.await_args.kwargs["image"]
-            self.assertEqual(len(files), 2)
-            self.assertEqual(files[1].filename, snapshot.FILENAME)
-            _content, embeds = c.post.await_args.args[1]("en")
-            self.assertEqual(len(embeds), 2)
-            self.assertEqual(embeds[0].image.url, "attachment://map.png")
-            self.assertEqual(embeds[1].image.url, f"attachment://{snapshot.FILENAME}")
-            self.assertIn("<t:1800000000:F>", embeds[1].description)
-
-    def test_without_shot_as_before(self):
-        c = self.run_start(28312, None)
-        self.assertNotIsInstance(c.post.await_args.kwargs["image"], list)
+    def test_link_to_the_ranking_post(self):
+        c = self.run_start(28311, 4242)
+        self.assertNotIsInstance(c.post.await_args.kwargs["image"], list)     # nur die Karte, kein zweites Bild
         _content, embed = c.post.await_args.args[1]("en")
         self.assertEqual(embed.image.url, "attachment://map.png")
+        field = next(f for f in embed.fields if f.name == "📋 Ranking")
+        self.assertIn("https://discord.com/channels/28311/555/4242", field.value)
+        self.assertIn("Rangliste", next(f for f in c.post.await_args.args[1]("de")[1].fields
+                                        if f.name == "📋 Ranking").value)
+
+    def test_without_ranking_post_no_link(self):
+        c = self.run_start(28312, None)
+        _content, embed = c.post.await_args.args[1]("en")
+        self.assertFalse([f for f in embed.fields if f.name == "📋 Ranking"])
+
+
+class ClearAtFreezeTests(Base):
+    """Nutzer 2026-12-24: „Das Clearing passiert zum Rank Freeze“."""
+
+    def run_freeze(self, gid, force=False, running=False):
+        c = cog(live())
+        c.post_qoda_card = AsyncMock()
+        c.post = AsyncMock(return_value=MagicMock(id=7777))
+        c.reset_channels = AsyncMock(return_value=["#territory (12)", "#qoda (2)"])
+        rid = db.create_ranking_sync(gid, "15", time.time() + 10 * DAY, time.time() - DAY, time.time() + 4 * DAY, 9)
+        if running:
+            did = db.create_draft_sync(gid, "14", "202610012000", [(1, "A0", 5)])
+            db.update_draft_sync(did, status="running")
+        with patch.object(draft_ranking, "forum_map", return_value={f"A{i}": 1 for i in range(10)}), \
+                patch.object(draft_ranking.snapshot, "take", AsyncMock(return_value=(None, "x"))):
+            asyncio.run(c.freeze_season(MagicMock(id=gid), db.get_ranking_sync(rid), "auto", force=force))
+        return c, rid
+
+    def test_freeze_clears_then_posts_and_keeps_the_id(self):
+        c, rid = self.run_freeze(28321)
+        c.reset_channels.assert_awaited_once()
+        c.post.assert_awaited_once()
+        self.assertEqual(db.get_ranking_sync(rid)["public_message_id"], 7777)
+        log_text = c._admin.await_args_list[0].args[1]
+        self.assertIn("Channels cleared for the new season: #territory (12), #qoda (2).", log_text)
+
+    def test_forced_freeze_clears_nothing(self):
+        c, rid = self.run_freeze(28322, force=True)
+        c.reset_channels.assert_not_awaited()
+        self.assertIsNone(db.get_ranking_sync(rid)["public_message_id"])
+
+    def test_running_draft_is_not_cleared(self):
+        c, _rid = self.run_freeze(28323, running=True)
+        c.reset_channels.assert_not_awaited()
+        c.post.assert_awaited_once()
+
+    def test_start_keeps_the_channel_when_the_ranking_was_posted(self):
+        c = make_cog(reset_channels=AsyncMock(return_value=["#t (3)"]))
+        rid = db.create_ranking_sync(28324, "15", time.time() + 10 * DAY, time.time() - DAY, time.time() + 4 * DAY, 9)
+        db.update_ranking_sync(rid, public_message_id=1)
+        self.assertEqual(asyncio.run(c.clear_for_start(MagicMock(id=28324), rid)), [])
+        c.reset_channels.assert_not_awaited()
+        db.update_ranking_sync(rid, public_message_id=None)            # Post gescheitert -> wie bisher räumen
+        with patch.object(draft_mod.db, "get_config", AsyncMock(return_value={})):
+            self.assertEqual(asyncio.run(c.clear_for_start(MagicMock(id=28324), rid)), ["#t (3)"])
+            self.assertEqual(asyncio.run(c.clear_for_start(MagicMock(id=28324), None)), ["#t (3)"])
+
+    def test_reset_keeps_the_given_territory_message(self):
+        c = make_cog(clear_channel=AsyncMock(return_value=0))
+        chans = {"territory": MagicMock(mention="#t"), "qoda": MagicMock(mention="#q")}
+        with patch.object(draft_mod, "_channel", side_effect=lambda g, cfg, key: chans[key]):
+            asyncio.run(c.reset_channels(MagicMock(id=1), {}, keep_territory=(4242, None)))
+        self.assertEqual(c.clear_channel.await_args_list[0].args, (chans["territory"], (4242,)))
+
+
+class RankingPostOfTests(Base):
+    def test_tuple_or_empty(self):
+        rid = db.create_ranking_sync(28331, "15", time.time() + 10 * DAY, time.time() - DAY, time.time() + 4 * DAY, 9)
+        self.assertEqual(asyncio.run(draft_mod.DraftCog.ranking_post_of(rid)), ())
+        self.assertEqual(asyncio.run(draft_mod.DraftCog.ranking_post_of(None)), ())
+        db.update_ranking_sync(rid, public_message_id=99)
+        self.assertEqual(asyncio.run(draft_mod.DraftCog.ranking_post_of(rid)), (99,))
 
 
 class PostListTests(unittest.TestCase):

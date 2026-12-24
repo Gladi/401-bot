@@ -637,7 +637,7 @@ T = {
     "rank_public_shot": "The screenshot shows the top 25 of the full server ranking on stfc.pro.",
     "rank_table_alliance": "Alliance",
     "rank_table_power": "Power",
-    "draft_ranking_shot_title": "📸 stfc.pro ranking snapshot (rule 2.2.2)",
+    "draft_ranking_link": "Ranking with the stfc.pro screenshot from the freeze (rule 2.2.2): {link}",
     "rank_log_shot_failed": "📸 No stfc.pro screenshot ({reason}) - the public ranking is posted without it.",
     "draft_log_partial_page": "⚠️ Season **{season}**: stfc.pro showed only {seen} of {total} alliances of the ranking "
                               "and nobody checks this again (start unchecked or saved data) - so nobody was left out. "

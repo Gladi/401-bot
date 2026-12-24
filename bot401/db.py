@@ -227,7 +227,8 @@ MIGRATIONS = {                                           # neue Spalten in vorha
                  "draft_planned_at": "REAL",           # F2: geplanter Draftstart ohne Verzug (W4 verschiebt draft_at)
                  "merge_keep": "TEXT NOT NULL DEFAULT '[]'",        # U9: stfc-IDs, die trotz Fusion bleiben
                  "merge_new_choice": "TEXT NOT NULL DEFAULT '{}'",   # F12: Ziel-ID -> z | drop (Admin-Karte)
-                 "qoda_unchecked": "INTEGER NOT NULL DEFAULT 0"},    # P2: Vorschlag ohne lesbare Qoda History
+                 "qoda_unchecked": "INTEGER NOT NULL DEFAULT 0",     # P2: Vorschlag ohne lesbare Qoda History
+                 "public_message_id": "INTEGER"},      # Rangliste im Territory-Kanal (bleibt bis zum nächsten Einfrieren)
     "members": {"missing_since": "REAL", "verified_by": "INTEGER",
                 "pronouns": "TEXT"},                                # she/her, he/him, they/them, any (To-do 4)
     "verifications": {"kind": "TEXT NOT NULL DEFAULT 'verify'",       # verify / name (manuelle Prüfung)
@@ -2460,7 +2461,8 @@ RANKING_FIELDS = {"season", "season_start", "ranking_at", "draft_at", "status", 
                   "rosters", "missing_rosters", "rule_values", "value_sources", "qoda_a_id", "qoda_b_id", "qoda_hand",
                   "qoda_by", "excluded", "delayed_since", "delay_pinged_at", "card_message_id", "monitor_at",
                   "monitor_pre", "monitor_seen", "cache_offer_id", "cache_offered_at", "qoda_wait_until",
-                  "cache_waited_at", "draft_planned_at", "merge_keep", "merge_new_choice", "qoda_unchecked"}
+                  "cache_waited_at", "draft_planned_at", "merge_keep", "merge_new_choice", "qoda_unchecked",
+                  "public_message_id"}
 RANKING_OPEN = ("planned", "frozen")
 
 

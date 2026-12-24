@@ -62,9 +62,11 @@ class SenateRestartExecR47Tests(unittest.TestCase):
         cog.kickoff = AsyncMock()
         guild = MagicMock(id=781)
 
+        cog.ranking_post_of = AsyncMock(return_value=(4242,))    # Rangliste vom Einfrieren
         with patch.object(draft, "_channel", return_value=None):
             restarted = asyncio.run(cog.handle_restart_vote(guild, db.get_vote_sync(vid)))
         self.assertTrue(restarted)
+        self.assertEqual(cog.reset_channels.await_args.kwargs["keep_territory"], (4242,))   # bleibt beim Neustart
 
         new_d = db.current_draft_sync(781)
         self.assertIsNotNone(new_d)

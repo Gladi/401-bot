@@ -31,8 +31,8 @@ import discord
 from discord import app_commands
 from discord.ext import commands, tasks
 
-from bot401 import access, db, locks, logs, ranking as rk, reminders, rule_values as rv, sheets, snapshot, stfc, \
-    suggest, territory as tt
+from bot401 import access, db, locks, logs, ranking as rk, reminders, rule_values as rv, sheets, stfc, suggest, \
+    territory as tt
 from bot401.cogs.draft_ranking import RankCacheButton, RankingMixin, RankKeepButton, RankQodaButton
 from bot401.cogs.setup import _channel, _role, admin_channel
 from bot401.cogs.verify import is_admin
@@ -2952,7 +2952,7 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
                                             begin_at=plan["begin_at"], initial_ranking=plan.get("initial_ranking"),
                                             ranking_id=plan.get("ranking_id"))
             else:
-                cleared = await self.reset_channels(guild, await db.get_config(guild.id))
+                cleared = await self.clear_for_start(guild, plan.get("ranking_id"))
                 did = await db.create_draft(guild.id, plan["season"], plan["when"], plan["slots"], plan["a"], plan["b"],
                                             launching=True, initial_ranking=plan.get("initial_ranking"),
                                             ranking_id=plan.get("ranking_id"))     # Review R11 M3: gleich verknüpft
@@ -3257,7 +3257,7 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
                                                    or "–",
                                                    merged=", ".join(f"[{o}]→[{n}]" for o, n in plan["merged"])
                                                    or "–"))
-                cleared = await self.reset_channels(guild, await db.get_config(guild.id))
+                cleared = await self.clear_for_start(guild, draft.get("ranking_id"))
             except Exception as exc:  # noqa: BLE001 - nicht still hängen bleiben und nicht wiederholen
                 await self.start_failed(guild, draft, exc)
                 return
@@ -3651,17 +3651,31 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
     async def unlock_leftovers(self):
         await locks.unlock_leftovers(self.bot.guilds)
 
-    async def reset_channels(self, guild: discord.Guild, config) -> List[str]:
-        """Neue Saison: Draft-Kanal ganz leer, im Qoda-Kanal bleiben nur die beiden Karten. Die Diskussionskanäle
-        bleiben unberührt (dort schreiben die Mitglieder)."""
+    async def reset_channels(self, guild: discord.Guild, config, keep_territory=()) -> List[str]:
+        """Neue Saison: Draft-Kanal leer (bis auf keep_territory, z. B. die Rangliste beim Senats-Neustart), im
+        Qoda-Kanal bleiben nur die beiden Karten. Die Diskussionskanäle bleiben unberührt (dort schreiben die
+        Mitglieder). Normal beim Einfrieren (clear_for_freeze), beim Start nur ohne gepostete Rangliste."""
         out = []
         cards = tuple(int(config.get(key) or 0) for key in QODA_CARDS)
-        for key, keep in (("territory", ()), ("qoda", cards)):
+        for key, keep in (("territory", tuple(x for x in keep_territory if x)), ("qoda", cards)):
             channel = _channel(guild, config, key)
             n = await self.clear_channel(channel, keep)
             if n is not None:
                 out.append(f"{channel.mention} ({n})")
         return out
+
+    @staticmethod
+    async def ranking_post_of(ranking_id: Optional[int]) -> Tuple[int, ...]:
+        """ID der beim Einfrieren geposteten Rangliste als Tupel (leer ohne Post)."""
+        ranking = await db.get_ranking(ranking_id) if ranking_id else None
+        return (int(ranking["public_message_id"]),) if ranking and ranking.get("public_message_id") else ()
+
+    async def clear_for_start(self, guild: discord.Guild, ranking_id: Optional[int]) -> List[str]:
+        """Start: geräumt wurde schon beim Einfrieren (Nutzer 2026-12-24) - die Rangliste bleibt stehen. Nur ohne
+        gepostete Rangliste (alter Datensatz, Start ohne Einfrieren, Post gescheitert) räumt der Start wie bisher."""
+        if await self.ranking_post_of(ranking_id):
+            return []
+        return await self.reset_channels(guild, await db.get_config(guild.id))
 
     async def refresh_qoda_history(self, guild: discord.Guild, draft: Optional[dict] = None):
         """Zwei Karten oben im Qoda-Kanal (Regel 3.3): Auslegung der Rotation mit aktuellem Stand und die Historie.
@@ -3744,28 +3758,19 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
             embed.add_field(name=tl(lang, "draft_ranking_how_title"),
                             value=tl(lang, "draft_ranking_how", hours=hours, remind=self.remind_hours()),
                             inline=False)
+            if link:                                             # Rangliste vom Einfrieren steht weiter im Kanal
+                embed.add_field(name="📋 Ranking", value=tl(lang, "draft_ranking_link", link=link), inline=False)
             embed.set_footer(text=tl(lang, "draft_footer", season=draft["season"]))
             embed.set_image(url="attachment://map.png")
-            if not shot:
-                return None, embed
-            pic = discord.Embed(title=tl(lang, "draft_ranking_shot_title"), color=discord.Color.blurple(),
-                                description=tl(lang, "rank_public_source", when=when))
-            pic.set_image(url=f"attachment://{snapshot.FILENAME}")
-            return None, [embed, pic]
+            return None, embed
 
-        # Nutzer 2026-12-24: der stfc.pro-Screenshot vom Einfrieren gehört auch zur Rangliste beim Start
+        # Nutzer 2026-12-24: die Rangliste mit stfc.pro-Screenshot vom Einfrieren bleibt stehen - hier nur der Link
         ranking = await db.get_ranking(draft["ranking_id"]) if draft.get("ranking_id") else None
-        shot = snapshot.stored(ranking["id"]) if ranking else None
-        when = f"<t:{int(ranking['taken_at'])}:F>" if ranking and ranking.get("taken_at") else "?"
-        image = await self.image(slots, title=f"Season {draft['season']} - resources", resources=True)
-        if not shot:
-            await self.post(guild, build, image=image)
-            return
-        pic = discord.File(shot, filename=snapshot.FILENAME)
-        try:
-            await self.post(guild, build, image=[image, pic])
-        finally:                                                # ohne Senden bleibt die Datei sonst offen
-            pic.close()
+        channel = _channel(guild, config, "territory") if config else None
+        link = (f"https://discord.com/channels/{guild.id}/{channel.id}/{ranking['public_message_id']}"
+                if ranking and ranking.get("public_message_id") and channel is not None else "")
+        await self.post(guild, build, image=await self.image(slots, title=f"Season {draft['season']} - resources",
+                                                             resources=True))
 
     # ---------- Qoda ----------
     async def ask_qoda(self, guild: discord.Guild, config, draft: dict):
@@ -5668,8 +5673,9 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
             await self._admin(guild, t("draft_log_restart_dup", season=old["season"], lines="\n".join(
                 t("rank_dup_line", tag=c["tag"], sid=c["stfc_id"], now=c.get("now_tag") or "?", other=c["other_id"])
                 for c in conflicts)), ping=True, view=view if view.children else None)
-        try:
-            cleared = await self.reset_channels(guild, await db.get_config(guild.id))
+        try:                                            # die Rangliste des Rankings bleibt (gleiches Ranking)
+            cleared = await self.reset_channels(guild, await db.get_config(guild.id),
+                                                keep_territory=await self.ranking_post_of(old.get("ranking_id")))
             await self.kickoff(guild, new_did, cleared)
         except Exception as exc:  # noqa: BLE001
             await self.start_failed(guild, await db.get_draft(new_did), exc)

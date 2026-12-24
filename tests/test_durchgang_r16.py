@@ -24,7 +24,8 @@ def logs(c):
 
 def freeze(c, gid, force=False):
     c.post_qoda_card = AsyncMock()
-    c.post = AsyncMock()
+    c.post = AsyncMock(return_value=MagicMock(id=1))
+    c.reset_channels = AsyncMock(return_value=[])
     c._shot = patch.object(draft_ranking.snapshot, "take", AsyncMock(return_value=(None, "test")))
     c._shot.start()
     rid = db.create_ranking_sync(gid, "15", time.time() + 10 * DAY, time.time() - DAY, time.time() + 4 * DAY, 9)
