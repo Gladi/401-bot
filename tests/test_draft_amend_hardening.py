@@ -144,7 +144,7 @@ class AmendRulesAndShortfallTests(unittest.TestCase):
         warn = next(f for f in card.fields if f.name == draft.t("draft_correct_warnings"))
         self.assertIn("Duro", warn.value)
 
-    def test_affected_alliance_without_contact_is_warned(self):
+    def test_affected_alliance_without_contact_is_rejected(self):
         did = setup_running_draft(712, [(1, "ALPHA", 5), (2, "BRAVO", 5), (11, "CHARLIE", 2)])
         db.update_slot_sync(did, 1, status="done", picks=json.dumps([I["A"], I["B"]]), picked_at=1.0)
         db.update_slot_sync(did, 2, status="done", picks=json.dumps([I["E"], I["F"]]), picked_at=2.0)
@@ -154,10 +154,9 @@ class AmendRulesAndShortfallTests(unittest.TestCase):
                              ("CHARLIE", 10, [])], 401, "202701212000")
         inter = make_interaction(712, 900, admin=True)
         asyncio.run(cog.amend.callback(cog, inter, url))
-        embed = inter.followup.send.call_args.kwargs["embed"]
-        warn = next(f for f in embed.fields if f.name == draft.t("draft_correct_warnings"))
-        self.assertIn(draft.t("draft_amend_no_contact", tag="BRAVO"), warn.value)
-        self.assertNotIn("[ALPHA]", warn.value)
+        self.assertNotIn("view", inter.followup.send.call_args.kwargs)
+        self.assertIn("BRAVO", inter.followup.send.call_args.args[0])
+        self.assertNotIn("[ALPHA]", inter.followup.send.call_args.args[0])
 
     def test_f2ab_shortfall_warning_in_preview_and_card_without_triple_confirm(self):
         did = setup_running_draft(702, [(1, "ALPHA", 5), (11, "BRAVO", 2), (12, "CHARLIE", 2)])

@@ -31,8 +31,9 @@ CHANNEL_KEYS = {
     "admiral_voting": "Admiral voting",
     "vote_archive": "Vote archive (forum)",
     "link_card": "Member linking card (temporary)",
+    "staff_reach_out": "Staff reach-out (RoE re-confirmation)",
 }
-OPTIONAL_CHANNELS = {"territory_discuss_en", "territory_discuss_de", "link_card"}   # fehlt er, ist das kein Mangel
+OPTIONAL_CHANNELS = {"territory_discuss_en", "territory_discuss_de", "link_card", "staff_reach_out"}   # fehlt er, ist das kein Mangel
 # Rollen: globale Ränge des 401-Servers; Admirale vergeben nur GRANTABLE (für Leute ihrer eigenen Allianz)
 ROLE_KEYS = {
     "admiral": "Admiral", "vice_admiral": "Vice Admiral", "diplomat": "Diplomat", "commodore": "Commodore", "territory": "Territory", "senate": "Senate",

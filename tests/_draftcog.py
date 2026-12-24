@@ -13,6 +13,9 @@ def make_cog(**attrs) -> draft.DraftCog:
     c.search = asyncio.Semaphore(2)
     c._fill_before = {}
     c.launching = set()
+    c._restart_tasks = set()
+    c._restart_vote_ids = set()
+    c._health_at = {}
     for key, value in attrs.items():
         setattr(c, key, value)
     return c

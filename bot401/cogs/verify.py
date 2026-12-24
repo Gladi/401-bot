@@ -645,6 +645,9 @@ class VerifyCog(commands.Cog):
         if take:
             await member.remove_roles(*take, reason=f"401-Bot: verified by {actor}")
         await db.save_member(guild.id, member.id, v["server"], v["tag"], v["name"], v["player_id"], actor.id)
+        rename = self.bot.get_cog("RenameCog")
+        if rename is not None and not v["guest"]:
+            await rename.resolve_pending_admiral_links(guild)
         note = await self._sheet_leader_role(guild, config, v, member, actor)
         notes += [note] if note else []
         result = "approved"
@@ -688,6 +691,8 @@ class VerifyCog(commands.Cog):
             notes += [note] if note else []
         if rename is not None:
             await rename.leader_left(guild, member, keep)
+            if not v["guest"]:
+                await rename.resolve_pending_admiral_links(guild)
         note = await self._sheet_leader_role(guild, config, v, member, actor)
         notes += [note] if note else []
         details += [(t("vlog_f_note"), note, False) for note in notes]

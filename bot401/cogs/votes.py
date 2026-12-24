@@ -541,7 +541,8 @@ class VotesCog(commands.GroupCog, group_name="votes", group_description="Senate 
         alliances = self.sheet.alliances if self.sheet else {}
         _types, settings = await db.load_config_sheet()
         minimum = settings.get("vote_min_members", 10)
-        return vt.eligible_alliances(alliances, await db.alliance_sizes(), await db.confirmed_tags(guild.id), minimum)
+        confirmed = list(set(await db.confirmed_tags(guild.id)) | set(await db.pending_roe_tags(guild.id)))
+        return vt.eligible_alliances(alliances, await db.alliance_sizes(), confirmed, minimum)
 
     async def refresh_sizes(self, guild: discord.Guild):
         """Mitgliederzahlen im Spiel (stfc.pro) für alle Allianzen im Sheet speichern - nur die Zahl. Nicht
@@ -575,8 +576,11 @@ class VotesCog(commands.GroupCog, group_name="votes", group_description="Senate 
             self._sizes_notice = time.time()
             await self._admin(guild, logs.embed(t("votelog_t_sizes"), logs.ORANGE, [], t("vote_sizes_unavailable")))
 
-    async def seats(self, guild: discord.Guild, kind: str, eligible: List[str]) -> Dict[str, str]:
-        """Senat: {Person: Allianz}; Admirale: {Allianz: Person} - IDs als Text (so stehen sie im JSON)."""
+    async def seats(self, guild: discord.Guild, kind: str, eligible: List[str],
+                    since: Optional[float] = None) -> Dict[str, str]:
+        """Senat: {Person: Allianz}; Admirale: {Allianz: Person} - IDs als Text (so stehen sie im JSON).
+        Bei laufenden Admiral-Abstimmungen wird ein umbenanntes Kürzel über alliance_tag_history (ab since) auf den
+        aktuellen Sheet-Eintrag aufgelöst, während der Sitz-Schlüssel (owner = Start-Kürzel) für AES-GCM AAD stabil bleibt."""
         if kind == "senate":
             grants = await db.active_grants(guild.id, role="senate")
             links = {}
@@ -585,9 +589,15 @@ class VotesCog(commands.GroupCog, group_name="votes", group_description="Senate 
                 if guild.get_member(g["user_id"]) and link and link.get("server") in (None, HOME_SERVER):
                     links[g["user_id"]] = link.get("tag")
             return {str(u): tag for u, tag in vt.senate_seats(grants, links, eligible).items()}
+        sheet_alliances = self.sheet.alliances if self.sheet else {}
         admirals = {}
-        for tag, a in (self.sheet.alliances if self.sheet else {}).items():
-            if a.admiral_id and guild.get_member(a.admiral_id) and \
+        for tag in eligible:
+            a = sheet_alliances.get(tag)
+            if a is None:
+                cur_tag = await db.current_tag_for(tag, since=since)
+                if cur_tag != tag:
+                    a = sheet_alliances.get(cur_tag)
+            if a is not None and a.admiral_id and guild.get_member(a.admiral_id) and \
                     access.leads(a, a.admiral_id, await db.get_member(guild.id, a.admiral_id)):
                 admirals[tag] = a.admiral_id
         return {tag: str(uid) for tag, uid in vt.admiral_seats(admirals, eligible).items()}
@@ -599,7 +609,8 @@ class VotesCog(commands.GroupCog, group_name="votes", group_description="Senate 
             return json.loads(v["settings"])
         return {"voters": v["kind"], "mode": "secret", "quorum": True}
 
-    async def seats_for(self, guild: discord.Guild, o: dict, eligible: List[str]) -> Dict[str, str]:
+    async def seats_for(self, guild: discord.Guild, o: dict, eligible: List[str],
+                        since: Optional[float] = None) -> Dict[str, str]:
         """Sitze nach Wählergruppe; Rolle: {Person: Allianz oder "–"} aller Mitglieder mit der Rolle (keine Bots);
         alle: wer den Abstimmungskanal sehen kann (keine Bots) - nur beim Start, danach bleibt der Stand (Nutzer
         2026-12-20: Basis = Stand beim Start, wer später Zugang bekommt, darf trotzdem abstimmen)."""
@@ -607,7 +618,7 @@ class VotesCog(commands.GroupCog, group_name="votes", group_description="Senate 
             channel = guild.get_channel(int(o.get("channel") or 0))
             people = [m for m in guild.members if channel is not None and channel.permissions_for(m).view_channel]
         elif o["voters"] != "role":
-            return await self.seats(guild, o["voters"], eligible)
+            return await self.seats(guild, o["voters"], eligible, since=since)
         else:
             role = guild.get_role(int(o.get("role") or 0))
             people = role.members if role else []
@@ -1385,8 +1396,10 @@ class VotesCog(commands.GroupCog, group_name="votes", group_description="Senate 
         elif o["voters"] == "everyone":
             e.add_field(name=t("vote_who_everyone"), inline=False, value=t("vote_who_everyone_value"))
         else:
+            pending_roe = set(await db.pending_roe_tags(guild.id))
             e.add_field(name=t(f"vote_who_{o['voters']}"), inline=False,
-                        value=", ".join(f"[{a}]" for a in alliances)[:1024] or t("vote_nobody_eligible"))
+                        value=", ".join(f"[{a}] (RoE pending)" if a in pending_roe else f"[{a}]"
+                                        for a in alliances)[:1024] or t("vote_nobody_eligible"))
         if v["kind"] == "admin":
             e.set_footer(text=t("vote_admin_footer", id=vt.vote_ref(v["id"]), mode=t(f"vote_mode_{o['mode']}"),
                                 quorum=t("vote_quorum_on") if o.get("quorum") else t("vote_quorum_off")))
@@ -1491,7 +1504,8 @@ class VotesCog(commands.GroupCog, group_name="votes", group_description="Senate 
             link = await db.get_member(guild.id, user.id)
             owner, tag = str(user.id), (link or {}).get("tag") or "–"
         else:
-            seat = self.seat_of(o["voters"], await self.seats_for(guild, o, json.loads(v["alliances"])), user.id)
+            seat = self.seat_of(o["voters"], await self.seats_for(guild, o, json.loads(v["alliances"]),
+                                                                  since=v["start_at"]), user.id)
             if seat is None:
                 await interaction.response.send_message(tl(lang, f"vote_no_ballot_{o['voters']}"), ephemeral=True)
                 return
@@ -1590,7 +1604,7 @@ class VotesCog(commands.GroupCog, group_name="votes", group_description="Senate 
         voters = self.opts(v)["voters"]
         if voters == "everyone":                            # Basis bleibt der Stand beim Start (+ spätere Wähler)
             return []
-        after = await self.seats_for(guild, self.opts(v), json.loads(v["alliances"]))
+        after = await self.seats_for(guild, self.opts(v), json.loads(v["alliances"]), since=v["start_at"])
         lost, gained = vt.seat_changes(before, after)
         if not lost and not gained:
             return []
@@ -1687,6 +1701,11 @@ class VotesCog(commands.GroupCog, group_name="votes", group_description="Senate 
         await db.update_proposal(p["id"], status="done", closed_at=time.time())
         await self.refresh_card(guild, p["id"])
         await self.refresh_rounds(guild, p["id"])
+        if v.get("draft_restart_id") and (draft_cog := self.bot.get_cog("DraftCog")) is not None:
+            try:
+                draft_cog.schedule_restart_vote(guild, await db.get_vote(v["id"]) or v)
+            except Exception:  # noqa: BLE001 - DraftCog.deadlines / Recovery holt nach
+                log.exception("Neustart-Abstimmung %s konnte nicht an DraftCog übergeben werden", v["id"])
 
     # ---------- Archiv, Notizen, Admin-Kanal ----------
     async def archive(self, guild: discord.Guild, p: dict, v: Optional[dict], result: Optional[dict],
@@ -1918,6 +1937,44 @@ class VotesCog(commands.GroupCog, group_name="votes", group_description="Senate 
             (t("vote_f_quorum"), t("vote_quorum_on") if o.get("quorum") else t("vote_quorum_off"), True),
             (t("vote_f_ends"), _ts(v["end_at"]), True),
             (t("rolelog_f_by"), user.mention, True)], link))
+
+    async def start_draft_restart_vote(self, guild: discord.Guild, actor: discord.abc.User, draft_id: int,
+                                       title: str, text: str, duration: int, quorum: bool, mode: str = "secret"
+                                       ) -> Tuple[Optional[int], str, Optional[str]]:
+        """Startet eine Senats-Abstimmung (Yes/No, geheim oder offen) über den Neustart eines Drafts.
+        -> (vote_id, link, error_text)."""
+        if not title or not text:
+            return None, "", t("vote_empty")
+        if not 3600 <= int(duration or 0) <= ADMIN_MAX_DAYS * vt.DAY:
+            return None, "", t("vote_menu_bad_duration")
+        chosen_mode = mode if mode in ("secret", "open") else "secret"
+        config = await db.get_config(guild.id)
+        channel = _channel(guild, config, CHANNELS["senate"][1])
+        if channel is None:
+            return None, "", t("draft_restart_no_channel")
+        o = {"mode": chosen_mode, "voters": "senate", "role": None, "channel": channel.id,
+             "duration": int(duration), "quorum": bool(quorum)}
+        problem = await self.admin_vote_problem(guild, o)
+        if problem:
+            return None, "", problem
+        options = ["Yes", "No"]
+        pid = await db.create_proposal(guild.id, "admin", actor.id, "Admin", title, text, json.dumps(options), False)
+        p = await db.get_proposal(pid)
+        vid = await self.start_vote(guild, p, settings=o)
+        if vid is None:
+            await db.update_proposal(pid, status="cancelled")
+            return None, "", t("vote_menu_failed")
+        await db.update_vote(vid, draft_restart_id=draft_id)
+        v = await db.get_vote(vid)
+        link = channel.get_partial_message(v["message_id"]).jump_url if v and v["message_id"] else "–"
+        await self._admin(guild, logs.embed(t("votelog_t_admin_started"), logs.BLUE, [
+            (t("votelog_f_vote"), f"{vt.prop_ref(pid)} {plain(title)}", False),
+            (t("vote_menu_mode"), t(f"vote_mode_{chosen_mode}"), True),
+            (t("vote_menu_voters"), t("vote_voters_senate"), True),
+            (t("vote_f_quorum"), t("vote_quorum_on") if quorum else t("vote_quorum_off"), True),
+            (t("vote_f_ends"), _ts(v["end_at"]), True),
+            (t("rolelog_f_by"), actor.mention, True)], link))
+        return vid, link, None
 
     @app_commands.command(name="start", description="Start a vote: open or secret, with a menu (admins)")
     async def start(self, interaction: discord.Interaction):

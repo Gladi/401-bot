@@ -31,9 +31,19 @@ from bot401.util import MAX_UPLOAD_BYTES, SafeView, guarded, loop_safe
 log = logging.getLogger("bot401.rename")
 
 NONE_MENTIONS = discord.AllowedMentions.none()
+PING_MENTIONS = discord.AllowedMentions(users=True, roles=True, everyone=False)
 DAILY_AT = dt.time(4, 0, tzinfo=dt.timezone.utc)
 PAUSE_SECONDS = 3                 # zwischen zwei Abrufen von stfc.pro
 MISSING_HOURS = 20                # erst beim zweiten täglichen Lauf ohne Treffer gilt jemand als ausgetreten
+LEADER_STABLE_AFTER = 48 * 3600   # automatischer Führungswechsel erst nach 48 h Stabilität (c2)
+PENDING_LINK_PING_EVERY = 24 * 3600  # Erinnerung für unverknüpften neuen Admiral höchstens einmal pro 24 h
+ROE_LOOPHOLE_DAYS = 30            # Tag-Änderung innerhalb von 30 Tagen nach Führungswechsel -> RoE neu bestätigen (R14)
+ROE_REMIND_EVERY = 24 * 3600      # 24-h-Erinnerung bei offenem RoE-Vorbehalt
+ROE_MAX_REMINDERS = 3             # 3 Erinnerungen, bei der 3. zusätzlich Admins anpingen
+# Schalter 2 (c1/c2/c3): aus = Umbenennungen verfolgter Allianzen, Führungswechsel und RoE-Vorbehalt (inkl. Erinnerungen)
+# nur erkennen und einmal melden, nichts automatisch ändern. Geht mit Paket 5 an; dann wird frisch geprüft (der
+# umgesetzte Stand applied_tag/admiral_player_id bleibt bis dahin der alte).
+AUTO_ALLIANCE_ACTIONS = False
 
 
 def is_home(member_row: dict) -> bool:
@@ -205,6 +215,11 @@ class RemoveLeaderButton(discord.ui.DynamicItem[discord.ui.Button],
 
 
 class RenameCog(commands.Cog):
+    # Offene Produktentscheidung (Nutzer R50):
+    # True  = alter Admiral verliert sofort Admiral & allianzgebundene Rollen, auch wenn der neue noch unverknüpft ist
+    # False = alter Admiral bleibt vorerst im Amt, bis der neue Admiral auf Discord verknüpft ist (Einzeiler-Umschaltung)
+    STRIP_OLD_ADMIRAL_IF_UNLINKED = True
+
     def __init__(self, bot: commands.Bot):
         self.bot = bot
         self.pro = stfc.StfcPro()
@@ -271,6 +286,7 @@ class RenameCog(commands.Cog):
             await self.roles.set_guest(guild, member.id, sub.guest, sub.tag, member)
         await self._log(guild, config, "log_verification", name_entry("button", member, before, nick, revoked))
         await self.leader_left(guild, member, keep)       # gleicht auch Admiral/Vice Admiral mit dem Sheet ab
+        await self.resolve_pending_admiral_links(guild)
         reply = tl(sub.lang, "rename_done", nick=nick)
         if revoked:
             reply += "\n" + tl(sub.lang, "rename_revoked", tags=", ".join(sorted({g["tag"] for g in revoked})))
@@ -318,10 +334,514 @@ class RenameCog(commands.Cog):
     async def daily(self):
         for guild in self.bot.guilds:
             try:
+                await self.check_alliance_changes(guild)
                 await self.reconcile(guild)
+                await self.check_leadership_changes(guild)
+                await self.resolve_pending_admiral_links(guild)
+                await self.process_roe_pending_reminders(guild)
                 await self.check_admirals(guild)
             except Exception:  # noqa: BLE001 - morgen wieder
                 log.exception("Täglicher Abgleich fehlgeschlagen")
+
+    # ---------- botweite Allianz-Umbenennung (Paketserie c1) ----------
+    async def _report_rename_conflict(self, guild: discord.Guild, stfc_id: Optional[int], old_tag: str, new_tag: str,
+                                      new_name: str, ring_swap: bool = False):
+        """Meldet ein belegtes Ziel-Kürzel / Ringtausch genau EINMAL je Konflikt an die Admins (kein täglicher Spam)."""
+        key = f"rename_conflict:{stfc_id if stfc_id is not None else old_tag}"
+        sig = f"{old_tag}->{new_tag}"
+        state = await db.get_state()
+        if state.get(key) == sig:
+            return
+        await db.set_state(**{key: sig})
+        channel = admin_channel(guild, await db.get_config(guild.id))
+        if channel is None:
+            return
+        kind_note = " (possible ring swap between two alliances)" if ring_swap else ""
+        card = logs.embed(t("rename_conflict_t"), logs.ORANGE, [
+            (t("rlog_f_alliance"), f"[{old_tag}] → [{new_tag}]", True),
+        ], description=t("rename_conflict_log", old=old_tag, new=new_tag, name=new_name or new_tag,
+                       kind_note=kind_note))
+        try:
+            await channel.send(embed=card, allowed_mentions=NONE_MENTIONS)
+        except discord.HTTPException as exc:
+            log.warning("Admin-Log für Rename-Konflikt nicht beschreibbar: %s", exc)
+
+    async def _report_once(self, guild: discord.Guild, key: str, sig: str, title_key: str, text_key: str, **kw):
+        """Meldung bei ausgeschaltetem Schalter 2: genau einmal je Signatur ins Admin-Log (kein täglicher Spam)."""
+        state = await db.get_state()
+        if state.get(key) == sig:
+            return
+        await db.set_state(**{key: sig})
+        channel = admin_channel(guild, await db.get_config(guild.id))
+        if channel is None:
+            return
+        card = logs.embed(t(title_key), logs.ORANGE, [], description=t(text_key, **kw))
+        try:
+            await channel.send(embed=card, allowed_mentions=NONE_MENTIONS)
+        except discord.HTTPException as exc:
+            log.warning("Admin-Log (Schalter 2) nicht beschreibbar: %s", exc)
+
+    async def rename_alliance(self, guild: discord.Guild, stfc_id: Optional[int], old_tag: str, new_tag: str,
+                              new_name: str, reason: str = "rename", ring_swap: bool = False) -> bool:
+        """Allianz botweit umbenennen (Kürzel- oder reine Namensänderung): atomarer DB-Rewrite, SheetCog.alliances
+        im Speicher, Discord-Nicknames (Pronomen bleiben erhalten), RoE-Forum umbenennen & sortieren, Admin-Log."""
+        res = await db.rename_alliance(guild.id, stfc_id, old_tag, new_tag, new_name, reason=reason)
+        if not res.get("ok"):
+            log.warning("Allianz-Umbenennung [%s] -> [%s] übersprungen: %s", old_tag, new_tag, res.get("error"))
+            if res.get("error") == "target_exists":
+                await self._report_rename_conflict(guild, stfc_id, old_tag, new_tag, new_name, ring_swap=ring_swap)
+            return False
+        if self.sheet is not None and old_tag in self.sheet.alliances:
+            old_entry = self.sheet.alliances.pop(old_tag)
+            self.sheet.alliances[new_tag] = sheets.Alliance(
+                new_name or old_entry.name, new_tag,
+                old_entry.admiral_name, old_entry.admiral_id,
+                old_entry.deputy_name, old_entry.deputy_id,
+            )
+        config = await db.get_config(guild.id)
+        if old_tag == new_tag:
+            if reason == "rename":
+                channel = admin_channel(guild, config)
+                if channel is not None:
+                    card = logs.embed(t("rename_alliance_t"), logs.BLUE, [
+                        (t("rlog_f_alliance"), f"[{new_tag}]", True),
+                    ], description=t("rename_name_only_log", tag=new_tag, name=new_name or new_tag))
+                    try:
+                        await channel.send(embed=card, allowed_mentions=NONE_MENTIONS)
+                    except discord.HTTPException as exc:
+                        log.warning("Admin-Log für Namensänderung nicht beschreibbar: %s", exc)
+            return True
+        updated_nicks = 0
+        for row in await db.list_members(guild.id):
+            if row.get("tag") != new_tag:
+                continue
+            member = guild.get_member(row["user_id"])
+            if member is None:
+                continue
+            nick = names.nickname(row["server"], new_tag, row["name"], row.get("pronouns"))
+            if member.display_name != nick:
+                try:
+                    await member.edit(nick=nick, reason=f"401-Bot: alliance renamed [{old_tag}] -> [{new_tag}]")
+                    updated_nicks += 1
+                except discord.HTTPException as exc:
+                    log.warning("Nickname von %s nach Allianz-Umbenennung nicht änderbar: %s", member.id, exc)
+        forum_note = ""
+        if reason != "rename_and_leader" and old_tag != new_tag:
+            from bot401.cogs import roe as roe_mod
+            conf = await db.get_confirmation(guild.id, new_tag)
+            forum = guild.get_channel(conf["forum_id"]) if conf and conf.get("forum_id") else None
+            if forum is None:
+                forum = roe_mod.forum_map(guild, config).get(old_tag)
+            if forum is not None:
+                target_name = roe_mod.forum_name(new_tag)
+                try:
+                    if forum.name != target_name:
+                        await forum.edit(name=target_name,
+                                         reason=f"401-Bot: alliance renamed [{old_tag}] -> [{new_tag}]")
+                    forums = roe_mod.forum_map(guild, config)
+                    forums.pop(new_tag, None)
+                    await roe_mod.place_forum(forum, new_tag, forums)
+                except discord.HTTPException as exc:
+                    log.warning("RoE-Forum von [%s] nicht umbenennbar: %s", old_tag, exc)
+                    forum_note = t("rename_forum_failed", reason=f"{type(exc).__name__}: {exc}"[:120])
+        if reason == "rename":
+            channel = admin_channel(guild, config)
+            if channel is not None:
+                roe_note = "; RoE confirmation remains valid" if res.get("had_roe") else ""
+                sheet_note = ", sheet queued" if res.get("in_sheet") else ""
+                card = logs.embed(t("rename_alliance_t"), logs.BLUE, [
+                    (t("rlog_f_alliance"), f"[{old_tag}] → [{new_tag}]", True),
+                ], description=t("rename_alliance_log", old=old_tag, new=new_tag, name=new_name or new_tag,
+                               roe_note=roe_note, members=updated_nicks, sheet_note=sheet_note, forum_note=forum_note))
+                try:
+                    await channel.send(embed=card, allowed_mentions=NONE_MENTIONS)
+                except discord.HTTPException as exc:
+                    log.warning("Admin-Log für Allianz-Umbenennung nicht beschreibbar: %s", exc)
+        return True
+
+    async def _tracked_tags(self, guild: discord.Guild, sheet_tags: set) -> set:
+        """Alle Kürzel, für die der Bot zuständig ist: Sheet, verknüpfte Mitglieder, RoE, Rollenvergaben, laufender Draft."""
+        tracked = set(sheet_tags)
+        tracked |= {r["tag"] for r in await db.list_members(guild.id) if r.get("tag")}
+        tracked |= set(await db.confirmed_tags(guild.id))
+        tracked |= set(await db.pending_roe_tags(guild.id))
+        tracked |= {g["tag"] for g in await db.active_grants(guild.id)}
+        cur_draft = await db.current_draft(guild.id)
+        if cur_draft is not None:
+            tracked |= {s["tag"] for s in await db.draft_slots(cur_draft["id"])}
+            for k in ("qoda_a", "qoda_b"):
+                if cur_draft.get(k):
+                    tracked.add(cur_draft[k])
+        return tracked
+
+    async def check_alliance_changes(self, guild: discord.Guild, now: Optional[float] = None) -> int:
+        """Vergleicht stfc.pro-Allianz-IDs mit dem zuletzt umgesetzten Stand (applied_tag/applied_name in
+        alliance_identities). Nur verfolgte Allianzen (Sheet/Discord/RoE/Grants/Draft) lösen volle Umbenennung und
+        stfc.pro-Spielerabrufe aus; fremde Allianzen werden still nachgezogen (außer bei Konflikt mit einem Sheet-Kürzel)."""
+        now = now if now is not None else time.time()
+        live = await self.pro.alliances(stale_ok=False)
+        if live is None:
+            return 0
+        live_by_id = {info.alliance_id: info for info in live.values() if info.alliance_id}
+        stored = {row["stfc_id"]: row for row in await db.all_alliance_identities()}
+        sheet_tags = set(self.sheet.alliances) if self.sheet else {r[0] for r in await db.load_alliances()}
+        tracked = await self._tracked_tags(guild, sheet_tags)
+        renamed = 0
+        for stfc_id, prev in stored.items():
+            info = live_by_id.get(stfc_id)
+            if info is None:
+                continue
+            applied_tag = prev.get("applied_tag") or prev["tag"]
+            applied_name = prev.get("applied_name") or prev["name"]
+            if applied_tag not in tracked:
+                if info.tag != applied_tag:
+                    if info.tag in sheet_tags:
+                        await self._report_rename_conflict(guild, stfc_id, applied_tag, info.tag, info.name,
+                                                           ring_swap=False)
+                    else:
+                        await db.sync_identity_applied(stfc_id, info.tag, info.name)
+                continue
+            if not AUTO_ALLIANCE_ACTIONS:
+                if info.tag != applied_tag or (info.name and info.name != applied_name and applied_tag in sheet_tags):
+                    await self._report_once(guild, f"rename_seen:{stfc_id}", f"{info.tag}|{info.name}",
+                                            "rename_seen_t", "rename_seen_log", old=applied_tag, new=info.tag,
+                                            name=info.name or info.tag, old_name=applied_name or applied_tag)
+                continue
+            if info.tag == applied_tag:
+                if info.name and info.name != applied_name and applied_tag in sheet_tags:
+                    if await self.rename_alliance(guild, stfc_id, applied_tag, info.tag, info.name, reason="rename"):
+                        renamed += 1
+                continue
+            ring_swap = any(
+                oid != stfc_id and (o.get("applied_tag") or o["tag"]) == info.tag
+                and oid in live_by_id and live_by_id[oid].tag != info.tag
+                for oid, o in stored.items()
+            )
+            players = await self.pro.players(stfc_id, max_age=3600, stale_ok=False)
+            await asyncio.sleep(PAUSE_SECONDS)
+            if players is None:
+                continue
+            admiral = next((p for p in players.values() if p.rank.casefold() == "admiral"), None)
+            same_leader = (prev.get("admiral_player_id") is None or admiral is None
+                           or prev["admiral_player_id"] == admiral.player_id)
+            last_lc = prev.get("last_leader_change_at")
+            within_loophole = bool(last_lc is not None and (now - last_lc) < ROE_LOOPHOLE_DAYS * 86400)
+            if same_leader and not within_loophole:
+                if await self.rename_alliance(guild, stfc_id, applied_tag, info.tag, info.name,
+                                              reason="rename", ring_swap=ring_swap):
+                    renamed += 1
+            else:
+                ok = await self.rename_alliance(guild, stfc_id, applied_tag, info.tag, info.name,
+                                                reason="rename_and_leader", ring_swap=ring_swap)
+                if not ok:
+                    continue
+                if not same_leader and admiral is not None:
+                    await self.apply_leadership_change(guild, stfc_id, info.tag, admiral, players,
+                                                       now=now, keep_roe=False)
+                reason = "rename_and_leader" if not same_leader else "loophole_30d"
+                await self.trigger_roe_pending(guild, info.tag, stfc_id, reason=reason,
+                                               old_tag=applied_tag, now=now)
+                renamed += 1
+        await db.upsert_alliance_identities([(i.alliance_id, i.tag, i.name) for i in live.values() if i.alliance_id])
+        return renamed
+
+    # ---------- RoE-Neubestätigung unter Vorbehalt (Paketserie c3) ----------
+    @staticmethod
+    def _roe_reach_out_channel(guild: discord.Guild, config: Dict[str, str]):
+        return _channel(guild, config, "staff_reach_out") or admin_channel(guild, config)
+
+    async def _roe_pending_pings(self, guild: discord.Guild, config: Dict[str, str], tag: str,
+                                 include_admins: bool = False) -> str:
+        """Pingt Admiral + Commodores der Allianz (AUSDRÜCKLICH NICHT Vice Admiral!). Bei Eskalation + Admins."""
+        parts = []
+        entry = self.sheet.alliances.get(tag) if self.sheet else None
+        if entry and entry.admiral_id:
+            adm = guild.get_member(entry.admiral_id)
+            if adm is not None:
+                parts.append(adm.mention)
+        for g in await db.active_grants(guild.id, tag=tag, role="commodore"):
+            m = guild.get_member(g["user_id"])
+            if m is not None:
+                parts.append(m.mention)
+        if include_admins:
+            admin_role = _role(guild, config, "admin")
+            if admin_role is not None:
+                parts.append(admin_role.mention)
+        return " ".join(dict.fromkeys(parts))
+
+    async def trigger_roe_pending(self, guild: discord.Guild, tag: str, stfc_id: Optional[int], reason: str,
+                                  old_tag: Optional[str] = None, now: Optional[float] = None):
+        now = now if now is not None else time.time()
+        await db.add_roe_pending(guild.id, tag, stfc_id, reason, requested_at=now)
+        config = await db.get_config(guild.id)
+        channel = self._roe_reach_out_channel(guild, config)
+        if channel is None:
+            return
+        detail = f" (previously [{old_tag}])" if old_tag and old_tag != tag else ""
+        pings = await self._roe_pending_pings(guild, config, tag, include_admins=False)
+        card = logs.embed(t("roe_pending_t"), logs.ORANGE, [
+            (t("rlog_f_alliance"), f"[{tag}]", True),
+        ], description=t("roe_pending_log", tag=tag, detail=detail))
+        try:
+            await channel.send(content=pings or None, embed=card, allowed_mentions=PING_MENTIONS)
+        except discord.HTTPException as exc:
+            log.warning("RoE-Pending-Hinweis für [%s] nicht sendbar: %s", tag, exc)
+
+    async def process_roe_pending_reminders(self, guild: discord.Guild, now: Optional[float] = None) -> int:
+        """24-h-Erinnerung x3 (Admiral + Commodores, nie Vice Admiral); bei der 3. Erinnerung zusätzlich Admin-Ping."""
+        now = now if now is not None else time.time()
+        if not AUTO_ALLIANCE_ACTIONS:
+            return 0
+        rows = await db.pending_roe_rows(guild.id)
+        if not rows:
+            return 0
+        config = await db.get_config(guild.id)
+        channel = self._roe_reach_out_channel(guild, config)
+        sent = 0
+        for row in rows:
+            if row.get("escalated_at") is not None or row["reminders"] >= ROE_MAX_REMINDERS:
+                continue
+            ref_ts = row["last_reminded_at"] if row.get("last_reminded_at") is not None else row["requested_at"]
+            if now - ref_ts < ROE_REMIND_EVERY:
+                continue
+            new_count = row["reminders"] + 1
+            escalate = new_count >= ROE_MAX_REMINDERS
+            fields = {"reminders": new_count, "last_reminded_at": now}
+            if escalate:
+                fields["escalated_at"] = now
+            await db.update_roe_pending(guild.id, row["tag"], **fields)
+            if channel is not None:
+                pings = await self._roe_pending_pings(guild, config, row["tag"], include_admins=escalate)
+                if escalate:
+                    card = logs.embed(t("roe_pending_escalated_t"), logs.RED, [
+                        (t("rlog_f_alliance"), f"[{row['tag']}]", True),
+                    ], description=t("roe_pending_escalated", tag=row["tag"]))
+                else:
+                    card = logs.embed(t("roe_pending_remind_t", n=new_count), logs.ORANGE, [
+                        (t("rlog_f_alliance"), f"[{row['tag']}]", True),
+                    ], description=t("roe_pending_remind", tag=row["tag"], n=new_count))
+                try:
+                    await channel.send(content=pings or None, embed=card, allowed_mentions=PING_MENTIONS)
+                except discord.HTTPException as exc:
+                    log.warning("RoE-Pending-Erinnerung für [%s] nicht sendbar: %s", row["tag"], exc)
+            sent += 1
+        return sent
+
+    # ---------- automatischer Führungswechsel nach 48 h Stabilität (Paketserie c2) ----------
+    def should_strip_old_admiral(self, new_member: Optional[discord.Member]) -> bool:
+        """Kapselt die offene Produktfrage (Nutzer R50): Soll der bisherige Admiral auch bei unverknüpftem neuem
+        Admiral sofort entbunden werden (True) oder bis zur Verknüpfung im Amt bleiben (False)?"""
+        return new_member is not None or self.STRIP_OLD_ADMIRAL_IF_UNLINKED
+
+    async def _revoke_old_admiral_grants(self, guild: discord.Guild, tag: str, old_id: Optional[int]):
+        if not old_id:
+            return
+        for g in await db.active_grants(guild.id, tag=tag, user_id=old_id):
+            if self.roles is not None:
+                await self.roles.revoke(guild, g, guild.me, "admiral changed")
+            else:
+                await db.revoke_grant(g["id"], guild.me.id, "admiral changed")
+
+    async def _commodore_and_admin_pings(self, guild: discord.Guild, config: Dict[str, str], tag: str) -> str:
+        """Mentions für Commodores der Allianz (ausdrücklich kein Vice Admiral) + Admin-Rolle."""
+        parts = []
+        for g in await db.active_grants(guild.id, tag=tag, role="commodore"):
+            m = guild.get_member(g["user_id"])
+            if m is not None:
+                parts.append(m.mention)
+        admin_role = _role(guild, config, "admin")
+        if admin_role is not None:
+            parts.append(admin_role.mention)
+        return " ".join(dict.fromkeys(parts))
+
+    async def apply_leadership_change(self, guild: discord.Guild, stfc_id: Optional[int], tag: str,
+                                      new_admiral: stfc.Player, players: Optional[Dict[int, stfc.Player]] = None,
+                                      now: Optional[float] = None, keep_roe: bool = True) -> bool:
+        """Automatischer Führungswechsel für [tag]:
+        - Bei verknüpftem neuem Admiral: sofortige Übergabe (Sheet + Rollen + In-Game-Rang für alten Admiral).
+        - Bei unverknüpftem neuem Admiral: Entscheidung über alten Admiral gekapselt in should_strip_old_admiral();
+          immer pending_admiral_links + Ping an Commodores & Admins (max 1x/24 h)."""
+        now = now if now is not None else time.time()
+        config = await db.get_config(guild.id)
+        current = self.sheet.alliances.get(tag) if self.sheet else None
+        old_id = current.admiral_id if current else None
+        old_name = (current.admiral_name if current else "") or t("ticket_none")
+        link = await db.member_by_player(guild.id, new_admiral.player_id)
+        new_member = guild.get_member(link["user_id"]) if link else None
+        new_uid = new_member.id if new_member is not None else None
+        strip_old = self.should_strip_old_admiral(new_member)
+
+        if strip_old:
+            await self._revoke_old_admiral_grants(guild, tag, old_id)
+            if self.sheet is not None and current is not None:
+                cols = sheets.HEADERS[sheets.ALLIANCES]
+                dep_gone = current.deputy_id in (old_id, new_uid) and current.deputy_id is not None
+                dep_name = "" if dep_gone else current.deputy_name
+                dep_id = None if dep_gone else current.deputy_id
+                adm_name = link["name"] if new_member is not None else new_admiral.name
+                updated = sheets.Alliance(current.name, tag, adm_name, new_uid, dep_name, dep_id)
+                values = {cols[2]: adm_name, cols[3]: str(new_uid or "")}
+                if dep_gone:
+                    values |= {cols[4]: "", cols[5]: ""}
+                await self.sheet.replace_alliance(updated)
+                await self.sheet.queue_alliance_cells(tag, values)
+            await self.leader_roles(guild, config, tag, [new_uid, old_id], guild.me)
+            if old_id and self.roles is not None:
+                old_link = await db.get_member(guild.id, old_id)
+                old_member = guild.get_member(old_id)
+                if old_link and old_link.get("player_id") and old_member is not None:
+                    old_player = (players or {}).get(old_link["player_id"])
+                    if old_player is not None and old_player.rank.casefold() == "commodore":
+                        await self.roles.grant(guild, guild.me, old_member, tag, "commodore")
+
+        if stfc_id is not None:
+            await db.update_alliance_identity(
+                stfc_id,
+                admiral_player_id=new_admiral.player_id,
+                admiral_name=new_admiral.name,
+                pending_admiral_id=None,
+                pending_admiral_name="",
+                pending_admiral_since=None,
+                last_leader_change_at=now,
+            )
+
+        channel = admin_channel(guild, config)
+        if new_member is not None:
+            await db.delete_pending_admiral_link(guild.id, tag)
+            if keep_roe and channel is not None:
+                card = logs.embed(t("leader_auto_t"), logs.BLUE, [
+                    (t("rlog_f_alliance"), f"[{tag}]", True),
+                ], description=t("leader_auto_log", tag=tag, old=old_name, new=new_admiral.name,
+                               discord=new_member.mention))
+                try:
+                    await channel.send(embed=card, allowed_mentions=NONE_MENTIONS)
+                except discord.HTTPException:
+                    pass
+        else:
+            await db.upsert_pending_admiral_link(guild.id, tag, stfc_id, new_admiral.player_id,
+                                                 new_admiral.name, created_at=now, last_ping_at=now)
+            if channel is not None:
+                pings = await self._commodore_and_admin_pings(guild, config, tag)
+                card = logs.embed(t("leader_unlinked_t"), logs.ORANGE, [
+                    (t("rlog_f_alliance"), f"[{tag}]", True),
+                    (t("admiral_f_stfc"), new_admiral.name, True),
+                ], description=t("leader_unlinked_log", tag=tag, name=new_admiral.name))
+                try:
+                    await channel.send(content=pings or None, embed=card, allowed_mentions=PING_MENTIONS)
+                except discord.HTTPException:
+                    pass
+        return True
+
+    async def check_leadership_changes(self, guild: discord.Guild, now: Optional[float] = None) -> int:
+        """Prüft Führungswechsel bei gleichem Kürzel mit 48-h-Stabilitätsfenster (Urlaubsvertretung ausgeschlossen)."""
+        now = now if now is not None else time.time()
+        alliances = self.sheet.alliances if self.sheet else {}
+        if not alliances:
+            return 0
+        live = await self.pro.alliances(stale_ok=False)
+        if live is None:
+            return 0
+        applied = 0
+        for tag, entry in sorted(alliances.items()):
+            info = live.get(tag)
+            if info is None or not info.alliance_id:
+                continue
+            players = await self.pro.players(info.alliance_id, max_age=3600, stale_ok=False)
+            await asyncio.sleep(PAUSE_SECONDS)
+            if players is None:
+                continue
+            admiral = next((p for p in players.values() if p.rank.casefold() == "admiral"), None)
+            if admiral is None:
+                continue
+            ident = await db.get_alliance_identity(info.alliance_id)
+            if ident is None:
+                await db.upsert_alliance_identities([(info.alliance_id, info.tag, info.name)])
+                ident = await db.get_alliance_identity(info.alliance_id)
+            known_pid = ident.get("admiral_player_id") if ident else None
+            if known_pid is None and entry.admiral_id:
+                slink = await db.get_member(guild.id, entry.admiral_id)
+                if slink and slink.get("player_id"):
+                    known_pid = slink["player_id"]
+            if known_pid is None:
+                await db.update_alliance_identity(info.alliance_id, admiral_player_id=admiral.player_id,
+                                                  admiral_name=admiral.name)
+                continue
+            if admiral.player_id == known_pid:
+                if ident.get("pending_admiral_id") is not None:
+                    await db.update_alliance_identity(info.alliance_id, pending_admiral_id=None,
+                                                      pending_admiral_name="", pending_admiral_since=None)
+                continue
+            if ident.get("pending_admiral_id") != admiral.player_id:
+                await db.update_alliance_identity(info.alliance_id, pending_admiral_id=admiral.player_id,
+                                                  pending_admiral_name=admiral.name, pending_admiral_since=now)
+                continue
+            since = ident.get("pending_admiral_since") or now
+            if now - since >= LEADER_STABLE_AFTER and not AUTO_ALLIANCE_ACTIONS:
+                await self._report_once(guild, f"leader_seen:{info.alliance_id}", str(admiral.player_id),
+                                        "leader_seen_t", "leader_seen_log", tag=tag, name=admiral.name)
+                continue
+            if now - since >= LEADER_STABLE_AFTER:
+                if await self.apply_leadership_change(guild, info.alliance_id, tag, admiral, players,
+                                                      now=now, keep_roe=True):
+                    applied += 1
+        return applied
+
+    async def resolve_pending_admiral_links(self, guild: discord.Guild, now: Optional[float] = None) -> int:
+        """Löst offene unverknüpfte neue Admirale sofort auf, sobald sie auf Discord verknüpft sind (inkl. Entbindung
+        eines ggf. noch amtierenden alten Admirals bei STRIP_OLD_ADMIRAL_IF_UNLINKED=False); erinnert ansonsten max 1x/24 h."""
+        now = now if now is not None else time.time()
+        if not AUTO_ALLIANCE_ACTIONS:
+            return 0
+        rows = await db.pending_admiral_links(guild.id)
+        if not rows:
+            return 0
+        config = await db.get_config(guild.id)
+        channel = admin_channel(guild, config)
+        resolved = 0
+        for row in rows:
+            tag = row["tag"]
+            link = await db.member_by_player(guild.id, row["player_id"])
+            member = guild.get_member(link["user_id"]) if link else None
+            if member is not None:
+                current = self.sheet.alliances.get(tag) if self.sheet else None
+                prev_old_id = current.admiral_id if current and current.admiral_id != member.id else None
+                if prev_old_id:
+                    await self._revoke_old_admiral_grants(guild, tag, prev_old_id)
+                if self.sheet is not None and current is not None:
+                    cols = sheets.HEADERS[sheets.ALLIANCES]
+                    dep_gone = current.deputy_id in (prev_old_id, member.id) and current.deputy_id is not None
+                    updated = sheets.Alliance(current.name, tag, link["name"], member.id,
+                                              "" if dep_gone else current.deputy_name,
+                                              None if dep_gone else current.deputy_id)
+                    values = {cols[2]: link["name"], cols[3]: str(member.id)}
+                    if dep_gone:
+                        values |= {cols[4]: "", cols[5]: ""}
+                    await self.sheet.replace_alliance(updated)
+                    await self.sheet.queue_alliance_cells(tag, values)
+                await self.leader_roles(guild, config, tag, [member.id, prev_old_id], guild.me)
+                await db.delete_pending_admiral_link(guild.id, tag)
+                if channel is not None:
+                    card = logs.embed(t("leader_linked_resolved_t"), logs.GREEN, [
+                        (t("rlog_f_alliance"), f"[{tag}]", True),
+                    ], description=t("leader_linked_resolved_log", name=link["name"], discord=member.mention, tag=tag))
+                    try:
+                        await channel.send(embed=card, allowed_mentions=NONE_MENTIONS)
+                    except discord.HTTPException:
+                        pass
+                resolved += 1
+            elif now - (row.get("last_ping_at") or 0) >= PENDING_LINK_PING_EVERY:
+                await db.touch_pending_admiral_ping(guild.id, tag, now)
+                if channel is not None:
+                    pings = await self._commodore_and_admin_pings(guild, config, tag)
+                    card = logs.embed(t("leader_unlinked_t"), logs.ORANGE, [
+                        (t("rlog_f_alliance"), f"[{tag}]", True),
+                        (t("admiral_f_stfc"), row["player_name"], True),
+                    ], description=t("leader_unlinked_log", tag=tag, name=row["player_name"]))
+                    try:
+                        await channel.send(content=pings or None, embed=card, allowed_mentions=PING_MENTIONS)
+                    except discord.HTTPException:
+                        pass
+        return resolved
 
     @daily.before_loop
     async def _before_daily(self):

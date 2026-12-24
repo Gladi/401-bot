@@ -128,6 +128,41 @@ CREATE TABLE IF NOT EXISTS rule_posts (
 CREATE TABLE IF NOT EXISTS game_scores (
     guild_id INTEGER NOT NULL, game TEXT NOT NULL, user_id INTEGER NOT NULL, score INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (guild_id, game, user_id));
+CREATE TABLE IF NOT EXISTS alliance_identities (
+    stfc_id INTEGER PRIMARY KEY, tag TEXT NOT NULL UNIQUE, name TEXT NOT NULL,
+    admiral_player_id INTEGER, admiral_name TEXT NOT NULL DEFAULT '',
+    first_seen_at REAL NOT NULL, last_seen_at REAL NOT NULL,
+    missing_since REAL, missing_obs INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS alliance_tag_history (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, stfc_id INTEGER NOT NULL,
+    old_tag TEXT NOT NULL, new_tag TEXT NOT NULL,
+    reason TEXT NOT NULL DEFAULT 'rename', changed_at REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS pending_admiral_links (
+    guild_id INTEGER NOT NULL, tag TEXT NOT NULL, stfc_id INTEGER,
+    player_id INTEGER NOT NULL, player_name TEXT NOT NULL,
+    created_at REAL NOT NULL, last_ping_at REAL,
+    PRIMARY KEY (guild_id, tag));
+CREATE TABLE IF NOT EXISTS roe_pending (
+    guild_id INTEGER NOT NULL, tag TEXT NOT NULL, stfc_id INTEGER,
+    reason TEXT NOT NULL, requested_at REAL NOT NULL,
+    reminders INTEGER NOT NULL DEFAULT 0, last_reminded_at REAL,
+    escalated_at REAL,
+    PRIMARY KEY (guild_id, tag));
+CREATE TABLE IF NOT EXISTS draft_slot_identities (
+    draft_id INTEGER NOT NULL, initial_rank INTEGER NOT NULL, tag TEXT NOT NULL,
+    stfc_id INTEGER, admiral_player_id INTEGER,
+    missing_since REAL, missing_obs INTEGER NOT NULL DEFAULT 0,
+    dissolve_alerted_at REAL, merge_alerted_tag TEXT,
+    PRIMARY KEY (draft_id, initial_rank));
+CREATE TABLE IF NOT EXISTS draft_slot_members (
+    draft_id INTEGER NOT NULL, initial_rank INTEGER NOT NULL, player_id INTEGER NOT NULL,
+    PRIMARY KEY (draft_id, initial_rank, player_id));
+CREATE TABLE IF NOT EXISTS draft_merge_choices (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, draft_id INTEGER NOT NULL,
+    keep_rank INTEGER NOT NULL, drop_rank INTEGER NOT NULL,
+    keep_tag TEXT NOT NULL, drop_tag TEXT NOT NULL,
+    message_id INTEGER, deadline REAL NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending', decided_by INTEGER, decided_at REAL);
 """
 
 
@@ -164,15 +199,32 @@ MIGRATIONS = {                                           # neue Spalten in vorha
     "drafts": {"final_message_id": "INTEGER", "corrected_at": "REAL",     # Abschluss-Post, letzte Korrektur
                "begin_at": "REAL",                                   # geplanter Start (/draft start draft_start)
                "paused_remind": "REAL",                     # Pause: Restzeit bis zur Erinnerung des Zugs
-               "qoda_remind_at": "REAL"},                   # Erinnerung zur offenen Qoda-Frage
+               "qoda_remind_at": "REAL",                    # Erinnerung zur offenen Qoda-Frage
+               "restart_vote_id": "INTEGER",                # laufende/letzte Senats-Abstimmung über Neustart
+               "restart_handled": "INTEGER NOT NULL DEFAULT 0",
+               "restart_new_draft_id": "INTEGER",           # Ziel-Draft bei restart_handled = 2 -> 1 (2c)
+               "initial_ranking": "TEXT"},                  # unveränderliche gezogene Rangliste (JSON)
     "draft_slots": {"remind_at": "REAL"},                  # Erinnerung des Zugs (Territory, Admiral, Vize)
+    "draft_slot_identities": {"prev_status": "TEXT", "prev_picks": "TEXT",  # Sicherung für /draft restore (b3)
+                              "action_applied_at": "REAL",                  # Trennung Erkennung vs. Ausführung (2a)
+                              "merge_event_json": "TEXT",                   # gemerktes Fusions-Event bei paused (2a)
+                              "present_since": "REAL",                      # „wieder da“: erste Beobachtung
+                              "present_obs": "INTEGER NOT NULL DEFAULT 0",  # „wieder da“: Zahl der Beobachtungen
+                              "restore_hint_at": "REAL"},                   # Hinweis /draft restore schon gegeben
+    "alliance_identities": {"applied_tag": "TEXT",                          # zuletzt im Bot/Sheet umgesetztes Kürzel (R50 2a)
+                            "applied_name": "TEXT",                         # zuletzt im Bot/Sheet umgesetzter Name (R50 2a/2d)
+                            "pending_admiral_id": "INTEGER",
+                            "pending_admiral_name": "TEXT NOT NULL DEFAULT ''",
+                            "pending_admiral_since": "REAL",
+                            "last_leader_change_at": "REAL"},
     "vote_support": {"valid": "INTEGER NOT NULL DEFAULT 1"},            # 0 = am Diskussionsende nicht mehr gewertet
     "vote_proposals": {"rule_change": "TEXT",                          # Regeländerung (Paket 9b), JSON
                        "review": "TEXT",              # KI-Prüfung eines normalen Vorschlags (Thema, Original), JSON
                        "closed_at": "REAL"},          # abgeschlossen (Karte wird CARD_KEEP danach gelöscht)
     "votes": {"settings": "TEXT",              # Admin-Abstimmung: Variante, Wähler, Kanal, Dauer, 51-%-Regel (JSON)
               "closed_at": "REAL",                # ausgewertet/abgebrochen (Nachrichten CARD_KEEP danach gelöscht)
-              "reminder_id": "INTEGER"},          # Erinnerung im Abstimmungskanal
+              "reminder_id": "INTEGER",           # Erinnerung im Abstimmungskanal
+              "draft_restart_id": "INTEGER"},     # Verknüpfung zur Gebietswahl (Neustart-Abstimmung)
 }
 
 
@@ -185,6 +237,10 @@ def init():
             for column, kind in columns.items():
                 if column not in have:
                     conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
+        conn.execute(
+            "UPDATE alliance_identities SET applied_tag = tag, applied_name = name "
+            "WHERE applied_tag IS NULL AND tag NOT LIKE '#%'"
+        )
 
 
 # ----------------- Konfiguration (pro Server, Schlüssel -> Wert) -----------------
@@ -636,22 +692,447 @@ set_close_message = _async(set_close_message_sync)
 
 # ----------------- Gebietswahl (Territory Draft) -----------------
 DRAFT_FIELDS = {"status", "start_date", "begin_at", "paused_remind", "qoda_remind_at", "qoda_a", "qoda_b", "a_choice", "b_choice", "qoda_message_id", "paused_left",
-                "finished_at", "final_message_id", "corrected_at"}
+                "finished_at", "final_message_id", "corrected_at", "restart_vote_id", "restart_handled",
+                "restart_new_draft_id", "initial_ranking"}
 SLOT_FIELDS = {"tag", "count", "status", "picks", "qoda", "deadline", "picked_at", "picked_by", "misses",
                "turn_message_id", "remind_at"}
+SLOT_ID_FIELDS = {"missing_since", "missing_obs", "dissolve_alerted_at", "merge_alerted_tag",
+                  "prev_status", "prev_picks", "action_applied_at", "merge_event_json", "tag", "stfc_id",
+                  "present_since", "present_obs", "restore_hint_at"}
+MERGE_CHOICE_FIELDS = {"message_id", "status", "decided_by", "decided_at"}
+
+
+def upsert_alliance_identities_sync(items: List[Tuple[int, str, str]]) -> int:
+    """Speichert/aktualisiert (stfc_id, tag, name) aus stfc.pro atomar (Tag-Tausch ohne UNIQUE-Fehler)."""
+    valid = [(int(aid), str(tag).strip(), str(name).strip()) for aid, tag, name in items
+             if isinstance(aid, int) and str(tag).strip()]
+    if not valid:
+        return 0
+    now = time.time()
+    with _conn() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        # 1) Potenzielle Tag-Kollisionen (Tag-Wechsel/-Tausch) sauber & lesbar freiräumen (2e.2)
+        for aid, tag, _name in valid:
+            for (old_id,) in conn.execute(
+                "SELECT stfc_id FROM alliance_identities WHERE tag = ? AND stfc_id != ?", (tag, aid)
+            ).fetchall():
+                conn.execute("UPDATE alliance_identities SET tag = ? WHERE stfc_id = ?",
+                             (f"#{old_id}:{tag}", old_id))
+        for aid, tag, name in valid:
+            conn.execute(
+                "INSERT INTO alliance_identities (stfc_id, tag, name, applied_tag, applied_name, first_seen_at, last_seen_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (stfc_id) DO UPDATE SET "
+                "tag = excluded.tag, name = excluded.name, last_seen_at = excluded.last_seen_at, "
+                "missing_since = NULL, missing_obs = 0",
+                (aid, tag, name, tag, name, now, now),
+            )
+        return len(valid)
+
+
+def alliance_id_map_sync() -> Dict[str, int]:
+    """Aktuelle Zuordnung Tag -> stfc.pro-Allianz-ID aus alliance_identities (ohne verdrängte '#id:tag'-Einträge)."""
+    with _conn() as conn:
+        return {tag: sid for tag, sid in conn.execute("SELECT tag, stfc_id FROM alliance_identities")
+                if not str(tag).startswith("#")}
+
+
+def all_alliance_identities_sync() -> List[dict]:
+    """Alle bekannten Allianz-Identitäten aus alliance_identities (inkl. noch nicht umgesetzter Tag-Wechsel)."""
+    with _conn() as conn:
+        return [dict(r) for r in _row(conn).execute(
+            "SELECT * FROM alliance_identities WHERE COALESCE(applied_tag, tag) NOT LIKE '#%' ORDER BY stfc_id")]
+
+
+def current_tag_for_sync(tag: str, since: Optional[float] = None) -> str:
+    """Folgt alliance_tag_history (old_tag -> new_tag, optional ab since) bis zum aktuellen Kürzel (mit Zyklusschutz)."""
+    cur, seen = tag, {tag}
+    with _conn() as conn:
+        while True:
+            if since is not None:
+                row = conn.execute(
+                    "SELECT new_tag FROM alliance_tag_history "
+                    "WHERE old_tag = ? AND changed_at >= ? ORDER BY id DESC LIMIT 1",
+                    (cur, since),
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    "SELECT new_tag FROM alliance_tag_history WHERE old_tag = ? ORDER BY id DESC LIMIT 1",
+                    (cur,),
+                ).fetchone()
+            if row is None or row[0] in seen:
+                return cur
+            cur = row[0]
+            seen.add(cur)
+
+
+def get_alliance_identity_sync(stfc_id: int) -> Optional[dict]:
+    with _conn() as conn:
+        row = _row(conn).execute("SELECT * FROM alliance_identities WHERE stfc_id = ?", (stfc_id,)).fetchone()
+        return dict(row) if row else None
+
+
+def sync_identity_applied_sync(stfc_id: int, tag: str, name: str) -> bool:
+    """Zieht applied_tag/applied_name einer fremden (nicht verfolgten) Allianz still nach (R51 2a)."""
+    with _conn() as conn:
+        return conn.execute(
+            "UPDATE alliance_identities SET applied_tag = ?, applied_name = ? WHERE stfc_id = ?",
+            (tag, name, stfc_id),
+        ).rowcount == 1
+
+
+ALLIANCE_ID_FIELDS = {"tag", "name", "applied_tag", "applied_name", "admiral_player_id", "admiral_name",
+                      "missing_since", "missing_obs", "pending_admiral_id", "pending_admiral_name",
+                      "pending_admiral_since", "last_leader_change_at"}
+
+
+def update_alliance_identity_sync(stfc_id: int, **fields) -> bool:
+    bad = set(fields) - ALLIANCE_ID_FIELDS
+    if bad:
+        raise ValueError(bad)
+    if not fields:
+        return False
+    with _conn() as conn:
+        cur = conn.execute(
+            f"UPDATE alliance_identities SET {', '.join(f'{k} = ?' for k in fields)} WHERE stfc_id = ?",
+            (*fields.values(), stfc_id),
+        )
+        return cur.rowcount == 1
+
+
+def upsert_pending_admiral_link_sync(guild_id: int, tag: str, stfc_id: Optional[int], player_id: int,
+                                     player_name: str, created_at: Optional[float] = None,
+                                     last_ping_at: Optional[float] = None):
+    now = created_at if created_at is not None else time.time()
+    with _conn() as conn:
+        conn.execute(
+            "INSERT INTO pending_admiral_links (guild_id, tag, stfc_id, player_id, player_name, created_at, last_ping_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (guild_id, tag) DO UPDATE SET "
+            "stfc_id = excluded.stfc_id, player_id = excluded.player_id, player_name = excluded.player_name, "
+            "last_ping_at = COALESCE(excluded.last_ping_at, pending_admiral_links.last_ping_at)",
+            (guild_id, tag, stfc_id, player_id, player_name, now, last_ping_at),
+        )
+
+
+def pending_admiral_links_sync(guild_id: int) -> List[dict]:
+    with _conn() as conn:
+        return [dict(r) for r in _row(conn).execute(
+            "SELECT * FROM pending_admiral_links WHERE guild_id = ? ORDER BY tag", (guild_id,))]
+
+
+def touch_pending_admiral_ping_sync(guild_id: int, tag: str, at: float) -> bool:
+    with _conn() as conn:
+        return conn.execute(
+            "UPDATE pending_admiral_links SET last_ping_at = ? WHERE guild_id = ? AND tag = ?",
+            (at, guild_id, tag),
+        ).rowcount == 1
+
+
+def delete_pending_admiral_link_sync(guild_id: int, tag: str) -> bool:
+    with _conn() as conn:
+        return conn.execute(
+            "DELETE FROM pending_admiral_links WHERE guild_id = ? AND tag = ?", (guild_id, tag)
+        ).rowcount == 1
+
+
+ROE_PENDING_FIELDS = {"reminders", "last_reminded_at", "escalated_at", "reason"}
+
+
+def add_roe_pending_sync(guild_id: int, tag: str, stfc_id: Optional[int], reason: str,
+                         requested_at: Optional[float] = None):
+    now = requested_at if requested_at is not None else time.time()
+    with _conn() as conn:
+        conn.execute(
+            "INSERT INTO roe_pending (guild_id, tag, stfc_id, reason, requested_at, reminders, last_reminded_at, escalated_at) "
+            "VALUES (?, ?, ?, ?, ?, 0, NULL, NULL) ON CONFLICT (guild_id, tag) DO UPDATE SET "
+            "stfc_id = excluded.stfc_id, reason = excluded.reason, requested_at = excluded.requested_at, "
+            "reminders = 0, last_reminded_at = NULL, escalated_at = NULL",
+            (guild_id, tag, stfc_id, reason, now),
+        )
+
+
+def get_roe_pending_sync(guild_id: int, tag: str) -> Optional[dict]:
+    with _conn() as conn:
+        row = _row(conn).execute("SELECT * FROM roe_pending WHERE guild_id = ? AND tag = ?", (guild_id, tag)).fetchone()
+        return dict(row) if row else None
+
+
+def pending_roe_tags_sync(guild_id: int) -> List[str]:
+    with _conn() as conn:
+        return [r[0] for r in conn.execute("SELECT tag FROM roe_pending WHERE guild_id = ? ORDER BY tag", (guild_id,))]
+
+
+def pending_roe_rows_sync(guild_id: int) -> List[dict]:
+    with _conn() as conn:
+        return [dict(r) for r in _row(conn).execute(
+            "SELECT * FROM roe_pending WHERE guild_id = ? ORDER BY requested_at, tag", (guild_id,))]
+
+
+def update_roe_pending_sync(guild_id: int, tag: str, **fields) -> bool:
+    bad = set(fields) - ROE_PENDING_FIELDS
+    if bad:
+        raise ValueError(bad)
+    if not fields:
+        return False
+    with _conn() as conn:
+        cur = conn.execute(
+            f"UPDATE roe_pending SET {', '.join(f'{k} = ?' for k in fields)} WHERE guild_id = ? AND tag = ?",
+            (*fields.values(), guild_id, tag),
+        )
+        return cur.rowcount == 1
+
+
+def delete_roe_pending_sync(guild_id: int, tag: str) -> bool:
+    with _conn() as conn:
+        return conn.execute("DELETE FROM roe_pending WHERE guild_id = ? AND tag = ?", (guild_id, tag)).rowcount == 1
+
+
+def tag_history_sync(stfc_id: int) -> List[dict]:
+    with _conn() as conn:
+        return [dict(r) for r in _row(conn).execute(
+            "SELECT * FROM alliance_tag_history WHERE stfc_id = ? ORDER BY id DESC", (stfc_id,))]
+
+
+def rename_alliance_sync(guild_id: int, stfc_id: Optional[int], old_tag: str, new_tag: str, new_name: str,
+                         reason: str = "rename") -> dict:
+    """Atomare botweite Umbenennung einer Allianz in allen Live-Tabellen (c1_v4).
+    - Historische Einträge bleiben unverändert (widerrufene role_grants, abgeschlossene drafts/reports/proposals).
+    - AAD-Schutz (R2): laufende geheime Admiral-Abstimmungen (vote_ballots.owner + votes.seats-Schlüssel) werden NICHT
+      umgeschrieben, damit AES-GCM mit AAD f'{vote_id}:{owner}' entschlüsselbar bleibt!
+    - sheet_outbox: Rename-Update für old_tag wird VOR allen umgeschriebenen Folge-Updates auf new_tag eingereiht."""
+    old_tag, new_tag = (old_tag or "").strip(), (new_tag or "").strip()
+    new_name = (new_name or "").strip()
+    if not old_tag or not new_tag:
+        return {"ok": False, "error": "empty_tag"}
+    now = time.time()
+    with _conn() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        row_a = conn.execute(
+            "SELECT name, admiral_name, admiral_id, deputy_name, deputy_id FROM alliances WHERE tag = ?",
+            (old_tag,),
+        ).fetchone()
+        if old_tag != new_tag and conn.execute("SELECT 1 FROM alliances WHERE tag = ?", (new_tag,)).fetchone():
+            conn.rollback()
+            return {"ok": False, "error": "target_exists"}
+        final_name = new_name or (row_a[0] if row_a else new_tag)
+
+        # 1) alliance_identities ('gesehen' + 'umgesetzt' synchronisieren)
+        if stfc_id is not None:
+            for (other_id,) in conn.execute(
+                "SELECT stfc_id FROM alliance_identities WHERE tag = ? AND stfc_id != ?", (new_tag, stfc_id)
+            ).fetchall():
+                conn.execute("UPDATE alliance_identities SET tag = ? WHERE stfc_id = ?",
+                             (f"#{other_id}:{new_tag}", other_id))
+            cur = conn.execute(
+                "UPDATE alliance_identities SET tag = ?, name = ?, applied_tag = ?, applied_name = ?, "
+                "last_seen_at = ? WHERE stfc_id = ?",
+                (new_tag, final_name, new_tag, final_name, now, stfc_id),
+            )
+            if cur.rowcount == 0:
+                conn.execute(
+                    "INSERT INTO alliance_identities (stfc_id, tag, name, applied_tag, applied_name, first_seen_at, last_seen_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?)", (stfc_id, new_tag, final_name, new_tag, final_name, now, now))
+            conn.execute("DELETE FROM sheet_state WHERE key = ?", (f"rename_conflict:{stfc_id}",))
+        elif old_tag != new_tag:
+            conn.execute(
+                "UPDATE alliance_identities SET tag = ?, name = ?, applied_tag = ?, applied_name = ?, "
+                "last_seen_at = ? WHERE COALESCE(applied_tag, tag) = ?",
+                (new_tag, final_name, new_tag, final_name, now, old_tag),
+            )
+
+        if old_tag == new_tag:
+            if row_a is not None and final_name != row_a[0]:
+                conn.execute("UPDATE alliances SET name = ? WHERE tag = ?", (final_name, old_tag))
+                conn.execute("INSERT INTO sheet_outbox (tab, row, created_at) VALUES (?, ?, ?)",
+                             ("update:Alliances", json.dumps([old_tag, json.dumps({"Alliance": final_name})]), now))
+            return {"ok": True, "old_tag": old_tag, "new_tag": new_tag, "old_name": row_a[0] if row_a else "",
+                    "new_name": final_name, "members": 0, "grants": 0}
+
+        # 2) alliances
+        if row_a is not None:
+            conn.execute("DELETE FROM alliances WHERE tag = ?", (old_tag,))
+            conn.execute(
+                "INSERT INTO alliances (tag, name, admiral_name, admiral_id, deputy_name, deputy_id) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (new_tag, final_name, row_a[1], row_a[2], row_a[3], row_a[4]),
+            )
+
+        # 3) alliance_sizes
+        if conn.execute("SELECT 1 FROM alliance_sizes WHERE tag = ?", (old_tag,)).fetchone():
+            conn.execute("DELETE FROM alliance_sizes WHERE tag = ?", (new_tag,))
+            conn.execute("UPDATE alliance_sizes SET tag = ? WHERE tag = ?", (new_tag, old_tag))
+
+        # 4) members (aktueller Stand)
+        members_n = conn.execute(
+            "UPDATE members SET tag = ? WHERE guild_id = ? AND tag = ?", (new_tag, guild_id, old_tag)
+        ).rowcount
+
+        # 5) roe_confirmations (bleibt bei reiner Umbenennung; entfällt bei rename_and_leader)
+        had_roe = bool(conn.execute(
+            "SELECT 1 FROM roe_confirmations WHERE guild_id = ? AND tag = ?", (guild_id, old_tag)
+        ).fetchone())
+        if reason == "rename_and_leader":
+            conn.execute("DELETE FROM roe_confirmations WHERE guild_id = ? AND tag = ?", (guild_id, old_tag))
+        elif had_roe:
+            conn.execute("DELETE FROM roe_confirmations WHERE guild_id = ? AND tag = ?", (guild_id, new_tag))
+            conn.execute("UPDATE roe_confirmations SET tag = ? WHERE guild_id = ? AND tag = ?",
+                         (new_tag, guild_id, old_tag))
+
+        # 6) role_grants: NUR aktive Vergaben (widerrufene bleiben Historie!)
+        grants_n = conn.execute(
+            "UPDATE role_grants SET tag = ? WHERE guild_id = ? AND tag = ? AND revoked_at IS NULL",
+            (new_tag, guild_id, old_tag),
+        ).rowcount
+
+        # 7) offene Verifications & offene Reports
+        conn.execute(
+            "UPDATE verifications SET tag = ?, alliance_name = ? WHERE guild_id = ? AND tag = ? AND status = 'open'",
+            (new_tag, final_name, guild_id, old_tag),
+        )
+        conn.execute(
+            "UPDATE reports SET reporter_tag = ? WHERE guild_id = ? AND reporter_tag = ? "
+            "AND status != 'resolved' AND deleted_at IS NULL",
+            (new_tag, guild_id, old_tag),
+        )
+        conn.execute(
+            "UPDATE reports SET target_tag = ? WHERE guild_id = ? AND target_tag = ? "
+            "AND status != 'resolved' AND deleted_at IS NULL",
+            (new_tag, guild_id, old_tag),
+        )
+
+        # 8) aktive/geplante Drafts (abgeschlossene/abgebrochene bleiben Historie!)
+        active_dids = [r[0] for r in conn.execute(
+            "SELECT id FROM drafts WHERE guild_id = ? "
+            "AND status IN ('scheduled', 'launching', 'qoda', 'running', 'paused', 'failed')",
+            (guild_id,),
+        ).fetchall()]
+        for did in active_dids:
+            conn.execute("UPDATE drafts SET qoda_a = ? WHERE id = ? AND qoda_a = ?", (new_tag, did, old_tag))
+            conn.execute("UPDATE drafts SET qoda_b = ? WHERE id = ? AND qoda_b = ?", (new_tag, did, old_tag))
+            conn.execute("UPDATE draft_slots SET tag = ? WHERE draft_id = ? AND tag = ?", (new_tag, did, old_tag))
+            conn.execute("UPDATE draft_slot_identities SET tag = ? WHERE draft_id = ? AND tag = ?",
+                         (new_tag, did, old_tag))
+            conn.execute(
+                "UPDATE draft_merge_choices SET keep_tag = ? WHERE draft_id = ? AND keep_tag = ? AND status = 'pending'",
+                (new_tag, did, old_tag),
+            )
+            conn.execute(
+                "UPDATE draft_merge_choices SET drop_tag = ? WHERE draft_id = ? AND drop_tag = ? AND status = 'pending'",
+                (new_tag, did, old_tag),
+            )
+            for aid, new_raw, aff_raw in conn.execute(
+                "SELECT id, new, affected FROM draft_amends WHERE draft_id = ? AND status = 'pending'", (did,)
+            ).fetchall():
+                if old_tag in json.loads(aff_raw or "[]") or old_tag in json.loads(new_raw or "{}"):
+                    conn.execute("UPDATE draft_amends SET status = 'cancelled', closed_at = ? WHERE id = ?",
+                                 (now, aid))
+
+        # 9) offene Vote-Proposals & vote_support
+        conn.execute(
+            "UPDATE vote_proposals SET author_tag = ? WHERE guild_id = ? AND author_tag = ? "
+            "AND status IN ('discussion', 'queued', 'voting')",
+            (new_tag, guild_id, old_tag),
+        )
+        conn.execute(
+            "UPDATE vote_support SET tag = ? WHERE tag = ? AND proposal_id IN "
+            "(SELECT id FROM vote_proposals WHERE guild_id = ? AND status IN ('discussion', 'queued', 'voting'))",
+            (new_tag, old_tag, guild_id),
+        )
+
+        # 10) laufende Votes: NUR Senat umschreiben (owner = user_id).
+        # Laufende Admiral-Votes (owner = tag) bleiben UNVERÄNDERT wegen AES-GCM AAD f"{vote_id}:{owner}" (R2)!
+        for vid, v_alliances, v_seats in conn.execute(
+            "SELECT id, alliances, seats FROM votes WHERE guild_id = ? AND kind = 'senate' "
+            "AND status IN ('running', 'blocked')",
+            (guild_id,),
+        ).fetchall():
+            alist = json.loads(v_alliances or "[]")
+            sdict = json.loads(v_seats or "{}")
+            new_alist = [new_tag if t == old_tag else t for t in alist]
+            new_sdict = {uid: (new_tag if t == old_tag else t) for uid, t in sdict.items()}
+            if new_alist != alist or new_sdict != sdict:
+                conn.execute("UPDATE votes SET alliances = ?, seats = ? WHERE id = ?",
+                             (json.dumps(new_alist), json.dumps(new_sdict), vid))
+            conn.execute("UPDATE vote_ballots SET tag = ? WHERE vote_id = ? AND tag = ?", (new_tag, vid, old_tag))
+
+        # 11) sheet_state (Notice-Keys migrieren)
+        old_adm_key = f"admiral_notice:{old_tag}"
+        row_st = conn.execute("SELECT value FROM sheet_state WHERE key = ?", (old_adm_key,)).fetchone()
+        if row_st is not None:
+            conn.execute("DELETE FROM sheet_state WHERE key = ?", (old_adm_key,))
+            conn.execute("INSERT INTO sheet_state (key, value) VALUES (?, ?) "
+                         "ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+                         (f"admiral_notice:{new_tag}", row_st[0]))
+        prefix = f"leader_notice:{old_tag}:"
+        for k, v in conn.execute("SELECT key, value FROM sheet_state WHERE key LIKE ?", (prefix + "%",)).fetchall():
+            conn.execute("DELETE FROM sheet_state WHERE key = ?", (k,))
+            conn.execute("INSERT INTO sheet_state (key, value) VALUES (?, ?) "
+                         "ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+                         (f"leader_notice:{new_tag}:" + k[len(prefix):], v))
+
+        # 12) sheet_outbox: erst etwaige wartende Allianz-Append-Zeile aktualisieren, dann update:Alliances neu ordnen
+        for oid, raw in conn.execute("SELECT id, row FROM sheet_outbox WHERE tab = 'Alliances' ORDER BY id").fetchall():
+            r = json.loads(raw)
+            if len(r) >= 2 and r[1] == old_tag:
+                r[0], r[1] = final_name, new_tag
+                conn.execute("UPDATE sheet_outbox SET row = ? WHERE id = ?", (json.dumps(r), oid))
+        pending_updates = []
+        for oid, raw in conn.execute(
+            "SELECT id, row FROM sheet_outbox WHERE tab = 'update:Alliances' ORDER BY id"
+        ).fetchall():
+            r = json.loads(raw)
+            if len(r) >= 2 and r[0] == old_tag:
+                pending_updates.append((oid, r[1]))
+        if pending_updates:
+            conn.executemany("DELETE FROM sheet_outbox WHERE id = ?", [(oid,) for oid, _ in pending_updates])
+        if row_a is not None:
+            conn.execute(
+                "INSERT INTO sheet_outbox (tab, row, created_at) VALUES (?, ?, ?)",
+                ("update:Alliances", json.dumps([old_tag, json.dumps({"Alliance": final_name, "Tag": new_tag})]), now),
+            )
+        for _oid, payload in pending_updates:
+            conn.execute(
+                "INSERT INTO sheet_outbox (tab, row, created_at) VALUES (?, ?, ?)",
+                ("update:Alliances", json.dumps([new_tag, payload]), now),
+            )
+
+        # 13) pending_admiral_links, roe_pending & Historie der Kürzelwechsel
+        if conn.execute("SELECT 1 FROM pending_admiral_links WHERE guild_id = ? AND tag = ?",
+                        (guild_id, old_tag)).fetchone():
+            conn.execute("DELETE FROM pending_admiral_links WHERE guild_id = ? AND tag = ?", (guild_id, new_tag))
+            conn.execute("UPDATE pending_admiral_links SET tag = ? WHERE guild_id = ? AND tag = ?",
+                         (new_tag, guild_id, old_tag))
+        if conn.execute("SELECT 1 FROM roe_pending WHERE guild_id = ? AND tag = ?",
+                        (guild_id, old_tag)).fetchone():
+            conn.execute("DELETE FROM roe_pending WHERE guild_id = ? AND tag = ?", (guild_id, new_tag))
+            conn.execute("UPDATE roe_pending SET tag = ? WHERE guild_id = ? AND tag = ?",
+                         (new_tag, guild_id, old_tag))
+        if stfc_id is not None:
+            conn.execute(
+                "INSERT INTO alliance_tag_history (stfc_id, old_tag, new_tag, reason, changed_at) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (stfc_id, old_tag, new_tag, reason, now),
+            )
+
+        return {"ok": True, "old_tag": old_tag, "new_tag": new_tag, "members": members_n, "grants": grants_n,
+                "had_roe": had_roe, "in_sheet": row_a is not None}
 
 
 def create_draft_sync(guild_id: int, season: str, start_date: str, slots: List[Tuple[int, str, int]],
                       qoda_a: Optional[str] = None, qoda_b: Optional[str] = None,
-                      begin_at: Optional[float] = None, launching: bool = False) -> int:
+                      begin_at: Optional[float] = None, launching: bool = False,
+                      initial_ranking: Optional[List[dict]] = None) -> int:
     """slots: (Rang, Kürzel, Anzahl). Status "scheduled" bis begin_at (geplanter Start), "launching" während des
     Starts (Kanäle, Rangliste, Qoda-Frage), dann "qoda", solange A/B noch nicht geantwortet haben, sonst "running"."""
     status = "scheduled" if begin_at else "launching" if launching else "qoda" if qoda_a or qoda_b else "running"
     with _conn() as conn:
+        id_map = dict(conn.execute("SELECT tag, stfc_id FROM alliance_identities"))
+        init_list = initial_ranking if initial_ranking is not None else [
+            {"rank": r, "tag": tag, "stfc_id": id_map.get(tag)} for r, tag, _c in slots
+        ]
         cur = conn.execute("INSERT INTO drafts (guild_id, season, status, start_date, qoda_a, qoda_b, a_choice, "
-                           "b_choice, created_at, begin_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                           "b_choice, created_at, begin_at, initial_ranking) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                            (guild_id, season, status, start_date, qoda_a, qoda_b, "pending" if qoda_a else "none",
-                            "pending" if qoda_b else "none", time.time(), begin_at))
+                            "pending" if qoda_b else "none", time.time(), begin_at, json.dumps(init_list)))
         did = cur.lastrowid
         conn.executemany("INSERT INTO draft_slots (draft_id, rank, tag, count) VALUES (?, ?, ?, ?)",
                          [(did, r, t, c) for r, t, c in slots])
@@ -699,6 +1180,51 @@ def qoda_reminders_due_sync(now: float) -> List[dict]:
 def running_drafts_sync() -> List[dict]:
     with _conn() as conn:
         return [dict(r) for r in _row(conn).execute("SELECT * FROM drafts WHERE status = 'running'")]
+
+
+def pending_restart_drafts_sync() -> List[dict]:
+    """Drafts mit gestarteter oder mittendrin abgebrochener (restart_handled=2) Senats-Neustart-Abstimmung."""
+    with _conn() as conn:
+        return [dict(r) for r in _row(conn).execute(
+            "SELECT * FROM drafts WHERE restart_vote_id IS NOT NULL AND restart_handled IN (0, 2) ORDER BY id")]
+
+
+def create_restarted_draft_sync(old_draft_id: int, guild_id: int, season: str, start_date: str,
+                                slots: List[Tuple[int, str, int]], qoda_a: Optional[str] = None,
+                                qoda_b: Optional[str] = None,
+                                initial_ranking: Optional[List[dict]] = None) -> Optional[int]:
+    """Legt den neu gestarteten Draft ('launching') atomar an und schließt restart_handled (2 -> 1) +
+    restart_new_draft_id auf dem alten Draft in einer SQLite-Transaktion (schließt Crash-Fenster 2c)."""
+    with _conn() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        old = conn.execute(
+            "SELECT restart_handled, restart_new_draft_id FROM drafts WHERE id = ?", (old_draft_id,)
+        ).fetchone()
+        if old is None or old[0] != 2 or old[1] is not None:
+            conn.rollback()
+            return None
+        id_map = dict(conn.execute("SELECT tag, stfc_id FROM alliance_identities"))
+        init_list = initial_ranking if initial_ranking is not None else [
+            {"rank": r, "tag": tag, "stfc_id": id_map.get(tag)} for r, tag, _c in slots
+        ]
+        cur = conn.execute(
+            "INSERT INTO drafts (guild_id, season, status, start_date, qoda_a, qoda_b, a_choice, b_choice, "
+            "created_at, begin_at, initial_ranking) VALUES (?, ?, 'launching', ?, ?, ?, ?, ?, ?, NULL, ?)",
+            (guild_id, season, start_date, qoda_a, qoda_b, "pending" if qoda_a else "none",
+             "pending" if qoda_b else "none", time.time(), json.dumps(init_list)),
+        )
+        new_did = cur.lastrowid
+        conn.executemany("INSERT INTO draft_slots (draft_id, rank, tag, count) VALUES (?, ?, ?, ?)",
+                         [(new_did, r, t, c) for r, t, c in slots])
+        upd = conn.execute(
+            "UPDATE drafts SET restart_handled = 1, restart_new_draft_id = ? "
+            "WHERE id = ? AND restart_handled = 2 AND restart_new_draft_id IS NULL",
+            (new_did, old_draft_id),
+        )
+        if upd.rowcount != 1:
+            conn.rollback()
+            return None
+        return new_did
 
 
 def update_draft_sync(draft_id: int, only_if: Optional[dict] = None, **fields) -> bool:
@@ -800,11 +1326,159 @@ def swap_slots_sync(draft_id: int, rank_a: int, rank_b: int):
                          (rows[other]["tag"], rows[other]["misses"], rows[other]["qoda"], draft_id, mine))
 
 
+def save_draft_snapshot_sync(draft_id: int,
+                             entries: List[Tuple[int, str, Optional[int], Optional[int], List[int]]]) -> int:
+    """Speichert je initial_rank die stfc.pro-Allianz-ID, Admiral-Spieler-ID und Mitglieder-IDs in der Bot-DB
+    (nicht im Sheet) und ergänzt fehlende stfc_ids in drafts.initial_ranking.
+    Upsert je Rang (auch zum Nachholen): vorhandene Zeilen behalten Kürzel, Alarme und Sicherungen (prev_picks);
+    leere Werte überschreiben nie vorhandene, die Mitgliederliste wird nur durch eine nicht leere ersetzt.
+    Rückgabe: Zahl der Ränge, die danach vollständig sind (stfc.pro-ID + Mitgliederliste)."""
+    with _conn() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        by_rank_id: Dict[int, Optional[int]] = {}
+        for init_rank, tag, stfc_id, admiral_pid, members in entries:
+            conn.execute(
+                "INSERT INTO draft_slot_identities (draft_id, initial_rank, tag, stfc_id, admiral_player_id) "
+                "VALUES (?, ?, ?, ?, ?) ON CONFLICT(draft_id, initial_rank) DO UPDATE SET "
+                "stfc_id = COALESCE(excluded.stfc_id, stfc_id), "
+                "admiral_player_id = COALESCE(excluded.admiral_player_id, admiral_player_id)",
+                (draft_id, init_rank, tag, stfc_id, admiral_pid),
+            )
+            if members:
+                conn.execute("DELETE FROM draft_slot_members WHERE draft_id = ? AND initial_rank = ?",
+                             (draft_id, init_rank))
+                conn.executemany(
+                    "INSERT OR IGNORE INTO draft_slot_members (draft_id, initial_rank, player_id) VALUES (?, ?, ?)",
+                    [(draft_id, init_rank, int(pid)) for pid in members],
+                )
+            if stfc_id is not None:
+                by_rank_id[init_rank] = stfc_id
+        row = conn.execute("SELECT initial_ranking FROM drafts WHERE id = ?", (draft_id,)).fetchone()
+        if row and row[0]:
+            init_list = json.loads(row[0])
+            changed = False
+            for item in init_list:
+                sid = by_rank_id.get(item.get("rank"))
+                if sid is not None and item.get("stfc_id") != sid:
+                    item["stfc_id"] = sid
+                    changed = True
+            if changed:
+                conn.execute("UPDATE drafts SET initial_ranking = ? WHERE id = ?",
+                             (json.dumps(init_list), draft_id))
+        return conn.execute(
+            "SELECT COUNT(*) FROM draft_slot_identities i WHERE i.draft_id = ? AND i.stfc_id IS NOT NULL AND EXISTS "
+            "(SELECT 1 FROM draft_slot_members m WHERE m.draft_id = i.draft_id AND m.initial_rank = i.initial_rank)",
+            (draft_id,)).fetchone()[0]
+
+
+def snapshot_complete(entry: dict) -> bool:
+    """Ein Snapshot-Rang ist vollständig, wenn stfc.pro-ID und Mitgliederliste da sind."""
+    return entry.get("stfc_id") is not None and bool(entry.get("members"))
+
+
+def draft_snapshot_sync(draft_id: int) -> Dict[int, dict]:
+    """Liest den Start-Snapshot eines Drafts: {initial_rank: {..., 'members': [player_id, ...]}}."""
+    with _conn() as conn:
+        out = {r["initial_rank"]: dict(r, members=[]) for r in _row(conn).execute(
+            "SELECT * FROM draft_slot_identities WHERE draft_id = ? ORDER BY initial_rank", (draft_id,))}
+        for init_rank, pid in conn.execute(
+            "SELECT initial_rank, player_id FROM draft_slot_members WHERE draft_id = ? "
+            "ORDER BY initial_rank, player_id", (draft_id,)
+        ):
+            if init_rank in out:
+                out[init_rank]["members"].append(pid)
+        return out
+
+
+def update_slot_identity_sync(draft_id: int, initial_rank: int, **fields) -> bool:
+    bad = set(fields) - SLOT_ID_FIELDS
+    if bad:
+        raise ValueError(bad)
+    if not fields:
+        return False
+    with _conn() as conn:
+        cur = conn.execute(
+            f"UPDATE draft_slot_identities SET {', '.join(f'{k} = ?' for k in fields)} "
+            "WHERE draft_id = ? AND initial_rank = ?",
+            (*fields.values(), draft_id, initial_rank),
+        )
+        return cur.rowcount == 1
+
+
+def create_merge_choice_sync(draft_id: int, keep_rank: int, drop_rank: int,
+                             keep_tag: str, drop_tag: str, deadline: float) -> Optional[int]:
+    """Legt eine 24-h-Fusions-Auswahlkarte atomar an (idempotent: None falls für dieses Paar schon 'pending')."""
+    with _conn() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        if conn.execute(
+            "SELECT 1 FROM draft_merge_choices WHERE draft_id = ? AND keep_rank = ? AND drop_rank = ? AND status = 'pending'",
+            (draft_id, keep_rank, drop_rank),
+        ).fetchone():
+            return None
+        return conn.execute(
+            "INSERT INTO draft_merge_choices (draft_id, keep_rank, drop_rank, keep_tag, drop_tag, deadline) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (draft_id, keep_rank, drop_rank, keep_tag, drop_tag, deadline),
+        ).lastrowid
+
+
+def get_merge_choice_sync(choice_id: int) -> Optional[dict]:
+    with _conn() as conn:
+        row = _row(conn).execute("SELECT * FROM draft_merge_choices WHERE id = ?", (choice_id,)).fetchone()
+        return dict(row) if row else None
+
+
+def pending_merge_choices_sync(draft_id: int) -> List[dict]:
+    with _conn() as conn:
+        return [dict(r) for r in _row(conn).execute(
+            "SELECT * FROM draft_merge_choices WHERE draft_id = ? AND status = 'pending' ORDER BY id", (draft_id,))]
+
+
+def due_merge_choices_sync(now: float) -> List[dict]:
+    with _conn() as conn:
+        return [dict(r) for r in _row(conn).execute(
+            "SELECT * FROM draft_merge_choices WHERE status = 'pending' AND deadline <= ? ORDER BY id", (now,))]
+
+
+def update_merge_choice_sync(choice_id: int, only_if: Optional[dict] = None, **fields) -> bool:
+    only_if = only_if or {}
+    if set(fields) - MERGE_CHOICE_FIELDS or set(only_if) - MERGE_CHOICE_FIELDS:
+        raise ValueError(fields)
+    with _conn() as conn:
+        cur = conn.execute(
+            f"UPDATE draft_merge_choices SET {', '.join(f'{k} = ?' for k in fields)} WHERE id = ?"
+            + "".join(f" AND {k} = ?" for k in only_if),
+            (*fields.values(), choice_id, *only_if.values()),
+        )
+        return cur.rowcount == 1
+
+
+upsert_alliance_identities = _async(upsert_alliance_identities_sync)
+alliance_id_map = _async(alliance_id_map_sync)
+all_alliance_identities = _async(all_alliance_identities_sync)
+current_tag_for = _async(current_tag_for_sync)
+update_alliance_identity = _async(update_alliance_identity_sync)
+upsert_pending_admiral_link = _async(upsert_pending_admiral_link_sync)
+pending_admiral_links = _async(pending_admiral_links_sync)
+touch_pending_admiral_ping = _async(touch_pending_admiral_ping_sync)
+delete_pending_admiral_link = _async(delete_pending_admiral_link_sync)
+add_roe_pending = _async(add_roe_pending_sync)
+get_roe_pending = _async(get_roe_pending_sync)
+pending_roe_tags = _async(pending_roe_tags_sync)
+pending_roe_rows = _async(pending_roe_rows_sync)
+update_roe_pending = _async(update_roe_pending_sync)
+delete_roe_pending = _async(delete_roe_pending_sync)
+get_alliance_identity = _async(get_alliance_identity_sync)
+sync_identity_applied = _async(sync_identity_applied_sync)
+tag_history = _async(tag_history_sync)
+rename_alliance = _async(rename_alliance_sync)
 create_draft = _async(create_draft_sync)
 get_draft = _async(get_draft_sync)
 current_draft = _async(current_draft_sync)
 latest_draft = _async(latest_draft_sync)
 running_drafts = _async(running_drafts_sync)
+pending_restart_drafts = _async(pending_restart_drafts_sync)
+create_restarted_draft = _async(create_restarted_draft_sync)
 due_drafts = _async(due_drafts_sync)
 qoda_reminders_due = _async(qoda_reminders_due_sync)
 update_draft = _async(update_draft_sync)
@@ -816,6 +1490,14 @@ update_amend = _async(update_amend_sync)
 apply_amend = _async(apply_amend_sync)
 update_slot = _async(update_slot_sync)
 swap_slots = _async(swap_slots_sync)
+save_draft_snapshot = _async(save_draft_snapshot_sync)
+draft_snapshot = _async(draft_snapshot_sync)
+update_slot_identity = _async(update_slot_identity_sync)
+create_merge_choice = _async(create_merge_choice_sync)
+get_merge_choice = _async(get_merge_choice_sync)
+pending_merge_choices = _async(pending_merge_choices_sync)
+due_merge_choices = _async(due_merge_choices_sync)
+update_merge_choice = _async(update_merge_choice_sync)
 
 
 # ----------------- Spiele (Paket 10): Stand und Punkte, keine Nachrichteninhalte -----------------
@@ -861,7 +1543,7 @@ PROPOSAL_FIELDS = {"title", "text", "options", "roe", "status", "edits", "histor
                    "queued_until", "vote_id", "note", "archive_id", "rule_change", "review",
                    "closed_at"}
 VOTE_FIELDS = {"status", "reminded", "message_id", "seats", "seat_changes", "result", "archive_id", "settings",
-               "closed_at", "reminder_id"}
+               "closed_at", "reminder_id", "draft_restart_id"}
 
 
 def _update(table: str, allowed: set, row_id: int, fields: dict):

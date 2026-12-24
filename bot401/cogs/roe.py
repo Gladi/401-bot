@@ -13,10 +13,12 @@ import logging
 from typing import Dict, Optional
 
 import discord
+from discord import app_commands
 from discord.ext import commands
 
 from bot401 import access, db, logs, settings as st, sheets
 from bot401.cogs.setup import _channel, admin_channel, forum_map
+from bot401.cogs.verify import is_admin
 from bot401.panels import HANDLERS, PanelButton
 from bot401.texts import lang_of, t, tl, tu
 from bot401.util import SafeView, plain
@@ -104,9 +106,18 @@ class PickView(SafeView):
         await self.cog.start(interaction, interaction.data["values"][0])
 
 
-class RoeCog(commands.Cog):
+@app_commands.guild_only()
+@app_commands.default_permissions(administrator=True)
+class RoeCog(commands.GroupCog, group_name="roe", group_description="RoE administration (admins)"):
     def __init__(self, bot: commands.Bot):
         self.bot = bot
+        super().__init__()
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.guild is None or not is_admin(interaction.user, await db.get_config(interaction.guild_id)):
+            await interaction.response.send_message(t("admin_only"), ephemeral=True)
+            return False
+        return True
 
     async def cog_load(self):
         HANDLERS["roe"] = self.open_form
@@ -167,6 +178,7 @@ class RoeCog(commands.Cog):
         if not await db.add_confirmation(guild.id, tag, user.id, label, comment):
             await interaction.followup.send(await self._already(guild, tag), ephemeral=True)
             return
+        await db.delete_roe_pending(guild.id, tag)
         config = await db.get_config(guild.id)
         forum, problem = await self.ensure_forum(guild, config, tag)
         card = await self._card(guild, config, tag, alliance, user, label, comment, forum)
@@ -221,6 +233,48 @@ class RoeCog(commands.Cog):
         except (discord.HTTPException, AttributeError) as exc:
             log.warning("RoE-Karte nicht postbar: %s", exc)
             return None
+
+    # ---------- Admin: (RoE pending) auflösen (R50 2d.2) ----------
+    @app_commands.command(name="pending", description="Resolve an alliance's (RoE pending) exception")
+    @app_commands.describe(tag="Alliance tag", action="Confirm RoE or end the proviso as unconfirmed")
+    @app_commands.choices(action=[
+        app_commands.Choice(name="Confirm RoE (clear proviso)", value="confirm"),
+        app_commands.Choice(name="End proviso (unconfirmed)", value="revoke"),
+    ])
+    async def pending_decide(self, interaction: discord.Interaction, tag: str, action: str):
+        guild, actor = interaction.guild, interaction.user
+        clean_tag = tag.strip().upper()
+        act = action.value if isinstance(action, app_commands.Choice) else str(action)
+        row = await db.get_roe_pending(guild.id, clean_tag)
+        if row is None:
+            await interaction.response.send_message(t("roe_pending_admin_none", tag=clean_tag), ephemeral=True)
+            return
+        await interaction.response.defer(ephemeral=True)
+        config = await db.get_config(guild.id)
+        await db.delete_roe_pending(guild.id, clean_tag)
+        if act == "confirm":
+            alliance = self.sheet.alliances.get(clean_tag) if self.sheet else None
+            label = f"Admin {actor.display_name}"
+            if await db.add_confirmation(guild.id, clean_tag, actor.id, label, "Confirmed by admin"):
+                forum, _problem = await self.ensure_forum(guild, config, clean_tag)
+                card = await self._card(guild, config, clean_tag, alliance, actor, label, "Confirmed by admin", forum)
+                await db.update_confirmation(guild.id, clean_tag, forum_id=forum.id if forum else None,
+                                             card_id=card.id if card else None)
+                if self.sheet:
+                    await self.sheet.queue_alliance_cells(clean_tag, {
+                        sheets.ALLIANCE_EXTRA[0]: dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d"),
+                        sheets.ALLIANCE_EXTRA[1]: f"{label} ({actor.id})"})
+            await self._log(guild, config, logs.embed(t("roe_pending_admin_confirmed_t"), logs.GREEN, [
+                (t("rlog_f_alliance"), f"[{clean_tag}]", True),
+                (t("rolelog_f_by"), actor.mention, True),
+            ], description=t("roe_pending_admin_confirmed_log", user=actor.mention, tag=clean_tag)))
+            await interaction.followup.send(t("roe_pending_admin_confirmed_reply", tag=clean_tag), ephemeral=True)
+        else:
+            await self._log(guild, config, logs.embed(t("roe_pending_admin_revoked_t"), logs.ORANGE, [
+                (t("rlog_f_alliance"), f"[{clean_tag}]", True),
+                (t("rolelog_f_by"), actor.mention, True),
+            ], description=t("roe_pending_admin_revoked_log", user=actor.mention, tag=clean_tag)))
+            await interaction.followup.send(t("roe_pending_admin_revoked_reply", tag=clean_tag), ephemeral=True)
 
     async def _log(self, guild: discord.Guild, config: Dict[str, str], entry: discord.Embed):
         """Nur Probleme (Forum nicht anlegbar) - in den Admin-Kanal."""

@@ -499,6 +499,8 @@ class LinkingCog(commands.Cog):
             await roles_cog.set_guest(guild, uid, guest, tag, actor)
         note = await rename.leader_roles(guild, config, tag or "–", [uid], actor) if rename else ""
         notes += [note] if note else []
+        if rename is not None and not guest:
+            await rename.resolve_pending_admiral_links(guild)
         if given and roles_cog is not None:            # Member dazu (ohne Hauptrang, kein Gast)
             await roles_cog.sync_member_role(guild, uid, tag or "–", actor)
         await self._log(guild, config, logs.embed(t("link_log_title"), logs.GREEN, [

@@ -32,7 +32,7 @@ from discord import app_commands
 from discord.ext import commands, tasks
 
 from bot401 import access, db, locks, logs, sheets, stfc, suggest, territory as tt
-from bot401.cogs.setup import _channel, admin_channel, forum_map
+from bot401.cogs.setup import _channel, _role, admin_channel, forum_map
 from bot401.cogs.verify import is_admin
 from bot401.texts import lang_of, t, tl, tu
 from bot401.util import SafeView, guarded, loop_safe
@@ -45,6 +45,16 @@ DISCUSSION = (("territory_discuss_en", "en"), ("territory_discuss_de", "de"))   
 NO_T1 = "no_t1"         # Slot-Status: automatisch übersprungen, weil kein freies T1 mehr da war
 QODA_CARDS = ("qoda_rules_msg", "qoda_history_msg")      # Config-Schlüssel der Karten im Qoda-Kanal, in Reihenfolge
 HOUR = 3600
+SNAPSHOT_PAUSE = 1.0    # Pause zwischen stfc.pro-Spielerabrufen beim Start-Snapshot (2c)
+HEALTH_CHECK_EVERY = 6 * HOUR    # Auflösungs-/Fusionserkennung während des Drafts alle 6 h (schont stfc.pro)
+HEALTH_PAUSE = 1.0               # Pause zwischen stfc.pro-Spielerabrufen bei Fusions-Scan (2c)
+DISSOLVE_AFTER = 24 * HOUR       # Auflösung erst nach >= 24 h und >= 2 Beobachtungen
+MERGE_CHOICE_AFTER = 24 * HOUR   # 24-h-Frist für Auswahlkarte wenn A und B beide gewählt haben
+MERGE_THRESHOLD = 0.60           # 60 % der Start-Mitglieder in anderer Allianz (Q4-B)
+MERGE_SHRINK_MAX = 5             # fehlend oder <= 5 Spieler -> Fusionskandidat
+# Schalter 1 (b3/b4): aus = Auflösungen und Fusionen nur erkennen und melden, nie automatisch ausführen (auch nicht
+# über Flush oder /draft resume). Geht mit Paket 4 an; aufgestaute Ereignisse werden dann vor der Ausführung frisch geprüft.
+AUTO_HEALTH_ACTIONS = False
 MAX_MESSAGE = 2000      # Discord: längste Nachricht
 
 
@@ -140,7 +150,7 @@ def qoda_history_lines(history: List[Tuple[str, str, str, List[str]]], draft: Op
 
 
 def correction(m: tt.TerritoryMap, entries: Dict[str, List[str]], slots: List[dict],
-               season: str) -> Tuple[Dict[str, List[str]], List[str], List[str]]:
+               season: str, allow_qoda_drop: bool = False) -> Tuple[Dict[str, List[str]], List[str], List[str]]:
     """Korrigierte Karte (territory.lol-Link) nach Abschluss -> (neue Gebiete je Kürzel, Fehler, Hinweise).
     Meist geben Allianzen etwas ab, damit die letzten Ränge noch Gebiete bekommen. Die Gebietsregeln gelten weiter
     (Fehler): fremde/fehlende Allianzen, doppelte Gebiete, Tola, je geänderter Allianz T1 + zusammenhängend +
@@ -179,7 +189,21 @@ def correction(m: tt.TerritoryMap, entries: Dict[str, List[str]], slots: List[di
         if len(tids) > limit:
             errors.append(t("draft_correct_count", tag=slot["tag"], n=len(tids), rank=slot["rank"], count=limit))
         others = set(seen) - set(tids)
-        problems = m.validate(tids, len(tids), others, slot["qoda"], qoda_a, strict=False)[0]
+        qoda_check = None if allow_qoda_drop else slot["qoda"]
+        problems = m.validate(tids, len(tids), others, qoda_check, qoda_a, strict=False)[0]
+        if allow_qoda_drop and slot["qoda"] in ("A", "B"):
+            chosen, old_set = set(tids), set(picks_of(slot))
+            gained = chosen - old_set
+            q_tid, n_tid = m.tid("Qoda"), m.tid(tt.QODA_B_FIXED)
+            pair = {m.tid(x) for x in tt.QODA_A_SECOND}
+            if slot["qoda"] == "A":
+                if n_tid and n_tid in gained:
+                    problems.append(f"{tt.QODA_B_FIXED} is reserved for Alliance B (rule 3.5.3).")
+                if len(chosen & pair) > 1 and (gained & pair):
+                    problems.append("Alliance A (rule 3.5.2): take at most one of Framtid or Duportas.")
+            elif slot["qoda"] == "B":
+                if q_tid and q_tid in gained:
+                    problems.append("Qoda is reserved for Alliance A (rule 3.5.2).")
         errors += [f"[{slot['tag']}] {e}" for e in problems]
     stranded = m.isolated(set(seen))
     if stranded:
@@ -358,6 +382,28 @@ class AmendButton(discord.ui.DynamicItem[discord.ui.Button], template=r"b401:ame
                else cog.amend_cancel(interaction, self.amend_id))
 
 
+class MergeChoiceButton(discord.ui.DynamicItem[discord.ui.Button], template=r"b401:merge:(?P<pick>a|b):(?P<id>\d+)"):
+    """24-h-Auswahlkarte bei Fusion zweier bereits gewählter Allianzen (A's vs. B's Gebiete)."""
+
+    def __init__(self, pick: str, choice_id: int, tag: str = ""):
+        label = t("draft_merge_btn_keep", tag=tag)[:80] if tag else ("Keep A" if pick == "a" else "Keep B")
+        super().__init__(discord.ui.Button(
+            label=label, emoji="🗺️",
+            style=discord.ButtonStyle.primary if pick == "a" else discord.ButtonStyle.secondary,
+            custom_id=f"b401:merge:{pick}:{choice_id}",
+        ))
+        self.pick, self.choice_id = pick, choice_id
+
+    @classmethod
+    async def from_custom_id(cls, interaction: discord.Interaction, item: discord.ui.Button, match):
+        return cls(match["pick"], int(match["id"]))
+
+    @guarded
+    async def callback(self, interaction: discord.Interaction):
+        cog = interaction.client.get_cog("DraftCog")
+        await cog.merge_choice_click(interaction, self.choice_id, self.pick)
+
+
 class SubmitModal(discord.ui.Modal):
     def __init__(self, cog: "DraftCog", draft_id: int, rank: int, tag: str, count: int, lang: str = "en"):
         super().__init__(title=tl(lang, "draft_modal_title", tag=tag)[:45], timeout=900)
@@ -474,16 +520,76 @@ class CorrectView(SafeView):
         await self.cog.apply_correction(interaction, self.draft_id, self.new)
 
 
+RESTART_VOTE_DEFAULT_DURATION = 86400   # 24 h vorausgefüllt (im Modal änderbar)
+
+
+class RestartVoteModal(discord.ui.Modal):
+    """Vorausgefülltes Formular für 'Ask the Senate' (max. 5 Discord-Komponenten: Options entfallen, weil Yes/No fest)."""
+
+    def __init__(self, cog: "DraftCog", draft_id: int, new: Dict[str, List[str]], isolates: List[str],
+                 qoda_drops: Dict[str, str], season: str = "", diff: List[str] = ()):
+        from bot401.cogs.votes import DURATIONS, duration_text
+        super().__init__(title=t("draft_restart_modal_title")[:45], timeout=1800)
+        self.cog, self.draft_id, self.new, self.isolates = cog, draft_id, new, list(isolates)
+        reason_key = "draft_restart_reason_all" if "all" in qoda_drops.values() else "draft_restart_reason_qoda"
+        default_title = t("draft_restart_default_title", season=season or "?")[:100]
+        default_text = t("draft_restart_default_text", season=season or "?",
+                         changes="\n".join(f"- {c}" for c in diff) or "–")[:3000]
+        self.vote_title = discord.ui.TextInput(max_length=100, default=default_title)
+        self.vote_text = discord.ui.TextInput(style=discord.TextStyle.paragraph, max_length=3000, default=default_text)
+        self.reason = discord.ui.TextInput(max_length=200, default=t(reason_key)[:200])
+        self.duration = discord.ui.Select(options=[
+            discord.SelectOption(label=duration_text(d), value=str(d), default=d == RESTART_VOTE_DEFAULT_DURATION)
+            for d in DURATIONS])
+        self.mode_quorum = discord.ui.Select(options=[
+            discord.SelectOption(label=t("draft_restart_opt_secret_q")[:100], value="secret:1", default=True),
+            discord.SelectOption(label=t("draft_restart_opt_secret_noq")[:100], value="secret:0"),
+            discord.SelectOption(label=t("draft_restart_opt_open_q")[:100], value="open:1"),
+            discord.SelectOption(label=t("draft_restart_opt_open_noq")[:100], value="open:0"),
+        ])
+        self.add_item(discord.ui.Label(text=t("vote_f_title")[:45], component=self.vote_title))
+        self.add_item(discord.ui.Label(text=t("vote_f_text")[:45], component=self.vote_text))
+        self.add_item(discord.ui.Label(text=t("draft_restart_f_reason")[:45],
+                                       description=t("draft_restart_f_reason_desc")[:100], component=self.reason))
+        self.add_item(discord.ui.Label(text=t("vote_f_duration")[:45],
+                                       description=t("vote_f_duration_desc")[:100], component=self.duration))
+        self.add_item(discord.ui.Label(text=t("draft_restart_f_mode")[:45],
+                                       description=t("draft_restart_f_mode_desc")[:100], component=self.mode_quorum))
+
+    async def on_submit(self, interaction: discord.Interaction):
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        duration = int(self.duration.values[0]) if self.duration.values else RESTART_VOTE_DEFAULT_DURATION
+        raw_mode = self.mode_quorum.values[0] if self.mode_quorum.values else "secret:1"
+        mode, q_flag = raw_mode.split(":", 1) if ":" in raw_mode else ("secret", "1")
+        await self.cog.ask_senate_restart(
+            interaction, self.draft_id, self.new, self.isolates,
+            " ".join(self.vote_title.value.split()), self.vote_text.value.strip(),
+            " ".join(self.reason.value.split()), duration, q_flag == "1", mode=mode,
+        )
+
+    async def on_error(self, interaction: discord.Interaction, error: Exception):
+        log.exception("Senats-Neustart-Formular fehlgeschlagen", exc_info=error)
+        send = interaction.followup.send if interaction.response.is_done() else interaction.response.send_message
+        await send(tu(interaction, "error"), ephemeral=True)
+
+
 class AmendView(SafeView):
-    """Vorschau für /draft amend - erst nach "Post for agreement" kommt die Änderung in den Draft-Kanal."""
+    """Vorschau für /draft amend - bei Qoda-Abgabe zwei Wege: 'Post anyway' oder 'Ask the Senate'."""
 
     def __init__(self, cog: "DraftCog", user_id: int, draft_id: int, new: Dict[str, List[str]],
-                 isolates: List[str] = ()):
+                 isolates: List[str] = (), qoda_drops: Optional[Dict[str, str]] = None,
+                 season: str = "", diff: List[str] = ()):
         super().__init__(timeout=900)
         self.cog, self.user_id, self.draft_id, self.new = cog, user_id, draft_id, new
         self.isolates = list(isolates)
-        if self.isolates:                      # schließt ein T1 ein: bewusst bestätigen (Nutzer 2026-12-21)
+        self.qoda_drops = dict(qoda_drops or {})
+        self.season, self.diff = season, list(diff)
+        if self.isolates or self.qoda_drops:
             self.go.label, self.go.style = "Post anyway", discord.ButtonStyle.danger
+        if not self.qoda_drops:
+            self.remove_item(self.ask_senate)
+        else:
+            self.ask_senate.label = t("draft_amend_ask_senate")[:80]
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         return await still_admin(interaction, self.user_id)
@@ -494,19 +600,144 @@ class AmendView(SafeView):
         self.stop()
         await self.cog.post_amend(interaction, self.draft_id, self.new, self.isolates)
 
+    @discord.ui.button(label="Ask the Senate", emoji="🏛️", style=discord.ButtonStyle.primary)
+    async def ask_senate(self, interaction: discord.Interaction, button: discord.ui.Button):
+        self.stop()
+        await interaction.response.send_modal(
+            RestartVoteModal(self.cog, self.draft_id, self.new, self.isolates, self.qoda_drops,
+                             season=self.season, diff=self.diff))
+
 
 def amend_check(m: tt.TerritoryMap, entries: Dict[str, List[str]], slots: List[dict],
                 season: str) -> Tuple[Dict[str, List[str]], List[str], List[str]]:
     """Wie correction(), aber während der Wahl: nur bestätigte Wahlen dürfen sich ändern; wer noch nicht gewählt
-    hat, bekommt über eine Änderung keine Gebiete. Eine Allianz darf alles abgeben (0 Gebiete) - das ist nur eine
-    Warnung, siehe DraftCog.amend_warnings (Nutzer 2026-12-21). -> (neue Gebiete der geänderten Allianzen, Fehler,
-    Hinweise)"""
-    new, errors, hints = correction(m, entries, slots, season)
+    hat, bekommt über eine Änderung keine Gebiete. Qoda-Abgaben (teilweise oder ganz) sind keine harte Sperre,
+    sondern lösen Warnungen / Zwei-Wege-Vorschau aus. -> (neue Gebiete der geänderten Allianzen, Fehler, Hinweise)"""
+    new, errors, hints = correction(m, entries, slots, season, allow_qoda_drop=True)
     for slot in slots:
         if slot["status"] != "done" and set(new.get(slot["tag"], [])) != set(picks_of(slot)):
             errors.append(t("draft_amend_not_picked", tag=slot["tag"]))
     changed = {s["tag"]: new.get(s["tag"], []) for s in slots if set(new.get(s["tag"], [])) != set(picks_of(s))}
     return changed, errors, hints
+
+
+def prune_ranking_by_id(entries: List[Tuple[str, Optional[int]]], live_by_id: Dict[int, str],
+                        live_tags: Iterable[str]
+                        ) -> Tuple[List[Tuple[int, str, int]], List[str], List[Tuple[str, str]], List[dict]]:
+    """ID-basierte Ranking-Prüfung (2b): vergleicht primär über stfc.pro-Allianz-ID (Umbenennungen bleiben erhalten!),
+    nur ohne bekannte ID als Fallback über Tag. Aufgelöste Allianzen fallen weg, übrige rücken auf (count_for_rank),
+    Rang 18 bleibt frei. -> (slots, dropped_tags, renamed_pairs, initial_ranking_entries)."""
+    live_tag_set = set(live_tags)
+    kept: List[Tuple[str, Optional[int]]] = []
+    dropped: List[str] = []
+    renamed: List[Tuple[str, str]] = []
+    for tag, stfc_id in entries:
+        if stfc_id is not None:
+            cur_tag = live_by_id.get(stfc_id)
+            if cur_tag is not None:
+                if cur_tag != tag:
+                    renamed.append((tag, cur_tag))
+                kept.append((cur_tag, stfc_id))
+            else:
+                dropped.append(tag)
+        elif tag in live_tag_set:
+            kept.append((tag, None))
+        else:
+            dropped.append(tag)
+    slots: List[Tuple[int, str, int]] = []
+    initial: List[dict] = []
+    for rank, (tag, stfc_id) in enumerate(kept, start=1):
+        count = tt.count_for_rank(rank)
+        if count:
+            slots.append((rank, tag, count))
+            initial.append({"rank": rank, "tag": tag, "stfc_id": stfc_id})
+    return slots, dropped, renamed, initial
+
+
+def detect_merges(snapshots: Dict[int, dict], live_by_id: Dict[int, stfc.AllianceInfo],
+                  live_rosters: Dict[int, Set[int]], threshold: float = MERGE_THRESHOLD,
+                  only_ranks: Optional[Set[int]] = None) -> List[dict]:
+    """Reine Fusions-Erkennung (60-%-Schwelle):
+    - Fall B -> A: fehlende oder auf <= MERGE_SHRINK_MAX Spieler geschrumpfte Draft-Allianz B mit >= threshold
+      ihrer Start-Mitglieder in einer anderen Draft-Allianz A.
+    - Fall A + B -> C: >= 2 solcher Draft-Allianzen mit jeweils >= threshold ihrer Start-Mitglieder in einer
+      neuen (nicht im Draft stehenden) Allianz C."""
+    draft_ids = {s["stfc_id"]: r for r, s in snapshots.items() if s.get("stfc_id") is not None}
+    shrunk = []
+    for rank, s in sorted(snapshots.items()):
+        if only_ranks is not None and rank not in only_ranks:
+            continue
+        sid, members = s.get("stfc_id"), set(s.get("members") or ())
+        if sid is None or not members:
+            continue
+        info = live_by_id.get(sid)
+        if info is None or int(getattr(info, "players", 0) or 0) <= MERGE_SHRINK_MAX:
+            shrunk.append((rank, s, members))
+    events: List[dict] = []
+    new_hits: Dict[int, List[Tuple[int, str, float]]] = {}
+    for src_rank, src, src_members in shrunk:
+        best_draft = None
+        for dst_rank, dst in sorted(snapshots.items()):
+            if dst_rank == src_rank:
+                continue
+            dst_id = dst.get("stfc_id")
+            dst_members = live_rosters.get(dst_id) if dst_id is not None else None
+            if not dst_members:
+                continue
+            ratio = len(src_members & dst_members) / len(src_members)
+            if ratio >= threshold and (best_draft is None or ratio > best_draft[2]):
+                best_draft = (dst_rank, dst, ratio)
+        if best_draft is not None:
+            dst_rank, dst, ratio = best_draft
+            dst_info = live_by_id.get(dst["stfc_id"])
+            events.append({
+                "kind": "into_draft", "src_rank": src_rank, "src_tag": src["tag"],
+                "dst_rank": dst_rank, "dst_tag": dst_info.tag if dst_info else dst["tag"], "ratio": ratio,
+            })
+            continue
+        for cand_id, cand_members in live_rosters.items():
+            if cand_id in draft_ids or not cand_members:
+                continue
+            ratio = len(src_members & cand_members) / len(src_members)
+            if ratio >= threshold:
+                new_hits.setdefault(cand_id, []).append((src_rank, src["tag"], ratio))
+    for cand_id, sources in sorted(new_hits.items()):
+        if len(sources) >= 2 and cand_id in live_by_id:
+            events.append({
+                "kind": "into_new", "target_id": cand_id, "target_tag": live_by_id[cand_id].tag,
+                "sources": sources,
+            })
+    return events
+
+
+def qoda_dropped(m: Optional[tt.TerritoryMap], slots: List[dict], new: Dict[str, List[str]],
+                 draft: Optional[dict] = None) -> Dict[str, str]:
+    """Prüft für geänderte Qoda-Allianzen, ob sie alle Gebiete ('all') oder mindestens ein Qoda-Pflichtgebiet
+    ('qoda': Qoda, Framtid/Duportas, Nujord) abgeben. -> {tag: 'all' | 'qoda'}"""
+    if m is None:
+        return {}
+    by_tag = {s["tag"]: s for s in slots}
+    second = {tid for tid, ter in m.territories.items() if ter.name in tt.QODA_A_SECOND}
+    nujord = {tid for tid, ter in m.territories.items() if ter.name == tt.QODA_B_FIXED}
+    qoda_a_set = {tt.QODA_ID} | second
+    qoda_b_set = nujord | second
+    active_holders = set(holders(draft)) if draft else set()
+    out: Dict[str, str] = {}
+    for tag, tids in new.items():
+        slot = by_tag.get(tag)
+        if slot is None:
+            continue
+        role = slot.get("qoda")
+        if role not in ("A", "B") and tag not in active_holders:
+            continue
+        old, cur = set(picks_of(slot)), set(tids)
+        if old and not cur:
+            out[tag] = "all"
+            continue
+        watched = qoda_a_set if role == "A" else qoda_b_set if role == "B" else (qoda_a_set | qoda_b_set)
+        if (old - cur) & watched:
+            out[tag] = "qoda"
+    return out
 
 
 def amend_isolates(m: tt.TerritoryMap, slots: List[dict], new: Dict[str, List[str]]) -> List[str]:
@@ -533,10 +764,13 @@ class DraftCog(commands.GroupCog, group_name="draft", group_description="Territo
         self.search = asyncio.Semaphore(2)            # Vorschläge rechnen höchstens zwei gleichzeitig
         self._fill_before: dict = {}                  # can_fill vor dem aktuellen Zug (To-do 34)
         self.launching: set = set()                   # Drafts, deren Start gerade in diesem Prozess läuft
+        self._restart_tasks: set = set()              # Hintergrund-Tasks für Senats-Neustarts (2d)
+        self._restart_vote_ids: set = set()           # Dedup laufender Neustart-Tasks je vote_id (2d)
+        self._health_at: Dict[int, float] = {}        # letzter Auflösungs-/Fusions-Check je Guild (b2)
         super().__init__()
 
     async def cog_load(self):
-        self.bot.add_dynamic_items(SubmitButton, SuggestButton, QodaButton, AmendButton)
+        self.bot.add_dynamic_items(SubmitButton, SuggestButton, QodaButton, AmendButton, MergeChoiceButton)
         self.deadlines.start()
         if self.map is None:
             self.map = tt.load_cache()
@@ -545,6 +779,8 @@ class DraftCog(commands.GroupCog, group_name="draft", group_description="Territo
 
     async def cog_unload(self):
         self.deadlines.cancel()
+        for task in list(self._restart_tasks):
+            task.cancel()
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         if not is_admin(interaction.user, await db.get_config(interaction.guild_id)):
@@ -634,7 +870,13 @@ class DraftCog(commands.GroupCog, group_name="draft", group_description="Territo
                 content, embed = build(lang)
                 if embed is not None:
                     first = (embed.description or "").strip().splitlines()[:1]
-                    text = "\n".join([f"**{embed.title}**"] + first) if embed.title else "\n".join(first)
+                    parts = ([f"**{embed.title}**"] if embed.title else []) + first
+                    warn_names = {tl(lang, "draft_short_title"), tl(lang, "draft_isolates_title"),
+                                  tl(lang, "draft_correct_warnings")}
+                    for f in embed.fields:
+                        if f.name in warn_names and f.value:
+                            parts.append(f"{f.name}: {f.value}")
+                    text = "\n".join(parts)
                 else:
                     text = content or ""
                 await target.send(tl(lang, "draft_notice", text=_fit(text.strip(), 1700), link=link),
@@ -723,11 +965,17 @@ class DraftCog(commands.GroupCog, group_name="draft", group_description="Territo
                                                user=interaction.user.mention))
 
     async def write_ranking(self, guild: discord.Guild) -> Optional[List[List[str]]]:
-        """Rangliste nach Stärke auf stfc.pro (nur Allianzen mit RoE-Forum) ins Blatt Territory Draft. None: stfc.pro
-        nicht erreichbar."""
+        """Rangliste nach Stärke auf stfc.pro (nur Allianzen mit RoE-Forum) ins Blatt Territory Draft und
+        stfc.pro-Allianz-IDs in die Bot-DB (alliance_identities). None: stfc.pro nicht erreichbar."""
         alliances = await self.bot.get_cog("RenameCog").pro.alliances()
         if alliances is None:
             return None
+        id_items = [
+            (a.alliance_id, a.tag, a.name if isinstance(getattr(a, "name", None), str) else a.tag)
+            for a in alliances.values() if isinstance(getattr(a, "alliance_id", None), int)
+        ]
+        if id_items:
+            await db.upsert_alliance_identities(id_items)
         eligible = set(forum_map(guild, await db.get_config(guild.id)))
         rows = []
         for info in sorted(alliances.values(), key=lambda a: -a.power):
@@ -788,12 +1036,706 @@ class DraftCog(commands.GroupCog, group_name="draft", group_description="Territo
             await interaction.followup.send(t("draft_no_map"), ephemeral=True)
             return
         tags = [tag for _rank, tag in ranking]
-        a, b = sheets.qoda_proposal(history, tags)
-        slots = [(rank, tag, tt.count_for_rank(rank)) for rank, tag in ranking if tt.count_for_rank(rank)]
-        picks = {tag for _rank, tag, _count in slots}
-        plan = dict(timing, season=season, slots=slots, a=a if a in picks else None, b=b if b in picks else None)
+        slots, dropped, renamed, initial = await self.check_ranking_live([(tag, None) for tag in tags])
+        kept_tags = [tag for _r, tag, _c in slots]
+        a, b = sheets.qoda_proposal(history, kept_tags)
+        picks = set(kept_tags)
+        plan = dict(timing, season=season, slots=slots, dropped=dropped, renamed=renamed,
+                    initial_ranking=initial, a=a if a in picks else None, b=b if b in picks else None)
         await interaction.followup.send(self.preview_text(plan), view=StartView(self, interaction.user.id, plan),
                                         ephemeral=True)
+
+    async def check_ranking_live(self, entries: List[Tuple[str, Optional[int]]]
+                                 ) -> Tuple[List[Tuple[int, str, int]], List[str], List[Tuple[str, str]], List[dict]]:
+        """Prüft eine Rangliste vor dem (Neu-)Start gegen stfc.pro primär über stfc.pro-Allianz-ID (2b):
+        umbenannte Allianzen bleiben erhalten, aufgelöste fallen weg, übrige rücken auf (count_for_rank),
+        Rang 18 bleibt frei. Bei stfc.pro-Ausfall oder < 50 % Treffern bleibt die Rangliste unverändert."""
+        id_map = await db.alliance_id_map()
+        resolved = [(tag, sid if sid is not None else id_map.get(tag)) for tag, sid in entries]
+        base_slots = [(r, tag, tt.count_for_rank(r)) for r, (tag, _sid) in enumerate(resolved, start=1)
+                      if tt.count_for_rank(r)]
+        base_init = [{"rank": r, "tag": tag, "stfc_id": sid}
+                     for r, (tag, sid) in enumerate(resolved, start=1) if tt.count_for_rank(r)]
+        rename_cog = self.bot.get_cog("RenameCog")
+        if not resolved or rename_cog is None or getattr(rename_cog, "pro", None) is None:
+            return base_slots, [], [], base_init
+        try:
+            found = await rename_cog.pro.alliances(stale_ok=False)
+        except Exception:  # noqa: BLE001 - bei stfc.pro-Ausfall Rangliste unverändert lassen
+            return base_slots, [], [], base_init
+        if not found:
+            return base_slots, [], [], base_init
+        live_by_id = {a.alliance_id: a.tag for a in found.values()
+                      if isinstance(getattr(a, "alliance_id", None), int)}
+        live_tag_to_id = {tag: aid for aid, tag in live_by_id.items()}
+        id_items = [(a.alliance_id, a.tag, a.name if isinstance(getattr(a, "name", None), str) else a.tag)
+                    for a in found.values() if isinstance(getattr(a, "alliance_id", None), int)]
+        if id_items:
+            await db.upsert_alliance_identities(id_items)
+        seen_count = sum(1 for tag, sid in resolved
+                         if (sid is not None and sid in live_by_id) or (sid is None and tag in found))
+        if seen_count * 2 < len(resolved):
+            return base_slots, [], [], base_init
+        slots, dropped, renamed, initial = prune_ranking_by_id(resolved, live_by_id, found.keys())
+        if not slots:
+            return base_slots, [], [], base_init
+        for item in initial:
+            if item["stfc_id"] is None:
+                item["stfc_id"] = live_tag_to_id.get(item["tag"])
+        return slots, dropped, renamed, initial
+
+    async def capture_snapshot(self, guild: discord.Guild, draft_id: int, only_missing: bool = False) -> int:
+        """Speichert beim Draft-Start je initial_rank die stfc.pro-Allianz-ID und Spieler-IDs der Mitglieder
+        in der Bot-DB (nicht im Sheet). Fällt stfc.pro aus, liefert die Funktion 0 und blockiert nicht."""
+        rename_cog = self.bot.get_cog("RenameCog")
+        if rename_cog is None or getattr(rename_cog, "pro", None) is None:
+            return 0
+        try:
+            alliances = await rename_cog.pro.alliances(stale_ok=False)
+        except Exception:  # noqa: BLE001
+            return 0
+        if not alliances:
+            return 0
+        by_id = {a.alliance_id: a for a in alliances.values() if isinstance(getattr(a, "alliance_id", None), int)}
+        id_items = [(a.alliance_id, a.tag, a.name if isinstance(getattr(a, "name", None), str) else a.tag)
+                    for a in by_id.values()]
+        if id_items:
+            await db.upsert_alliance_identities(id_items)
+        draft = await db.get_draft(draft_id)
+        init_list = json.loads(draft["initial_ranking"]) if draft and draft.get("initial_ranking") else [
+            {"rank": s["rank"], "tag": s["tag"], "stfc_id": None} for s in await db.draft_slots(draft_id)
+        ]
+        entries: List[Tuple[int, str, Optional[int], Optional[int], List[int]]] = []
+        fetched_any = False
+        have = await db.draft_snapshot(draft_id) if only_missing else {}
+        for item in init_list:
+            init_rank, tag, sid = int(item["rank"]), item["tag"], item.get("stfc_id")
+            if only_missing and init_rank in have and db.snapshot_complete(have[init_rank]):
+                continue
+            if sid is None and have.get(init_rank, {}).get("stfc_id") is not None:
+                sid = have[init_rank]["stfc_id"]
+            info = by_id.get(sid) if sid is not None else alliances.get(tag)
+            if info is None or not isinstance(getattr(info, "alliance_id", None), int):
+                entries.append((init_rank, tag, sid, None, []))
+                continue
+            if fetched_any and SNAPSHOT_PAUSE > 0:
+                await asyncio.sleep(SNAPSHOT_PAUSE)
+            fetched_any = True
+            try:
+                players = await rename_cog.pro.players(info.alliance_id, max_age=3600, stale_ok=False)
+            except Exception:  # noqa: BLE001
+                players = None
+            member_ids = sorted(players.keys()) if players else []
+            admiral = next((p.player_id for p in (players or {}).values() if p.rank.casefold() == "admiral"), None)
+            entries.append((init_rank, tag, info.alliance_id, admiral, member_ids))
+        if not entries:
+            return sum(1 for e in have.values() if db.snapshot_complete(e))
+        return await db.save_draft_snapshot(draft_id, entries)
+
+    async def handle_qoda_alliance_lost(self, guild: discord.Guild, draft: dict, slot: dict, reason: str) -> bool:
+        """Offene Nutzer-Entscheidung: Was passiert, wenn eine wegfallende/fusionierende Allianz Qoda A oder B ist?
+        Eigene klar benannte Funktion; Standard (konservativ): Admin-Log und kein automatischer Eingriff (False)."""
+        await self._admin(guild, t("draft_log_qoda_lost_manual", tag=slot["tag"], reason=reason))
+        return False
+
+    async def _on_dissolved_detected(self, guild: discord.Guild, draft: dict, init_rank: int):
+        """Phase 2 (b3): löst eine erkannte aufgelöste Allianz im laufenden Draft automatisch auf."""
+        await self.apply_dissolution(guild, draft["id"], init_rank)
+
+    async def apply_dissolution(self, guild: discord.Guild, draft_id: int, init_rank: int) -> bool:
+        """Automatische Auflösung in einem laufenden Draft ('running' only, kein Aufrücken):
+        sichert prev_status/prev_picks, setzt Slot auf 'dissolved', gibt Gebiete frei, schließt offene Amends."""
+        closed_amends: List[dict] = []
+        active_slot = None
+        freed_picks: List[str] = []
+        tag = ""
+        slot_rank = 0
+        prev_status = ""
+        qoda_slot = None
+        if not AUTO_HEALTH_ACTIONS:
+            return False
+        async with self.lock:
+            draft = await db.get_draft(draft_id)
+            if draft is None or draft["status"] != "running":
+                return False
+            snap = (await db.draft_snapshot(draft_id)).get(init_rank)
+            if snap is None:
+                return False
+            slots = await db.draft_slots(draft_id)
+            slot = next((s for s in slots if s["tag"] == snap["tag"]), None)
+            if slot is None or slot["status"] not in ("waiting", "active", "done"):
+                return False
+            if slot["tag"] in (draft.get("qoda_a"), draft.get("qoda_b")):
+                qoda_slot = slot
+            else:
+                tag, slot_rank, prev_status = slot["tag"], slot["rank"], slot["status"]
+                freed_picks = picks_of(slot) if prev_status == "done" else []
+                await db.update_slot_identity(draft_id, init_rank, prev_status=prev_status,
+                                              prev_picks=slot["picks"] or "[]", action_applied_at=time.time())
+                await db.update_slot(draft_id, slot_rank, status="dissolved", picks="[]",
+                                     deadline=None, remind_at=None)
+                closed_amends = await self._cancel_pending_amends(draft_id)
+                if prev_status == "active":
+                    active_slot = slot
+        if qoda_slot is not None:
+            await db.update_slot_identity(draft_id, init_rank, action_applied_at=time.time())
+            return await self.handle_qoda_alliance_lost(guild, draft, qoda_slot, "dissolved")
+
+        await self._finish_cancelled_amends(guild, draft_id, closed_amends, "draft_amend_reason_dissolved")
+        if active_slot is not None:
+            await self._close_turn_message(guild, active_slot)
+        fresh_slots = await db.draft_slots(draft_id)
+        if freed_picks and self.map is not None:
+            names = self.map.names(freed_picks)
+            await self.post(guild, lambda lang: (tl(lang, "draft_dissolved_freed", tag=tag, rank=slot_rank,
+                                                    names=names), None),
+                            image=await self.image(fresh_slots, title=f"Season {draft['season']}"))
+        else:
+            await self.say(guild, "draft_dissolved_skipped", tag=tag, rank=slot_rank)
+        await self.write_sheet(draft_id)
+        await self._admin(guild, t("draft_log_dissolved_applied", tag=tag, rank=slot_rank, prev=prev_status))
+        if prev_status == "active":
+            await self.next_turn(guild, draft_id)
+        return True
+
+    @app_commands.command(name="restore", description="Undo an automatic dissolution (false alarm) if no territories conflict")
+    @app_commands.describe(tag="Alliance tag to restore")
+    async def restore(self, interaction: discord.Interaction, tag: str):
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        guild = interaction.guild
+        want = tag.strip().strip("[]").upper()
+        need_turn = False
+        restored_status = ""
+        restored_rank = 0
+        restored_tag = ""
+        async with self.lock:
+            draft = await db.current_draft(guild.id)
+            if draft is None or draft["status"] not in ("running", "paused"):
+                await interaction.followup.send(t("draft_restore_not_running"), ephemeral=True)
+                return
+            slots = await db.draft_slots(draft["id"])
+            slot = next((s for s in slots if s["tag"].upper() == want and s["status"] in ("dissolved", "merged")), None)
+            if slot is None:
+                await interaction.followup.send(t("draft_restore_not_found", tag=want), ephemeral=True)
+                return
+            snaps = await db.draft_snapshot(draft["id"])
+            snap_entry = next(((r, s) for r, s in snaps.items() if s["tag"].upper() == want), None)
+            prev_status = (snap_entry[1].get("prev_status") if snap_entry else None) or "waiting"
+            prev_picks = json.loads((snap_entry[1].get("prev_picks") if snap_entry else None) or "[]")
+            if prev_status == "done" and prev_picks:
+                conflicts = sorted(set(prev_picks) & taken_by(slots))
+                if conflicts:
+                    names = self.map.names(conflicts) if self.map is not None else ", ".join(conflicts)
+                    await interaction.followup.send(t("draft_restore_conflict", tag=slot["tag"], names=names),
+                                                    ephemeral=True)
+                    return
+                restored_status = "done"
+                await db.update_slot(draft["id"], slot["rank"], status="done", picks=json.dumps(prev_picks))
+            else:
+                restored_status = "waiting"
+                await db.update_slot(draft["id"], slot["rank"], status="waiting", picks="[]")
+                need_turn = draft["status"] == "running" and not any(s["status"] == "active" for s in slots)
+            if snap_entry is not None:
+                await db.update_slot_identity(draft["id"], snap_entry[0], prev_status=None, prev_picks=None,
+                                              missing_since=None, missing_obs=0, dissolve_alerted_at=None,
+                                              merge_alerted_tag=None, merge_event_json=None, action_applied_at=None,
+                                              present_since=None, present_obs=0, restore_hint_at=None)
+            restored_rank, restored_tag = slot["rank"], slot["tag"]
+        await self.write_sheet(draft["id"])
+        await self._admin(guild, t("draft_log_restored", user=interaction.user.mention, tag=restored_tag,
+                                   rank=restored_rank, status=restored_status))
+        await interaction.followup.send(
+            t("draft_restore_done", tag=restored_tag, rank=restored_rank, status=restored_status), ephemeral=True)
+        if need_turn:
+            await self.next_turn(guild, draft["id"])
+
+    async def _on_merge_detected(self, guild: discord.Guild, draft: dict, event: dict):
+        """Phase 2 (b4): handelt bei erkannter Fusion im laufenden Draft (B -> A sowie A + B -> C)."""
+        if event["kind"] == "into_draft":
+            await self.apply_merge(guild, draft["id"], keep_init_rank=event["dst_rank"],
+                                   drop_init_rank=event["src_rank"])
+        elif event["kind"] == "into_new":
+            sources = sorted(event["sources"], key=lambda x: x[0])   # kleinster Rang = ranghöchste Allianz (A)
+            if len(sources) < 2:
+                return
+            keep_rank = sources[0][0]
+            for idx, (drop_rank, _drop_tag, _ratio) in enumerate(sources[1:]):
+                await self.apply_merge(
+                    guild, draft["id"], keep_init_rank=keep_rank, drop_init_rank=drop_rank,
+                    new_tag=event["target_tag"] if idx == 0 else None,
+                    new_stfc_id=event["target_id"] if idx == 0 else None,
+                )
+
+    async def _cancel_pending_merges(self, draft_id: int) -> List[dict]:
+        """Unter self.lock: alle offenen Fusions-Auswahlkarten dieses Drafts schließen."""
+        closed = []
+        for ch in await db.pending_merge_choices(draft_id):
+            if await db.update_merge_choice(ch["id"], only_if={"status": "pending"},
+                                            status="cancelled", decided_at=time.time()):
+                fresh = await db.get_merge_choice(ch["id"])
+                if fresh is not None:
+                    closed.append(fresh)
+        return closed
+
+    async def _close_merge_cards(self, guild: discord.Guild, choices: List[dict]):
+        if not choices:
+            return
+        channel = _channel(guild, await db.get_config(guild.id), "territory")
+        if channel is None:
+            return
+        for ch in choices:
+            if ch.get("message_id"):
+                try:
+                    await channel.get_partial_message(ch["message_id"]).edit(view=None)
+                except discord.HTTPException:
+                    pass
+
+    async def _post_merge_choice_card(self, guild: discord.Guild, draft: dict, choice: dict):
+        """Postet die 24-h-Auswahlkarte im Draft-Kanal (Ping an Admiral + Territory von A) und speichert message_id."""
+        slots = await db.draft_slots(draft["id"])
+        keep_slot = next((s for s in slots if s["rank"] == choice["keep_rank"]), None)
+        drop_slot = next((s for s in slots if s["rank"] == choice["drop_rank"]), None)
+        if keep_slot is None or drop_slot is None:
+            return
+        keep_names = self.map.names(picks_of(keep_slot)) if self.map else ", ".join(picks_of(keep_slot))
+        drop_names = self.map.names(picks_of(drop_slot)) if self.map else ", ".join(picks_of(drop_slot))
+        territory, admiral, _vice = await self.contact_groups(guild, choice["keep_tag"])
+        ping = list(dict.fromkeys(admiral + territory))
+        view = discord.ui.View(timeout=None)
+        view.add_item(MergeChoiceButton("a", choice["id"], choice["keep_tag"]))
+        view.add_item(MergeChoiceButton("b", choice["id"], choice["drop_tag"]))
+        when = f"<t:{int(choice['deadline'])}:F>"
+        rel = f"<t:{int(choice['deadline'])}:R>"
+
+        def build(lang):
+            embed = discord.Embed(
+                title=tl(lang, "draft_merge_choice_title", drop=choice["drop_tag"], keep=choice["keep_tag"]),
+                description=tl(lang, "draft_merge_choice_text", keep=choice["keep_tag"], drop=choice["drop_tag"],
+                               when=when, rel=rel, keep_names=keep_names or "–", drop_names=drop_names or "–")[:4000],
+                color=discord.Color.orange(),
+            )
+            return " ".join(f"<@{u}>" for u in ping) or f"[{choice['keep_tag']}]", embed
+
+        msg = await self.post(guild, build, view=view, ping=ping)
+        if msg is not None:
+            await db.update_merge_choice(choice["id"], message_id=msg.id)
+
+    async def apply_merge(self, guild: discord.Guild, draft_id: int, keep_init_rank: int, drop_init_rank: int,
+                          new_tag: Optional[str] = None, new_stfc_id: Optional[int] = None) -> str:
+        """Automatische Fusion B -> A (und A + B -> C, wobei C als A zählt) in einem laufenden Draft ('running').
+        2c: Prüft Qoda-Verlust sowohl auf B (drop) als auch auf A (keep bei Choice 'Keep [B]').
+        -> 'merged' (sofort erledigt), 'choice' (24-h-Auswahlkarte gepostet), 'skipped' (nichts getan)."""
+        choice_id = None
+        closed_amends: List[dict] = []
+        active_drop = None
+        freed_picks: List[str] = []
+        keep_tag = drop_tag = ""
+        keep_rank = drop_rank = 0
+        qoda_slot = None
+        qoda_reason = "merged"
+        draft = None
+        if not AUTO_HEALTH_ACTIONS:
+            return "skipped"
+        async with self.lock:
+            draft = await db.get_draft(draft_id)
+            if draft is None or draft["status"] != "running":
+                return "skipped"
+            snaps = await db.draft_snapshot(draft_id)
+            keep_snap, drop_snap = snaps.get(keep_init_rank), snaps.get(drop_init_rank)
+            if keep_snap is None or drop_snap is None:
+                return "skipped"
+            slots = await db.draft_slots(draft_id)
+            keep_slot = next((s for s in slots if s["tag"] == keep_snap["tag"]), None)
+            drop_slot = next((s for s in slots if s["tag"] == drop_snap["tag"]), None)
+            if keep_slot is None or drop_slot is None or drop_slot["status"] not in ("waiting", "active", "done"):
+                return "skipped"
+            if drop_slot["tag"] in (draft.get("qoda_a"), draft.get("qoda_b")):
+                qoda_slot, qoda_reason = drop_slot, "merged"
+            elif (keep_slot["tag"] in (draft.get("qoda_a"), draft.get("qoda_b"))
+                  and keep_slot["status"] == "done" and drop_slot["status"] == "done"
+                  and qoda_dropped(self.map, slots, {keep_slot["tag"]: picks_of(drop_slot)}, draft=draft)):
+                # 2c: Qoda A/B würde durch Wahl von B's Gebieten Qoda verlieren -> Qoda-Hook (Variante C)!
+                qoda_slot, qoda_reason = keep_slot, "merge_keep_qoda_choice"
+            else:
+                keep_rank, drop_rank = keep_slot["rank"], drop_slot["rank"]
+                keep_tag, drop_tag = keep_slot["tag"], drop_slot["tag"]
+                if new_tag and new_tag != keep_tag:
+                    await db.update_slot(draft_id, keep_rank, tag=new_tag)
+                    upd = {"tag": new_tag}
+                    if new_stfc_id is not None:
+                        upd["stfc_id"] = new_stfc_id
+                    await db.update_slot_identity(draft_id, keep_init_rank, **upd)
+                    keep_tag = new_tag
+                if keep_slot["status"] == "done" and drop_slot["status"] == "done":
+                    choice_id = await db.create_merge_choice(
+                        draft_id, keep_rank, drop_rank, keep_tag, drop_tag, time.time() + MERGE_CHOICE_AFTER)
+                    if choice_id is None:
+                        return "skipped"
+                    await db.update_slot_identity(draft_id, drop_init_rank, action_applied_at=time.time())
+                else:
+                    freed_picks = picks_of(drop_slot) if drop_slot["status"] == "done" else []
+                    await db.update_slot_identity(draft_id, drop_init_rank, prev_status=drop_slot["status"],
+                                                  prev_picks=drop_slot["picks"] or "[]", action_applied_at=time.time())
+                    await db.update_slot(draft_id, drop_rank, status="merged", picks="[]",
+                                         deadline=None, remind_at=None)
+                    closed_amends = await self._cancel_pending_amends(draft_id)
+                    if drop_slot["status"] == "active":
+                        active_drop = drop_slot
+        if qoda_slot is not None:
+            await db.update_slot_identity(draft_id, drop_init_rank, action_applied_at=time.time())
+            await self.handle_qoda_alliance_lost(guild, draft, qoda_slot, qoda_reason)
+            return "skipped"
+        if choice_id is not None:
+            choice = await db.get_merge_choice(choice_id)
+            if choice is not None:
+                await self._post_merge_choice_card(guild, draft, choice)
+            await self._admin(guild, t("draft_log_merged_applied", drop=drop_tag, drop_rank=drop_rank,
+                                       keep=keep_tag, keep_rank=keep_rank, outcome="24h choice card posted"))
+            return "choice"
+
+        await self._finish_cancelled_amends(guild, draft_id, closed_amends, "draft_amend_reason_merged")
+        if active_drop is not None:
+            await self._close_turn_message(guild, active_drop)
+        fresh_slots = await db.draft_slots(draft_id)
+        if freed_picks and self.map is not None:
+            names = self.map.names(freed_picks)
+            await self.post(guild, lambda lang: (tl(lang, "draft_merge_freed", drop=drop_tag, keep=keep_tag,
+                                                    names=names), None),
+                            image=await self.image(fresh_slots, title=f"Season {draft['season']}"))
+        else:
+            await self.say(guild, "draft_merge_skipped", drop=drop_tag, keep=keep_tag)
+        await self.write_sheet(draft_id)
+        await self._admin(guild, t("draft_log_merged_applied", drop=drop_tag, drop_rank=drop_rank,
+                                   keep=keep_tag, keep_rank=keep_rank, outcome="B dropped"))
+        if active_drop is not None:
+            await self.next_turn(guild, draft_id)
+        return "merged"
+
+    async def merge_choice_click(self, interaction: discord.Interaction, choice_id: int, pick: str):
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        choice = await db.get_merge_choice(choice_id)
+        if choice is None or choice["status"] != "pending":
+            await interaction.followup.send(t("draft_merge_choice_closed"), ephemeral=True)
+            return
+        if not await self.may_act(interaction.user, choice["keep_tag"]):
+            await interaction.followup.send(t("draft_merge_choice_not_yours", tag=choice["keep_tag"]), ephemeral=True)
+            return
+        kept_names = await self.resolve_merge_choice(interaction.guild, choice_id, pick, actor=interaction.user)
+        if kept_names is None:
+            await interaction.followup.send(t("draft_merge_choice_closed"), ephemeral=True)
+            return
+        await interaction.followup.send(
+            t("draft_merge_choice_done", keep=choice["keep_tag"], names=kept_names or "–"), ephemeral=True)
+
+    async def resolve_merge_choice(self, guild: discord.Guild, choice_id: int, pick: str,
+                                   actor: Optional[discord.abc.User] = None) -> Optional[str]:
+        """Löst eine offene 24-h-Fusions-Auswahlkarte atomar auf (pick: 'a' | 'b' | 'timeout').
+        2b: Triggert danach automatisch next_turn() -> finish(), falls alle Züge bereits abgeschlossen sind.
+        2c: Verhindert stillen Qoda-Verlust von A bei pick == 'b'."""
+        closed_amends: List[dict] = []
+        choice = None
+        draft = None
+        kept_picks: List[str] = []
+        freed_picks: List[str] = []
+        final_status = ""
+        qoda_block_slot = None
+        maybe_finish = False
+        async with self.lock:
+            choice = await db.get_merge_choice(choice_id)
+            if choice is None or choice["status"] != "pending":
+                return None
+            draft = await db.get_draft(choice["draft_id"])
+            if draft is None or draft["status"] != "running":
+                await db.update_merge_choice(choice_id, only_if={"status": "pending"},
+                                             status="cancelled", decided_at=time.time())
+                return None
+            slots = await db.draft_slots(draft["id"])
+            keep_slot = next((s for s in slots if s["rank"] == choice["keep_rank"]), None)
+            drop_slot = next((s for s in slots if s["rank"] == choice["drop_rank"]), None)
+            if keep_slot is None or drop_slot is None:
+                await db.update_merge_choice(choice_id, only_if={"status": "pending"},
+                                             status="cancelled", decided_at=time.time())
+                return None
+            take_b = (pick == "b" and drop_slot["status"] == "done")
+            if (take_b and keep_slot["tag"] in (draft.get("qoda_a"), draft.get("qoda_b"))
+                    and qoda_dropped(self.map, slots, {keep_slot["tag"]: picks_of(drop_slot)}, draft=draft)):
+                qoda_block_slot = keep_slot
+            else:
+                final_status = "kept_b" if take_b else ("timeout_a" if pick == "timeout" else "kept_a")
+                if not await db.update_merge_choice(choice_id, only_if={"status": "pending"}, status=final_status,
+                                                    decided_by=actor.id if actor else None, decided_at=time.time()):
+                    return None
+                if take_b:
+                    kept_picks = picks_of(drop_slot)
+                    freed_picks = picks_of(keep_slot)
+                    await db.update_slot(draft["id"], keep_slot["rank"], status="done", picks=json.dumps(kept_picks))
+                else:
+                    kept_picks = picks_of(keep_slot)
+                    freed_picks = picks_of(drop_slot)
+                await db.update_slot(draft["id"], drop_slot["rank"], status="merged", picks="[]",
+                                     deadline=None, remind_at=None)
+                closed_amends = await self._cancel_pending_amends(draft["id"])
+                after_slots = await db.draft_slots(draft["id"])
+                maybe_finish = (not any(s["status"] in ("active", "waiting") for s in after_slots)
+                                and not await db.pending_merge_choices(draft["id"]))
+        if qoda_block_slot is not None:
+            await self.handle_qoda_alliance_lost(guild, draft, qoda_block_slot, "merge_keep_qoda_choice")
+            return None
+
+        await self._close_merge_cards(guild, [choice])
+        await self._finish_cancelled_amends(guild, draft["id"], closed_amends, "draft_amend_reason_merged")
+        kept_names = self.map.names(kept_picks) if self.map else ", ".join(kept_picks)
+        freed_names = self.map.names(freed_picks) if self.map else ", ".join(freed_picks)
+        key = ("draft_merge_resolved_b" if final_status == "kept_b"
+               else "draft_merge_resolved_timeout" if final_status == "timeout_a" else "draft_merge_resolved_a")
+        fresh_slots = await db.draft_slots(draft["id"])
+        await self.post(
+            guild,
+            lambda lang: (tl(lang, key, drop=choice["drop_tag"], keep=choice["keep_tag"],
+                             kept=kept_names or "–", freed=freed_names or "–"), None),
+            image=await self.image(fresh_slots, title=f"Season {draft['season']}") if self.map else None,
+        )
+        await self.write_sheet(draft["id"])
+        await self._admin(guild, t("draft_log_merged_applied", drop=choice["drop_tag"], drop_rank=choice["drop_rank"],
+                                   keep=choice["keep_tag"], keep_rank=choice["keep_rank"], outcome=final_status))
+        if maybe_finish:
+            await self.next_turn(guild, draft["id"])
+        return kept_names
+
+    async def _fetch_rosters(self, rename_cog, alliance_ids: Iterable[int]) -> Dict[int, Set[int]]:
+        """Lädt Spieler-IDs von stfc.pro mit Pause (HEALTH_PAUSE) zwischen den Abrufen (2c)."""
+        out: Dict[int, Set[int]] = {}
+        fetched = False
+        for aid in alliance_ids:
+            if fetched and HEALTH_PAUSE > 0:
+                await asyncio.sleep(HEALTH_PAUSE)
+            fetched = True
+            try:
+                players = await rename_cog.pro.players(aid, max_age=3600, stale_ok=False)
+            except Exception:  # noqa: BLE001
+                players = None
+            if players:
+                out[aid] = set(players.keys())
+        return out
+
+    async def check_draft_health(self, guild: discord.Guild, now: Optional[float] = None) -> Dict[str, int]:
+        """Überwacht laufende Drafts auf Auflösung (>= 24 h & >= 2 Beobachtungen) und Fusion (>= 60 % Start-Mitglieder,
+        inkl. A+B->C). Schont stfc.pro (2c): 0 Spieler-Abrufe für bereits gemeldete Vorfälle, Pause zwischen Abrufen,
+        Nicht-Draft-Allianzen nur scannen wenn >= 2 ungematchte Draft-Allianzen betroffen sind."""
+        now = time.time() if now is None else float(now)
+        counts = {"checked": 0, "dissolved": 0, "merges": 0}
+        draft = await db.current_draft(guild.id)
+        if draft is None or draft["status"] not in AMEND_STATUS:
+            return counts
+        snapshots = await db.draft_snapshot(draft["id"])
+        total = len(await db.draft_slots(draft["id"]))
+        complete = sum(1 for e in snapshots.values() if db.snapshot_complete(e))
+        if complete < total:          # Start-Snapshot unvollständig (z. B. stfc.pro-Ausfall beim Start): nachholen
+            try:
+                now_complete = await self.capture_snapshot(guild, draft["id"], only_missing=True)
+            except Exception:  # noqa: BLE001 - nächste Runde wieder
+                log.exception("Start-Snapshot für Draft %s nicht nachholbar", draft["id"])
+                now_complete = complete
+            if now_complete > complete:
+                await self._admin(guild, t("draft_log_snapshot_completed", n=now_complete, total=total,
+                                           season=draft["season"]))
+                snapshots = await db.draft_snapshot(draft["id"])
+        known = {r: s for r, s in snapshots.items() if s.get("stfc_id") is not None}
+        if not known:
+            return counts
+        rename_cog = self.bot.get_cog("RenameCog")
+        if rename_cog is None or getattr(rename_cog, "pro", None) is None:
+            return counts
+        try:
+            alliances = await rename_cog.pro.alliances(stale_ok=False)
+        except Exception:  # noqa: BLE001
+            return counts
+        if not alliances:
+            return counts
+        live_by_id = {a.alliance_id: a for a in alliances.values()
+                      if isinstance(getattr(a, "alliance_id", None), int)}
+        seen = sum(1 for s in known.values() if s["stfc_id"] in live_by_id)
+        if seen * 2 < len(known):                     # Plausibilitätscheck (< 50 % sichtbar -> stfc.pro-Glitch)
+            return counts
+
+        counts["checked"] = len(known)
+        unalerted_shrunk: Set[int] = set()
+        back_candidates: Dict[int, str] = {}
+        for rank, s in sorted(known.items()):
+            sid = s["stfc_id"]
+            info = live_by_id.get(sid)
+            already_handled = bool(s.get("merge_alerted_tag") or s.get("dissolve_alerted_at") is not None)
+            if info is not None:
+                if s["missing_since"] is not None or s["missing_obs"]:
+                    await db.update_slot_identity(draft["id"], rank, missing_since=None, missing_obs=0)
+                    s["missing_since"], s["missing_obs"] = None, 0
+                players_now = int(getattr(info, "players", 0) or 0)
+                if s.get("dissolve_alerted_at") is not None and not s.get("merge_alerted_tag"):
+                    back_candidates[rank] = "dissolved"
+                elif s.get("merge_alerted_tag") and players_now > MERGE_SHRINK_MAX:
+                    back_candidates[rank] = "merged"
+                elif players_now <= MERGE_SHRINK_MAX and not already_handled:
+                    unalerted_shrunk.add(rank)
+            if rank not in back_candidates and (s.get("present_obs") or s.get("present_since") is not None):
+                await db.update_slot_identity(draft["id"], rank, present_since=None, present_obs=0)
+                s["present_since"], s["present_obs"] = None, 0
+            if info is None:
+                since = s["missing_since"] if s["missing_since"] is not None else now
+                obs = int(s["missing_obs"] or 0) + 1
+                await db.update_slot_identity(draft["id"], rank, missing_since=since, missing_obs=obs)
+                s["missing_since"], s["missing_obs"] = since, obs
+                if not already_handled:
+                    unalerted_shrunk.add(rank)
+
+        await self._check_back(guild, draft, known, live_by_id, back_candidates, rename_cog, now)
+
+        merged_ranks: Set[int] = set()
+        if unalerted_shrunk:
+            draft_ids = {s["stfc_id"] for s in known.values()}
+            # Stufe 1 (2c): zuerst nur lebende andere Draft-Allianzen abfragen (max. ~17 statt ~40)
+            draft_targets = [aid for aid in sorted(draft_ids)
+                             if aid in live_by_id and int(getattr(live_by_id[aid], "players", 0) or 0) > MERGE_SHRINK_MAX]
+            live_rosters = await self._fetch_rosters(rename_cog, draft_targets)
+            events = detect_merges(known, live_by_id, live_rosters, only_ranks=unalerted_shrunk)
+            matched_draft = {ev["src_rank"] for ev in events if ev["kind"] == "into_draft"}
+            unmatched = unalerted_shrunk - matched_draft
+            # Stufe 2 (2c): Nicht-Draft-Allianzen NUR abfragen, wenn >= 2 ungematchte Allianzen für Fall A+B->C da sind
+            if len(unmatched) >= 2:
+                extra_targets = [aid for aid, info in sorted(live_by_id.items())
+                                 if aid not in draft_ids and int(getattr(info, "players", 0) or 0) > MERGE_SHRINK_MAX]
+                live_rosters.update(await self._fetch_rosters(rename_cog, extra_targets))
+                events = detect_merges(known, live_by_id, live_rosters, only_ranks=unalerted_shrunk)
+
+            for ev in events:
+                if ev["kind"] == "into_draft":
+                    r = ev["src_rank"]
+                    merged_ranks.add(r)
+                    if known[r].get("merge_alerted_tag") == ev["dst_tag"]:
+                        continue
+                    await db.update_slot_identity(draft["id"], r, merge_alerted_tag=ev["dst_tag"],
+                                                  merge_event_json=json.dumps(ev))
+                    known[r]["merge_alerted_tag"] = ev["dst_tag"]
+                    known[r]["merge_event_json"] = json.dumps(ev)
+                    await self._admin(guild, t(
+                        "draft_log_detect_merge", pct=round(ev["ratio"] * 100),
+                        src=ev["src_tag"], src_rank=r, dst=ev["dst_tag"], dst_rank=ev["dst_rank"]))
+                    await self._on_merge_detected(guild, draft, ev)
+                    counts["merges"] += 1
+                elif ev["kind"] == "into_new":
+                    target = ev["target_tag"]
+                    unalerted = [src for src in ev["sources"] if known[src[0]].get("merge_alerted_tag") != target]
+                    for src_rank, _src_tag, _ratio in ev["sources"]:
+                        merged_ranks.add(src_rank)
+                    if not unalerted:
+                        continue
+                    ev_json = json.dumps(ev)
+                    for src_rank, _src_tag, _ratio in ev["sources"]:
+                        await db.update_slot_identity(draft["id"], src_rank, merge_alerted_tag=target,
+                                                      merge_event_json=ev_json)
+                        known[src_rank]["merge_alerted_tag"] = target
+                        known[src_rank]["merge_event_json"] = ev_json
+                    src_txt = ", ".join(f"[{st_tag}] (rank {sr}, {round(rt * 100)}%)"
+                                        for sr, st_tag, rt in ev["sources"])
+                    await self._admin(guild, t("draft_log_detect_merge_new", target=target, sources=src_txt))
+                    await self._on_merge_detected(guild, draft, ev)
+                    counts["merges"] += 1
+
+        for rank, s in sorted(known.items()):
+            if rank in merged_ranks or s.get("merge_alerted_tag") or s.get("dissolve_alerted_at") is not None:
+                continue
+            if s["missing_since"] is not None and s["missing_obs"] >= 2 and now - s["missing_since"] >= DISSOLVE_AFTER:
+                await db.update_slot_identity(draft["id"], rank, dissolve_alerted_at=now)
+                hours = round((now - s["missing_since"]) / HOUR)
+                await self._admin(guild, t("draft_log_detect_dissolved", tag=s["tag"], rank=rank,
+                                           hours=hours, obs=s["missing_obs"]))
+                await self._on_dissolved_detected(guild, draft, rank)
+                counts["dissolved"] += 1
+        await self.flush_pending_health_actions(guild, draft["id"])
+        return counts
+
+    async def _check_back(self, guild: discord.Guild, draft: dict, known: Dict[int, dict], live_by_id: dict,
+                          candidates: Dict[int, str], rename_cog, now: float):
+        """v6-Korrektur: Eine als aufgelöst/fusioniert gemeldete Allianz ist „wieder da“ nach >= 2 Beobachtungen mit
+        Abstand >= DISSOLVE_AFTER (wie die Auflösung). Fusion: B hat wieder > 5 Mitglieder UND < 60 % von B's
+        Start-Mitgliedern sind beim Ziel. Noch nicht ausgeführt -> Alarm zurücksetzen; schon ausgeführt -> einmal
+        Admin-Hinweis auf /draft restore."""
+        for rank, kind in sorted(candidates.items()):
+            s = known[rank]
+            if kind == "merged":
+                ev = json.loads(s.get("merge_event_json") or "{}")
+                dst_id = ev.get("target_id") if ev.get("kind") == "into_new" else \
+                    (known.get(ev.get("dst_rank")) or {}).get("stfc_id")
+                start = set(s.get("members") or [])
+                if dst_id is not None and dst_id in live_by_id and start:
+                    roster = (await self._fetch_rosters(rename_cog, [dst_id])).get(dst_id)
+                    if roster is None:
+                        continue                    # nicht prüfbar -> nächste Runde, Zähler bleibt
+                    if len(start & roster) / len(start) >= MERGE_THRESHOLD:
+                        if s.get("present_obs") or s.get("present_since") is not None:
+                            await db.update_slot_identity(draft["id"], rank, present_since=None, present_obs=0)
+                        continue
+            since = s["present_since"] if s.get("present_since") is not None else now
+            obs = int(s.get("present_obs") or 0) + 1
+            await db.update_slot_identity(draft["id"], rank, present_since=since, present_obs=obs)
+            s["present_since"], s["present_obs"] = since, obs
+            if obs < 2 or now - since < DISSOLVE_AFTER:
+                continue
+            if s.get("action_applied_at") is None:
+                await db.update_slot_identity(draft["id"], rank, dissolve_alerted_at=None, merge_alerted_tag=None,
+                                              merge_event_json=None, missing_since=None, missing_obs=0,
+                                              present_since=None, present_obs=0)
+                for k in ("dissolve_alerted_at", "merge_alerted_tag", "merge_event_json", "missing_since",
+                          "present_since"):
+                    s[k] = None
+                s["missing_obs"] = s["present_obs"] = 0
+                await self._admin(guild, t("draft_log_back", tag=s["tag"], rank=rank, obs=obs))
+            elif s.get("restore_hint_at") is None:
+                await db.update_slot_identity(draft["id"], rank, restore_hint_at=now)
+                await self._admin(guild, t("draft_log_back_after_action", tag=s["tag"], rank=rank))
+
+    async def _still_lost(self, entry: dict) -> Optional[bool]:
+        """Frische Prüfung vor einer aufgeschobenen Ausführung: True = weiter weg/geschrumpft, False = wieder da,
+        None = stfc.pro nicht erreichbar (dann jetzt nichts ausführen)."""
+        rename_cog = self.bot.get_cog("RenameCog")
+        if rename_cog is None or getattr(rename_cog, "pro", None) is None:
+            return None
+        try:
+            alliances = await rename_cog.pro.alliances(stale_ok=False)
+        except Exception:  # noqa: BLE001
+            return None
+        if not alliances:
+            return None
+        info = next((a for a in alliances.values() if getattr(a, "alliance_id", None) == entry.get("stfc_id")), None)
+        if info is None:
+            return True
+        if entry.get("merge_alerted_tag"):
+            return int(getattr(info, "players", 0) or 0) <= MERGE_SHRINK_MAX
+        return False
+
+    async def flush_pending_health_actions(self, guild: discord.Guild, draft_id: int):
+        """2a: Holt Auflösungen und Fusionen nach, die während 'paused' erkannt, aber erst nach /draft resume
+        ('running') ausgeführt werden dürfen. Vor jeder Ausführung wird frisch geprüft (v6-Korrektur)."""
+        if not AUTO_HEALTH_ACTIONS:
+            return
+        draft = await db.get_draft(draft_id)
+        if draft is None or draft["status"] != "running":
+            return
+        seen_events: Set[str] = set()
+        for init_rank, s in sorted((await db.draft_snapshot(draft_id)).items()):
+            if s.get("action_applied_at") is not None:
+                continue
+            pending = (s.get("merge_alerted_tag") and s.get("merge_event_json")) or \
+                (s.get("dissolve_alerted_at") is not None and not s.get("merge_alerted_tag"))
+            if pending and await self._still_lost(s) is not True:
+                continue
+            if s.get("merge_alerted_tag") and s.get("merge_event_json"):
+                raw = s["merge_event_json"]
+                if raw in seen_events:
+                    continue
+                seen_events.add(raw)
+                await self._on_merge_detected(guild, draft, json.loads(raw))
+            elif s.get("dissolve_alerted_at") is not None and not s.get("merge_alerted_tag"):
+                await self.apply_dissolution(guild, draft_id, init_rank)
 
     def remind_hours(self) -> int:
         return (self.sheet.settings if self.sheet else {}).get("draft_remind_hours", 8)
@@ -814,6 +1756,10 @@ class DraftCog(commands.GroupCog, group_name="draft", group_description="Territo
         text = t("draft_preview", season=plan["season"], start=f"<t:{int(plan['season_at'])}:F>",
                  map=self.map.season if self.map else "?", lines=lines, a=plan["a"] or "–", b=plan["b"] or "–",
                  hours=self.hours(), go=go, early=early)
+        if plan.get("dropped"):
+            text += t("draft_ranking_dropped", tags=", ".join(f"[{x}]" for x in plan["dropped"]))
+        if plan.get("renamed"):
+            text += t("draft_ranking_renamed", pairs=", ".join(f"[{o}]→[{n}]" for o, n in plan["renamed"]))
         return text[:1990]
 
     @staticmethod
@@ -831,11 +1777,11 @@ class DraftCog(commands.GroupCog, group_name="draft", group_description="Territo
                 return
             if plan["begin_at"]:
                 did = await db.create_draft(guild.id, plan["season"], plan["when"], plan["slots"], plan["a"], plan["b"],
-                                            begin_at=plan["begin_at"])
+                                            begin_at=plan["begin_at"], initial_ranking=plan.get("initial_ranking"))
             else:
                 cleared = await self.reset_channels(guild, await db.get_config(guild.id))
                 did = await db.create_draft(guild.id, plan["season"], plan["when"], plan["slots"], plan["a"], plan["b"],
-                                            launching=True)
+                                            launching=True, initial_ranking=plan.get("initial_ranking"))
                 self.launching.add(did)
         if plan["begin_at"]:
             when = f"<t:{int(plan['begin_at'])}:F>"
@@ -894,6 +1840,18 @@ class DraftCog(commands.GroupCog, group_name="draft", group_description="Territo
 
     async def kickoff(self, guild: discord.Guild, did: int, cleared: List[str]):
         config = await db.get_config(guild.id)
+        try:
+            saved = await self.capture_snapshot(guild, did)
+            draft = await db.get_draft(did)
+            slots = await db.draft_slots(did)
+            season = draft["season"] if draft else "?"
+            if saved >= len(slots):
+                await self._admin(guild, t("draft_log_snapshot_saved", n=saved, total=len(slots), season=season))
+            else:                               # laut: Erkennung deckt nur gespeicherte Allianzen ab, Nachholen läuft
+                await self._admin(guild, t("draft_log_snapshot_missing", n=saved, total=len(slots), season=season),
+                                  ping=True)
+        except Exception:  # noqa: BLE001 - Snapshot darf den Draft-Start nie verhindern
+            log.exception("stfc.pro Start-Snapshot für Draft %s fehlgeschlagen", did)
         await self.write_sheet(did)
         await self.post_ranking(guild, config, await db.get_draft(did))
         if cleared:
@@ -1003,11 +1961,13 @@ class DraftCog(commands.GroupCog, group_name="draft", group_description="Territo
     async def post_ranking(self, guild: discord.Guild, config, draft: dict):
         """Zum Start: Rangliste mit Gebietszahlen, Qoda A/B und Ablauf - wie bisher von Hand gepostet."""
         slots = await db.draft_slots(draft["id"])
+        pending_roe = set(await db.pending_roe_tags(guild.id))
 
         def build(lang):
             groups = []
             for low, high, count in tt.RANK_COUNTS:
-                tags = [f"{s['rank']}. **[{s['tag']}]**" for s in slots if low <= s["rank"] <= high]
+                tags = [f"{s['rank']}. **[{s['tag']}]**" + (" (RoE pending)" if s["tag"] in pending_roe else "")
+                        for s in slots if low <= s["rank"] <= high]
                 if tags:
                     groups.append(tl(lang, "draft_ranking_group", low=low, high=high, count=count,
                                      tags=" · ".join(tags)))
@@ -1087,6 +2047,8 @@ class DraftCog(commands.GroupCog, group_name="draft", group_description="Territo
                     return
                 slot = next_slot(draft, slots)
                 if slot is None:
+                    if await db.pending_merge_choices(draft_id):   # 2b: auf offene 24-h-Fusionskarte warten!
+                        return
                     action = ("finish", None)
                 else:
                     role = qoda_role(draft, slot["tag"])
@@ -1185,17 +2147,34 @@ class DraftCog(commands.GroupCog, group_name="draft", group_description="Territo
         await self.write_sheet(draft["id"])
         return True
 
+    async def active_restart_vote(self, guild: discord.Guild, draft: dict) -> Optional[Tuple[int, str]]:
+        """Liefert (vote_id, link), solange eine Neustart-Abstimmung für diesen Draft noch läuft; sonst None."""
+        vid = draft.get("restart_vote_id")
+        if not vid:
+            return None
+        v = await db.get_vote(vid)
+        if v is None or v["status"] != "running":
+            return None
+        opts = json.loads(v["settings"]) if v.get("settings") else {}
+        ch = guild.get_channel(int(opts.get("channel") or 0))
+        link = ch.get_partial_message(v["message_id"]).jump_url if ch and v.get("message_id") else f"VOTE-{vid:04d}"
+        return vid, link
+
     async def post_turn(self, guild: discord.Guild, draft: dict, slot: dict, slots: List[dict], reduced=False,
                         note: Optional[Tuple[str, dict]] = None):
         """note: (Textschlüssel, Werte) für einen Hinweis über dem Zug (in beiden Sprachen)."""
         ping = await self.first_ping(guild, slot["tag"])
         role = slot["qoda"]
+        restart_vote = await self.active_restart_vote(guild, draft)
+        roe_pending = slot["tag"] in set(await db.pending_roe_tags(guild.id))
 
         def build(lang):
             lines = [tl(lang, "draft_turn_text" + ("_one" if slot["count"] == 1 else ""), count=slot["count"], when=f"<t:{int(slot['deadline'])}:F>",
                         rel=f"<t:{int(slot['deadline'])}:R>")]
             if note:
                 lines.insert(0, tl(lang, note[0], **note[1]))
+            if restart_vote:
+                lines.insert(0, tl(lang, "draft_turn_restart_vote", link=restart_vote[1]))
             if reduced:
                 lines.append(tl(lang, "draft_turn_reduced" + ("_one" if slot["count"] == 1 else ""), count=slot["count"], rank=slot["rank"]))
             if role == "A":
@@ -1205,8 +2184,10 @@ class DraftCog(commands.GroupCog, group_name="draft", group_description="Territo
             elif slot["tag"] in holders(draft):
                 lines.append(tl(lang, "draft_turn_qoda_first"))
             lines.append(tl(lang, "draft_map_link", url=self.link(draft, slots)))
-            embed = discord.Embed(title=tl(lang, "draft_turn_title", tag=slot["tag"], rank=slot["rank"]),
-                                  description="\n".join(lines), color=discord.Color.blurple())
+            title = tl(lang, "draft_turn_title", tag=slot["tag"], rank=slot["rank"])
+            if roe_pending:
+                title += " (RoE pending)"
+            embed = discord.Embed(title=title, description="\n".join(lines), color=discord.Color.blurple())
             embed.set_image(url="attachment://map.png")
             embed.set_footer(text=tl(lang, "draft_footer", season=draft["season"]))
             return " ".join(f"<@{u}>" for u in ping) or f"[{slot['tag']}]", embed
@@ -1404,6 +2385,17 @@ class DraftCog(commands.GroupCog, group_name="draft", group_description="Territo
                 await self.scheduled_ranking(guild)
             except Exception:  # noqa: BLE001 - nächste Minute erneut
                 log.exception("Geplante Rangliste nicht geschrieben")
+            try:
+                await self._check_pending_restarts(guild, inline=False)
+            except Exception:  # noqa: BLE001 - nächste Minute erneut
+                log.exception("Offene Neustart-Abstimmung nicht geprüft")
+            now_ts = time.time()
+            if now_ts - self._health_at.get(guild.id, 0.0) >= HEALTH_CHECK_EVERY:
+                self._health_at[guild.id] = now_ts
+                try:
+                    await self.check_draft_health(guild, now=now_ts)
+                except Exception:  # noqa: BLE001 - in 6 h erneut
+                    log.exception("Draft-Überwachung (Auflösung/Fusion) fehlgeschlagen")
         for draft in await db.due_drafts(time.time()):            # geplante Wahl (draft_start) ist fällig
             guild = self.bot.get_guild(draft["guild_id"])
             if guild:
@@ -1431,6 +2423,14 @@ class DraftCog(commands.GroupCog, group_name="draft", group_description="Territo
                     await self.missed(guild, draft, slot)
                 except Exception:  # noqa: BLE001 - nächste Minute
                     log.exception("Frist der Gebietswahl nicht verarbeitet")
+        for choice in await db.due_merge_choices(time.time()):
+            d = await db.get_draft(choice["draft_id"])
+            guild = self.bot.get_guild(d["guild_id"]) if d else None
+            if guild:
+                try:
+                    await self.resolve_merge_choice(guild, choice["id"], "timeout")
+                except Exception:  # noqa: BLE001
+                    log.exception("Fusions-Auswahlkarte %s nicht automatisch aufgelöst", choice["id"])
 
     @deadlines.before_loop
     async def _before_deadlines(self):
@@ -1449,6 +2449,10 @@ class DraftCog(commands.GroupCog, group_name="draft", group_description="Territo
         Meldung, weiter mit /draft cancel + /draft start). Hängende Änderungen ohne gepostete Karte werden geschlossen.
         Eine laufende Wahl ohne Zug bekommt ihren nächsten Zug."""
         for guild in self.bot.guilds:
+            try:
+                await self._check_pending_restarts(guild, inline=True)
+            except Exception:  # noqa: BLE001
+                log.exception("Neustart-Abstimmung nach Bot-Neustart nicht geprüft")
             draft = await db.current_draft(guild.id)
             if draft is None or draft["id"] in self.launching:
                 continue
@@ -1460,6 +2464,10 @@ class DraftCog(commands.GroupCog, group_name="draft", group_description="Territo
                         orphans.append(amend["id"])
             for aid in orphans:
                 await self._admin(guild, t("draft_log_amend_orphan", id=aid))
+            if draft["status"] == "running":
+                for ch in await db.pending_merge_choices(draft["id"]):
+                    if not ch.get("message_id"):
+                        await self._post_merge_choice_card(guild, draft, ch)
             if draft["status"] == "launching":
                 await self.start_failed(guild, draft, RuntimeError("the bot restarted during the start"))
             elif draft["status"] == "running" and self.map is not None and \
@@ -1567,8 +2575,12 @@ class DraftCog(commands.GroupCog, group_name="draft", group_description="Territo
         if draft is None:
             return
         slots = await db.draft_slots(draft["id"])
-        icons = {"done": "✅", "active": "⏳", "waiting": "·", "skipped": "⏭️", NO_T1: "⏭️"}
-        lines = [f"{icons[s['status']]} {s['rank']}. [{s['tag']}] {s['count']}"
+        pending_roe = set(await db.pending_roe_tags(interaction.guild_id))
+        icons = {"done": "✅", "active": "⏳", "waiting": "·", "skipped": "⏭️", NO_T1: "⏭️",
+                 "dissolved": "💨", "merged": "🔀"}
+        lines = [f"{icons.get(s['status'], '·')} {s['rank']}. [{s['tag']}]"
+                 + (" (RoE pending)" if s["tag"] in pending_roe else "")
+                 + f" {s['count']}"
                  + (f" - {self.map.names(picks_of(s))}" if s["status"] == "done" else "")
                  + (f" (until <t:{int(s['deadline'])}:t>)" if s["status"] == "active" and s["deadline"] else "")
                  for s in slots]
@@ -1618,6 +2630,7 @@ class DraftCog(commands.GroupCog, group_name="draft", group_description="Territo
         if refresh_qoda:
             await self.refresh_qoda_history(interaction.guild, await db.get_draft(draft_id))
         await self._announce(interaction, "draft_resumed")
+        await self.flush_pending_health_actions(interaction.guild, draft_id)
         await self.next_turn(interaction.guild, draft_id)
 
     @app_commands.command(name="skip", description="Skip the alliance whose turn it is")
@@ -1721,16 +2734,30 @@ class DraftCog(commands.GroupCog, group_name="draft", group_description="Territo
                 await interaction.response.send_message(t("draft_starting"), ephemeral=True)
                 return
             if draft["status"] in ("scheduled", "failed", "launching"):  # nicht (richtig) gestartet: nur Admin-Log
-                await db.update_draft(draft["id"], status="cancelled", finished_at=time.time())
+                disarmed_vid = draft["restart_vote_id"] if draft.get("restart_vote_id") and not draft.get("restart_handled") else None
+                fields = {"status": "cancelled", "finished_at": time.time()}
+                if disarmed_vid:
+                    fields["restart_handled"] = 1
+                await db.update_draft(draft["id"], **fields)
                 closed_amends = await self._cancel_pending_amends(draft["id"])
+                closed_merges = await self._cancel_pending_merges(draft["id"])
                 early_key = "draft_log_unscheduled" if draft["status"] == "scheduled" else "draft_log_failed_cancelled"
                 slot = None
             else:
                 slot = next((s for s in await db.draft_slots(draft["id"]) if s["status"] == "active"), None)
-                await db.update_draft(draft["id"], status="cancelled", finished_at=time.time())
+                disarmed_vid = draft["restart_vote_id"] if draft.get("restart_vote_id") and not draft.get("restart_handled") else None
+                fields = {"status": "cancelled", "finished_at": time.time()}
+                if disarmed_vid:
+                    fields["restart_handled"] = 1
+                await db.update_draft(draft["id"], **fields)
                 closed_amends = await self._cancel_pending_amends(draft["id"])
+                closed_merges = await self._cancel_pending_merges(draft["id"])
                 early_key = None
         await self._finish_cancelled_amends(interaction.guild, draft["id"], closed_amends, "draft_amend_reason_cancel")
+        await self._close_merge_cards(interaction.guild, closed_merges)
+        if disarmed_vid:
+            await self._admin(interaction.guild, t("draft_log_cancel_disarmed_restart",
+                                                   id=f"VOTE-{int(disarmed_vid):04d}", season=draft["season"]))
         if early_key:
             await self._admin(interaction.guild, t(early_key, season=draft["season"], user=interaction.user.mention))
             await interaction.response.send_message("✅", ephemeral=True)
@@ -1757,8 +2784,17 @@ class DraftCog(commands.GroupCog, group_name="draft", group_description="Territo
                                                        status="done", finished_at=time.time()):
                 return
             closed_amends = await self._cancel_pending_amends(draft_id)
+            # 2b-Sicherheitsnetz: falls finish() direkt mit offener Fusionskarte gerufen wird, Default anwenden
+            closed_merges = []
+            for ch in await db.pending_merge_choices(draft_id):
+                if await db.update_merge_choice(ch["id"], only_if={"status": "pending"},
+                                                status="timeout_a", decided_at=time.time()):
+                    await db.update_slot(draft_id, ch["drop_rank"], status="merged", picks="[]",
+                                         deadline=None, remind_at=None)
+                    closed_merges.append(ch)
             draft = await db.get_draft(draft_id)
         await self._finish_cancelled_amends(guild, draft_id, closed_amends, "draft_amend_reason_finish")
+        await self._close_merge_cards(guild, closed_merges)
         first = before["finished_at"] is None   # nach /draft undo: Qoda-Zeile nicht doppelt
         await self.post_final(guild, draft, await db.draft_slots(draft_id))
         if first and (draft["qoda_a"] or draft["qoda_b"]):
@@ -1787,7 +2823,9 @@ class DraftCog(commands.GroupCog, group_name="draft", group_description="Territo
         channel = _channel(guild, config, "final_allocations") or _channel(guild, config, "territory")
         if channel is None:
             return None
-        lines = [f"{s['rank']}. [{s['tag']}] ({len(picks_of(s))}): {self.map.names(picks_of(s)) or '–'}" for s in slots]
+        pending_roe = set(await db.pending_roe_tags(guild.id))
+        lines = [f"{s['rank']}. [{s['tag']}]" + (" (RoE pending)" if s["tag"] in pending_roe else "")
+                 + f" ({len(picks_of(s))}): {self.map.names(picks_of(s)) or '–'}" for s in slots]
         if corrected:
             lines = [t("draft_corrected_by", user=corrected[0].mention)] + [f"✏️ {c}" for c in corrected[1]] + [""] + lines
         free = self.map.selectable - taken_by(slots)
@@ -1905,20 +2943,29 @@ class DraftCog(commands.GroupCog, group_name="draft", group_description="Territo
             after = await asyncio.to_thread(self.map.can_fill, sizes, new_taken)
         return after is False
 
+    async def _missing_contacts(self, guild: discord.Guild, tags: Iterable[str]) -> List[str]:
+        """Harter Fehler, wenn eine geänderte Allianz niemanden auf Discord hat, der zustimmen kann."""
+        return [t("draft_amend_no_contact_err", tag=tag) for tag in tags if not await self.contacts(guild, tag)]
+
     async def amend_warnings(self, guild: discord.Guild, slots: List[dict], new: Dict[str, List[str]],
-                             isolates: bool = True) -> List[str]:
-        """Warnungen zu einer Änderung (Nutzer 2026-12-21: nur Warnungen, der Admin kann abbrechen, alle Betroffenen
-        stimmen zu): Allianz gibt alles ab (Qoda A/B mit Hinweis auf Abbruch + Neustart), niemand kann zustimmen,
+                             isolates: bool = True, draft: Optional[dict] = None) -> List[str]:
+        """Warnungen zu einer Änderung: Allianz gibt alles ab, Qoda A/B gibt Qoda-Gebiete (auch teilweise) ab,
         T1 wird eingeschlossen."""
         out = []
         by_tag = {s["tag"]: s for s in slots}
+        drops = qoda_dropped(self.map, slots, new, draft=draft)
         for tag, tids in new.items():
             slot = by_tag.get(tag)
             if slot is not None and not tids and picks_of(slot):
-                out.append(t("draft_amend_empty_qoda" if slot["qoda"] in ("A", "B") else "draft_amend_empty",
-                             tag=tag))
-            if not await self.contacts(guild, tag):
-                out.append(t("draft_amend_no_contact", tag=tag))
+                out.append(t("draft_amend_empty_qoda" if (slot["qoda"] in ("A", "B") or tag in drops)
+                             else "draft_amend_empty", tag=tag))
+            elif drops.get(tag) == "qoda" and slot is not None and self.map is not None:
+                second = {tid for tid, ter in self.map.territories.items() if ter.name in tt.QODA_A_SECOND}
+                nujord = {tid for tid, ter in self.map.territories.items() if ter.name == tt.QODA_B_FIXED}
+                watched = ({tt.QODA_ID} | second) if slot["qoda"] == "A" else (
+                    (nujord | second) if slot["qoda"] == "B" else ({tt.QODA_ID} | second | nujord))
+                lost = sorted((set(picks_of(slot)) - set(tids)) & watched)
+                out.append(t("draft_amend_qoda_drop", tag=tag, names=self.map.names(lost)))
         lonely = amend_isolates(self.map, slots, new) if isolates and self.map is not None else []
         if lonely:                                  # in der Vorschau eigenes Feld (siehe amend)
             out.append(t("draft_amend_isolates_card", names=self.map.names(lonely)))
@@ -1976,10 +3023,16 @@ class DraftCog(commands.GroupCog, group_name="draft", group_description="Territo
         if not new:
             await interaction.followup.send(t("draft_correct_same"), ephemeral=True)
             return
+        missing = await self._missing_contacts(interaction.guild, new)
+        if missing:
+            await interaction.followup.send(_fit_errors("draft_correct_errors", [f"❌ {e}" for e in missing]),
+                                            ephemeral=True)
+            return
         diff = changes(self.map, slots, new)
         short = await self.amend_shortfall(slots, new)
         isolates = amend_isolates(self.map, slots, new)
-        warnings = await self.amend_warnings(interaction.guild, slots, new, isolates=False)
+        drops = qoda_dropped(self.map, slots, new, draft=draft)
+        warnings = await self.amend_warnings(interaction.guild, slots, new, isolates=False, draft=draft)
         embed = discord.Embed(title=t("draft_amend_title"), color=discord.Color.orange(),
                               description=(t("draft_amend_preview_hint") + "\n\n" + "\n".join(f"✏️ {c}" for c in diff))[:4000])
         if isolates:
@@ -1991,9 +3044,11 @@ class DraftCog(commands.GroupCog, group_name="draft", group_description="Territo
             embed.add_field(name=t("draft_correct_warnings"), inline=False,
                             value="\n".join(f"⚠️ {h}" for h in warnings + hints)[:1024])
         embed.set_image(url="attachment://map.png")
-        await interaction.followup.send(embed=embed, ephemeral=True,
-                                        file=await self.image(self._amended(slots, new), title=f"Season {draft['season']}"),
-                                        view=AmendView(self, interaction.user.id, draft["id"], new, isolates))
+        await interaction.followup.send(
+            embed=embed, ephemeral=True,
+            file=await self.image(self._amended(slots, new), title=f"Season {draft['season']}"),
+            view=AmendView(self, interaction.user.id, draft["id"], new, isolates,
+                           qoda_drops=drops, season=draft["season"], diff=diff))
 
     @staticmethod
     def _amended(slots: List[dict], new: Dict[str, List[str]]) -> List[dict]:
@@ -2030,42 +3085,39 @@ class DraftCog(commands.GroupCog, group_name="draft", group_description="Territo
             return None, embed
         return build
 
-    async def post_amend(self, interaction: discord.Interaction, draft_id: int, new: Dict[str, List[str]],
-                         isolates: List[str] = ()):
+    async def _post_amend_core(self, interaction: discord.Interaction, draft_id: int, new: Dict[str, List[str]],
+                               isolates: List[str] = ()) -> Tuple[Optional[discord.Message], Optional[str]]:
+        """Gemeinsamer Kern für post_amend und ask_senate_restart. -> (gepostete Nachricht, Fehlertext oder None)."""
         guild = interaction.guild
         if self.map is None and await self.load_map() is None:
-            await interaction.followup.send(t("draft_no_map"), ephemeral=True)
-            return
+            return None, t("draft_no_map")
         pre_slots = await db.draft_slots(draft_id)
         pre_taken = taken_by(pre_slots)
         short = await self.amend_shortfall(pre_slots, new)
         async with self.lock:
             draft = await db.get_draft(draft_id)
             if draft is None or draft["status"] not in AMEND_STATUS or await db.pending_amends(draft_id):
-                await interaction.followup.send(t("draft_amend_none"), ephemeral=True)
-                return
+                return None, t("draft_amend_none")
             slots = await db.draft_slots(draft_id)
             entries = {s["tag"]: new.get(s["tag"], picks_of(s)) for s in slots}
             changed, errors, _hints = amend_check(self.map, entries, slots, draft["season"])
             if errors:
-                await interaction.followup.send(_fit_errors("draft_correct_errors", [f"❌ {e}" for e in errors]),
-                                                ephemeral=True)
-                return
+                return None, _fit_errors("draft_correct_errors", [f"❌ {e}" for e in errors])
             if not changed:
-                await interaction.followup.send(t("draft_correct_same"), ephemeral=True)
-                return
+                return None, t("draft_correct_same")
+            missing = await self._missing_contacts(guild, changed)
+            if missing:
+                return None, _fit_errors("draft_correct_errors", [f"❌ {e}" for e in missing])
             fresh = set(amend_isolates(self.map, slots, changed)) - set(isolates)
             if fresh:                                   # inzwischen schließt die Änderung ein T1 ein: neu bestätigen
-                await interaction.followup.send(t("draft_amend_isolates_new", names=self.map.names(sorted(fresh))),
-                                                ephemeral=True)
-                return
+                return None, t("draft_amend_isolates_new", names=self.map.names(sorted(fresh)))
             affected = [s["tag"] for s in slots if s["tag"] in changed]
             diff = changes(self.map, slots, changed)
             aid = await db.create_amend(draft_id, changed, affected, diff, interaction.user.id)
         amend = await db.get_amend(aid)
         if taken_by(slots) != pre_taken:
             short = await self.amend_shortfall(slots, changed)
-        warnings = await self.amend_warnings(guild, slots, changed)
+        warnings = await self.amend_warnings(guild, slots, changed, draft=draft)
         ping = []
         for tag in affected:
             ping += await self.contacts(guild, tag)
@@ -2083,11 +3135,234 @@ class DraftCog(commands.GroupCog, group_name="draft", group_description="Territo
             async with self.lock:
                 await db.update_amend(aid, only_if={"status": "pending"}, status="cancelled", closed_at=time.time())
             await self._admin(guild, t("draft_log_amend_post_failed", id=aid))
-            await interaction.followup.send(t("draft_amend_post_failed"), ephemeral=True)
-            return
+            return None, t("draft_amend_post_failed")
         await db.update_amend(aid, message_id=msg.id)
         await self._admin(guild, t("draft_log_amend_posted", user=interaction.user.mention, changes="; ".join(diff)))
+        return msg, None
+
+    async def post_amend(self, interaction: discord.Interaction, draft_id: int, new: Dict[str, List[str]],
+                         isolates: List[str] = ()):
+        msg, err = await self._post_amend_core(interaction, draft_id, new, isolates)
+        if err is not None:
+            await interaction.followup.send(err, ephemeral=True)
+            return
         await interaction.followup.send(t("draft_amend_posted", link=msg.jump_url), ephemeral=True)
+
+    async def ask_senate_restart(self, interaction: discord.Interaction, draft_id: int, new: Dict[str, List[str]],
+                                 isolates: List[str], title: str, text: str, reason: str,
+                                 duration: int, quorum: bool, mode: str = "secret"):
+        """Postet die Änderung sofort zur Zustimmung und startet zusätzlich eine Senats-Neustart-Abstimmung
+        (maximal eine laufende je Draft; geheim oder offen wählbar, Default geheim)."""
+        guild = interaction.guild
+        draft = await db.get_draft(draft_id)
+        if draft is None or draft["status"] not in AMEND_STATUS:
+            await interaction.followup.send(t("draft_amend_none"), ephemeral=True)
+            return
+        running = await self.active_restart_vote(guild, draft)
+        if running is not None:
+            await interaction.followup.send(t("draft_restart_already", link=running[1]), ephemeral=True)
+            return
+        votes_cog = self.bot.get_cog("VotesCog")
+        if votes_cog is None:
+            await interaction.followup.send(t("draft_restart_no_votes_cog"), ephemeral=True)
+            return
+        msg, err = await self._post_amend_core(interaction, draft_id, new, isolates)
+        if err is not None:
+            await interaction.followup.send(err, ephemeral=True)
+            return
+        full_text = f"**Reason:** {reason}\n\n{text}".strip() if reason else text
+        chosen_mode = mode if mode in ("secret", "open") else "secret"
+        vid, vote_link, vote_err = await votes_cog.start_draft_restart_vote(
+            guild, interaction.user, draft_id, title, full_text, duration, quorum, mode=chosen_mode)
+        if vid is None:
+            await interaction.followup.send(
+                t("draft_restart_vote_failed", amend_link=msg.jump_url, reason=vote_err or t("error")), ephemeral=True)
+            return
+        async with self.lock:
+            await db.update_draft(draft_id, restart_vote_id=vid, restart_handled=0)
+        v = await db.get_vote(vid)
+        end_ts = f"<t:{int(v['end_at'])}:F>" if v else "–"
+        await self._admin(guild, t("draft_log_restart_vote_started", user=interaction.user.mention,
+                                   id=f"VOTE-{vid:04d}", link=vote_link, reason=reason or "–"))
+        await interaction.followup.send(
+            t("draft_restart_started", amend_link=msg.jump_url, vote_link=vote_link, end=end_ts), ephemeral=True)
+
+    def schedule_restart_vote(self, guild: discord.Guild, vote: dict) -> Optional[asyncio.Task]:
+        """Startet die Auswertung einer Senats-Neustart-Abstimmung als eigenen Hintergrund-Task, damit
+        VotesCog.end_vote() und DraftCog.deadlines() nicht auf reset_channels() warten (2d)."""
+        vid = vote.get("id")
+        if vid is not None and vid in self._restart_vote_ids:
+            return None
+        if vid is not None:
+            self._restart_vote_ids.add(vid)
+
+        async def _runner():
+            try:
+                await self.handle_restart_vote(guild, vote)
+            except Exception:  # noqa: BLE001 - deadlines()/recover_after_restart() holt idempotent nach
+                log.exception("Hintergrund-Neustart für Abstimmung %s fehlgeschlagen", vid)
+            finally:
+                if vid is not None:
+                    self._restart_vote_ids.discard(vid)
+                self._restart_tasks.discard(asyncio.current_task())
+
+        task = asyncio.create_task(_runner())
+        self._restart_tasks.add(task)
+        task.add_done_callback(lambda tsk: (self._restart_tasks.discard(tsk),
+                                            self._restart_vote_ids.discard(vid) if vid is not None else None))
+        return task
+
+    async def _check_pending_restarts(self, guild: discord.Guild, inline: bool = False):
+        """Backup/Recovery: holt abgeschlossene oder mitten im Neustart abgebrochene (restart_handled=2)
+        Senats-Neustart-Abstimmungen idempotent nach. Im Minutentakt (inline=False) als Hintergrund-Task (2d)."""
+        for d in await db.pending_restart_drafts():
+            if d["guild_id"] != guild.id or not d.get("restart_vote_id"):
+                continue
+            v = await db.get_vote(d["restart_vote_id"])
+            if v is not None and v["status"] in ("done", "cancelled"):
+                if inline:
+                    await self.handle_restart_vote(guild, v)
+                else:
+                    self.schedule_restart_vote(guild, v)
+
+    async def handle_restart_vote(self, guild: discord.Guild, vote: dict) -> bool:
+        """Wertet das Ergebnis einer Senats-Neustart-Abstimmung aus.
+        - 2a: Handelt niemals für abgebrochene oder bereits ersetzte Drafts; vote.id muss zu draft.restart_vote_id passen.
+        - 2b: Filtert eigene Saison aus Qoda History (nach fertiggestelltem Draft) + ID-basierte Ranking-Prüfung.
+        - 2c: Zwischenzustand restart_handled=2 + sofortiges Admin-Log + atomares create_restarted_draft (2 -> 1).
+        Liefert True, wenn ein Neustart angestoßen wurde."""
+        from bot401 import votes as vt
+        draft_id = vote.get("draft_restart_id")
+        if not draft_id or vote.get("status") not in ("done", "cancelled"):
+            return False
+        result = json.loads(vote["result"]) if vote.get("result") else {}
+        passed = vote["status"] == "done" and result.get("tag") == vt.TAG_PASSED
+        vote_ref = vt.vote_ref(vote["id"])
+
+        async with self.start_lock:
+            resuming = False
+            obsolete_season = None
+            non_pass_key = None
+            async with self.lock:
+                old = await db.get_draft(draft_id)
+                if old is None or old.get("restart_handled") == 1:
+                    return False
+                if old.get("restart_vote_id") != vote["id"]:
+                    return False
+                cur = await db.current_draft(guild.id)
+                latest = await db.latest_draft(guild.id)
+                replaced = (cur is not None and cur["id"] != draft_id) or (latest is not None and latest["id"] > draft_id)
+                if old.get("restart_handled") == 2:
+                    if old.get("restart_new_draft_id") is not None or replaced:
+                        await db.update_draft(draft_id, only_if={"restart_handled": 2}, restart_handled=1)
+                        if replaced:
+                            obsolete_season = old["season"]
+                        old = None
+                    else:
+                        resuming = True
+                        old_slots = await db.draft_slots(draft_id)
+                        active_slot = next((s for s in old_slots if s["status"] == "active"), None)
+                        closed_amends = await self._cancel_pending_amends(draft_id)
+                        closed_merges = await self._cancel_pending_merges(draft_id)
+                        was_done = bool(old.get("final_message_id"))
+                elif old["status"] == "cancelled" or replaced:
+                    # 2a: Manuell abgebrochen oder schon durch neueren Draft ersetzt -> niemals neu starten!
+                    await db.update_draft(draft_id, only_if={"restart_handled": 0}, restart_handled=1)
+                    obsolete_season = old["season"]
+                    old = None
+                elif not passed:
+                    if not await db.update_draft(draft_id, only_if={"restart_handled": 0}, restart_handled=1):
+                        return False
+                    non_pass_key = "draft_log_restart_cancelled" if vote["status"] == "cancelled" else "draft_log_restart_no"
+                    no_season = old["season"]
+                    old = None
+                else:
+                    if not await db.update_draft(draft_id, only_if={"restart_handled": 0},
+                                                 restart_handled=2, status="cancelled", finished_at=time.time()):
+                        return False
+                    old_slots = await db.draft_slots(draft_id)
+                    active_slot = next((s for s in old_slots if s["status"] == "active"), None)
+                    closed_amends = await self._cancel_pending_amends(draft_id)
+                    closed_merges = await self._cancel_pending_merges(draft_id)
+                    was_done = old["status"] == "done"
+
+            if old is None:
+                if obsolete_season is not None:
+                    await self._admin(guild, t("draft_log_restart_obsolete", season=obsolete_season, id=vote_ref))
+                elif non_pass_key is not None:
+                    await self._admin(guild, t(non_pass_key, season=no_season, id=vote_ref))
+                return False
+
+            # Sofort vor allen externen Nebeneffekten loggen (2c: auch bei Crash sichtbar)
+            if not resuming:
+                await self._admin(guild, t("draft_log_restart_yes", season=old["season"], id=vote_ref))
+
+            await self._finish_cancelled_amends(guild, draft_id, closed_amends, "draft_amend_reason_cancel")
+            await self._close_merge_cards(guild, closed_merges)
+            if active_slot:
+                await self._close_turn_message(guild, active_slot)
+            if was_done:
+                config = await db.get_config(guild.id)
+                ch = _channel(guild, config, "final_allocations") or _channel(guild, config, "territory")
+                if ch and old.get("final_message_id"):
+                    try:
+                        await ch.get_partial_message(old["final_message_id"]).edit(content=t("draft_restart_overruled"))
+                    except discord.HTTPException as exc:
+                        log.warning("Ergebnis-Post nicht als überholt markiert: %s", exc)
+                drop_ids = [rid for rid, tab, row in await db.pending_rows()
+                            if tab == sheets.QODA and row and str(row[0]) == str(old["season"])]
+                if drop_ids:
+                    await db.drop_rows(drop_ids)
+                elif not resuming:
+                    await self._admin(guild, t("draft_log_restart_qoda_warn", season=old["season"]))
+
+            # 2a: Ursprünglich gezogene Rangliste (unberührt von missed()/swap_slots!)
+            if old.get("initial_ranking"):
+                init_raw = sorted(json.loads(old["initial_ranking"]), key=lambda x: int(x["rank"]))
+                init_entries = [(item["tag"], item.get("stfc_id")) for item in init_raw]
+            else:
+                init_entries = [(s["tag"], None) for s in sorted(old_slots, key=lambda s: s["rank"])]
+
+            # 2b: ID-basierte Ranking-Prüfung (umbenannte bleiben erhalten, aufgelöste raus, Aufrücken + count_for_rank)
+            new_slots, dropped, renamed, new_initial = await self.check_ranking_live(init_entries)
+            kept_tags = [tag for _r, tag, _c in new_slots]
+            rename_map = dict(renamed)
+            qoda_a = rename_map.get(old["qoda_a"], old["qoda_a"]) if old["qoda_a"] else None
+            qoda_b = rename_map.get(old["qoda_b"], old["qoda_b"]) if old["qoda_b"] else None
+            if self.sheet and self.sheet.client:
+                try:
+                    raw_history = sheets.parse_qoda_history(await self.sheet.client.values(sheets.QODA))
+                    # 2b: Bereits geschriebene Zeile derselben Saison herausfiltern (sonst falsche Qoda A/B!)
+                    history = [row for row in raw_history if str(row[0]).strip() != str(old["season"]).strip()]
+                    qoda_a, qoda_b = sheets.qoda_proposal(history, kept_tags)
+                except Exception:  # noqa: BLE001
+                    pass
+            kept_set = set(kept_tags)
+            qoda_a = qoda_a if qoda_a in kept_set else None
+            qoda_b = qoda_b if qoda_b in kept_set else None
+
+            # 2c: Atomar neuen Draft ('launching') anlegen UND restart_handled 2 -> 1 setzen
+            new_did = await db.create_restarted_draft(
+                draft_id, guild.id, old["season"], old["start_date"], new_slots,
+                qoda_a, qoda_b, initial_ranking=new_initial,
+            )
+            if new_did is None:
+                return False
+            self.launching.add(new_did)
+
+        if dropped:
+            await self._admin(guild, t("draft_log_restart_pruned", tags=", ".join(f"[{x}]" for x in dropped)))
+        if renamed:
+            await self._admin(guild, t("draft_log_restart_renamed",
+                                       pairs=", ".join(f"[{o}]→[{n}]" for o, n in renamed)))
+        try:
+            cleared = await self.reset_channels(guild, await db.get_config(guild.id))
+            await self.kickoff(guild, new_did, cleared)
+        except Exception as exc:  # noqa: BLE001
+            await self.start_failed(guild, await db.get_draft(new_did), exc)
+        finally:
+            self.launching.discard(new_did)
+        return True
 
     async def _edit_amend(self, guild: discord.Guild, amend: dict, slots: List[dict], state: str, note: str = ""):
         channel = _channel(guild, await db.get_config(guild.id), "territory")
@@ -2100,7 +3375,8 @@ class DraftCog(commands.GroupCog, group_name="draft", group_description="Territo
             view.add_item(AmendButton("ok", amend["id"]))
             view.add_item(AmendButton("x", amend["id"]))
             short = await self.amend_shortfall(slots, json.loads(amend["new"]))
-            warnings = await self.amend_warnings(guild, slots, json.loads(amend["new"]))
+            warnings = await self.amend_warnings(guild, slots, json.loads(amend["new"]),
+                                                 draft=await db.get_draft(amend["draft_id"]))
         try:
             await channel.get_partial_message(amend["message_id"]).edit(
                 embed=self._amend_build(amend, slots, state, note, short=short, warnings=warnings)("en")[1], view=view)
@@ -2191,12 +3467,18 @@ class DraftCog(commands.GroupCog, group_name="draft", group_description="Territo
         await self._admin(guild, t("draft_log_amend_cancelled", id=amend_id, user=interaction.user.mention))
         await interaction.followup.send(tu(interaction, "draft_amend_cancel_done"), ephemeral=True)
 
-    async def _admin(self, guild: discord.Guild, text: str):
-        channel = admin_channel(guild, await db.get_config(guild.id))
+    async def _admin(self, guild: discord.Guild, text: str, ping: bool = False):
+        """Admin-Log; ping=True pingt zusätzlich die Admin-Rolle (laute Meldung)."""
+        config = await db.get_config(guild.id)
+        channel = admin_channel(guild, config)
         if channel is not None:
+            role = _role(guild, config, "admin") if ping else None
             try:
-                await channel.send(embed=logs.embed(t("draft_log_title"), logs.BLUE, [], description=text),
-                                   allowed_mentions=NONE_MENTIONS)
+                await channel.send(content=role.mention if role is not None else None,
+                                   embed=logs.embed(t("draft_log_title"), logs.ORANGE if ping else logs.BLUE, [],
+                                                    description=text),
+                                   allowed_mentions=discord.AllowedMentions(roles=True) if role is not None
+                                   else NONE_MENTIONS)
             except discord.HTTPException as exc:
                 log.warning("Admin-Kanal nicht beschreibbar: %s", exc)
 
