@@ -151,7 +151,8 @@ the sheet.</li>
 {ch_territory_draft} · discussion: {ch_territory_sel} · {ch_territory_de} · {ch_qoda} · {ch_final}</p>
 <h3>Order</h3>
 <ul>
-<li>Ranking by alliance power on stfc.pro, snapshot 14 days before the season; the selection starts 10 days before
+<li>Ranking by alliance power on stfc.pro, snapshot 14 days before the season - the bot posts it with a stfc.pro
+screenshot in {ch_territory_draft}; the selection starts 10 days before
 (rule 1.3.4). Only alliances with RoE confirmation take part.</li>
 <li>Number of territories by rank: 1-3: five · 4-6: four · 7-10: three · 11-18: two · from 19: free for all.</li>
 <li>Qoda first: Alliance A and B (rotation among the top 6) are asked to keep the Qoda claim or to pass.</li>
@@ -165,7 +166,7 @@ Admiral. Missing the deadline moves your alliance down one rank and the next all
 your own alliance is read from the link) - or click <strong>Suggest: community</strong> or <strong>Suggest:
 isogenite</strong>.</li>
 <li>The bot checks: the number, free territories, all connected, at least one T1, the Qoda rules and rule 4.2 (no
-free territory T2 or higher left isolated). You see a preview with the map before you confirm. If your pick means
+free territory of the tier named there or higher left isolated). You see a preview with the map before you confirm. If your pick means
 that not every alliance after you can still get its full number, you see a warning and have to confirm twice.</li>
 </ol>
 <p>If no free T1 territory is left, remaining alliances are skipped automatically (admins can reopen the selection
@@ -185,6 +186,35 @@ territory is rejected, the second try is confirmed; the next alliance gets a rem
 <figure><img src="{prefix}/static/territory-link-and-suggestion.gif" width="960" height="640" loading="lazy"
 alt="Animation: one alliance submits a territory.lol link, the next one takes the community suggestion">
 <figcaption>The same with a territory.lol link - and with the community suggestion.</figcaption></figure>
+<h3 id="territory-guidelines">How the admins apply the territory rules</h3>
+<p class="meta">Until December 2026 this was section 5 of the territory rules ("Administrative Guidelines"). It is set
+by the admins - not by the Senate or the Admirals. It does not replace any rule; it explains how the admins and the bot
+apply them. The rules themselves: {ch_territory_rules}.</p>
+<h4>Procedure</h4>
+<ul>
+<li>The selection runs through the 401-Bot in {ch_territory_draft}, based on the ranking snapshot (rule 2.2.2). At the
+snapshot the bot posts the ranking with a stfc.pro screenshot there.</li>
+<li>Territories per rank (2.3), the tier in rule 4.2 and the hours per turn (4.3) are taken from the rules that apply to
+the season and are fixed with the ranking.</li>
+<li>The bot checks every selection against rules 2.3, 3.5 and 4.2: at least one T1, all territories connected. If a
+selection cannot avoid leaving a territory isolated, it must be confirmed on purpose and is shown publicly.</li>
+<li>If fewer territories than the rank allows are still possible, the largest possible number applies. An alliance can
+take fewer on purpose (at least one) after confirming twice.</li>
+<li>Each confirmed selection is shown right away. After the last turn, the overall result with the final map is posted
+in {ch_final}. Changes agreed afterwards are entered by the admins.</li>
+</ul>
+<h4>Qoda rotation - how the admins read section 3</h4>
+<ul>
+<li><strong>In rotation (3.1):</strong> of the top 6 of the ranking snapshot (2.2.2), the two alliances that have
+waited longest since their last turn - never had one comes first, a tie goes to the higher rank. The higher-ranked of
+the two is Alliance A, the other Alliance B.</li>
+<li><strong>Had their turn:</strong> whoever was A or B in the last 3 seasons - no matter if they kept or passed Qoda
+(3.4.3). Missing the Qoda first pick counts as passing.</li>
+<li><strong>Blocked (3.1.1):</strong> whoever held Qoda in the last 30 weeks (= the last 2 seasons) is skipped.
+Passing is not holding.</li>
+<li>Before anyone else picks, A and B decide whether they keep their Qoda claim or pass (3.4). The admins check the
+proposal before the start and can change it. Current state and history: {ch_qoda}.</li>
+</ul>
 </section>
 
 <section id="senate" class="guide">

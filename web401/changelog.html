@@ -1,0 +1,103 @@
+<h1>401-Bot changelog</h1>
+<p class="lead">What changed in the 401-Bot, newest first. Short update notes are also posted in {ch_upgrade}. How
+everything works: <a href="{prefix}/guide">the guide</a>.</p>
+
+<section id="2026-12-24" class="guide">
+<h2>2026-12-24 - Territory selection reworked, rules only for rules</h2>
+<h3>🗺️ Territory selection</h3>
+<ul>
+<li>Admins plan a season with its start date only. The bot takes the ranking snapshot 14 days before (rule 2.2.2) and
+starts the selection 10 days before (rule 1.3.4) by itself.</li>
+<li>At the snapshot the bot posts the ranking with a stfc.pro screenshot in {ch_territory_draft} and clears the draft
+and Qoda channels for the new season. The start post links to the ranking.</li>
+<li>If stfc.pro cannot be reached at the snapshot, the bot tries again every hour and can use the data it saved the day
+before.</li>
+<li>Territories per rank (2.3), the tier in rule 4.2 and the hours per turn (4.3) are read from the rules. A rule change
+counts for a season only if its vote began in time (rule 1.2); the values are fixed together with the ranking.</li>
+<li>Qoda rotation is rolling: the two top-6 alliances that have waited longest since their last turn are proposed
+(never had a turn comes first, a tie goes to the higher rank). The Qoda card shows the top 6 of the last 3 seasons, and
+the Qoda History in the sheet records each season's top 6.</li>
+<li>An alliance can take fewer territories than its rank allows (at least one) after confirming twice.</li>
+<li>The "not every later alliance gets its full number" warning only appears for the pick that actually causes it.</li>
+<li>Changes between the ranking and the start - renames, merges, alliances that are gone - are found and shown to the
+admins, who decide. Automatic changes to alliances stay switched off for now; the bot only reports them.</li>
+<li>More robust: a missing turn card is posted again, failed posts are retried, and a restart no longer holds up the
+selection.</li>
+</ul>
+<h3>📜 Rules</h3>
+<ul>
+<li>Section 5 of the territory rules ("Administrative Guidelines") moved to the guide:
+<a href="{prefix}/guide#territory-guidelines">how the admins apply the territory rules</a>. The rules channel now only
+holds rules.</li>
+<li>The admins' reading of the Qoda rotation was updated to the rolling rotation.</li>
+</ul>
+<h3>🏛️ Senate</h3>
+<ul>
+<li>Vote reminders are removed when a vote ends, and old admin vote cards are cleaned up.</li>
+<li>Rule changes that the Senate accepts are checked by the bot: values it uses (see above) are taken over, any other
+change is flagged to the admins.</li>
+</ul>
+<h3>🌐 Website and more</h3>
+<ul>
+<li>New: this changelog.</li>
+<li>Territory check hints are shown in your Discord language, long lists and replies always fit into Discord, and the
+member panels link the guide.</li>
+</ul>
+</section>
+
+<section id="2026-12-21" class="guide">
+<h2>2026-12-21 - Fixes for votes and territory swaps</h2>
+<ul>
+<li>A running vote always ends on time, even if a vote channel is changed or missing. <strong>Show my vote</strong> no
+longer counts you into the turnout of an everyone vote. Vote cards can no longer show up twice or get their buttons back
+after the end, and a vote title can never ping everyone.</li>
+<li>An agreed swap between alliances is applied in one step. Open swaps are closed automatically when a pick is undone
+or the selection ends.</li>
+<li>When an admin posts a swap (<code>/draft amend</code>), the card warns if later alliances can no longer all get
+their full number, if an alliance gives up all its territories, or if a T1 territory is left without a free
+neighbour.</li>
+</ul>
+</section>
+
+<section id="2026-12-20" class="guide">
+<h2>2026-12-20 - Pronouns, resolve reasons, a new draft channel</h2>
+<ul>
+<li>✏️ Pronouns: click <strong>Pronouns</strong> in {ch_update_name} - shown behind your name as long as the nickname
+fits into 32 characters.</li>
+<li>🚨 <strong>Mark as resolved</strong> asks for the reason (apology sent, false report, player kicked or left,
+proven 0-node or other). It is shown in the thread, the log and the sheet.</li>
+<li>🗺️ Every turn is posted in {ch_territory_draft} (only the bot's cards and buttons); the discussion channels get a
+short notice with a link.</li>
+<li>🔁 Two alliances can swap confirmed territories during the selection: an admin posts the change with
+<code>/draft amend</code>, it applies once a leader of every affected alliance clicked <strong>Agree</strong>.</li>
+<li>Before you confirm your territories, the bot checks whether every alliance after you can still get its full
+number. If not, you see a warning and have to confirm twice.</li>
+<li>🏛️ Proposals and votes show an ID on their cards (PROP-0001 / VOTE-0001).</li>
+<li>Fixed: long vote cards stay within Discord's limits, a turn can no longer open twice, support for a proposal is
+checked again at the end of the discussion.</li>
+</ul>
+</section>
+
+<section id="2026-12-13" class="guide">
+<h2>2026-12-13 - Counting: comments and maths</h2>
+<ul>
+<li>Write something after your number (<code>58 nice</code>) or do maths (<code>100/2</code>, <code>7*9</code>,
+<code>2^6</code>) - the result has to be the next whole number.</li>
+<li>Two posts with the same number at once: the second one is removed, the chain stays. Old rounds are no longer
+cleared.</li>
+</ul>
+</section>
+
+<section id="2026-12-12" class="guide">
+<h2>2026-12-12 - The switch to the 401-Bot</h2>
+<ul>
+<li>Name updates in {ch_update_name}, checked against stfc.pro; linked players are kept in sync once a day.</li>
+<li>Verification in {ch_verify} with private tickets - Admirals and Vice Admirals decide for their own alliance.</li>
+<li>RoE confirmation by the Admiral in {ch_roe_confirm}; every alliance gets its RoE forum.</li>
+<li>Admirals manage Commodore, Diplomat, Territory and Senate roles and their Vice Admiral on this website.</li>
+<li>RoE reports through {ch_report}, with resolve, deadlines and the record in the 401 Database sheet.</li>
+<li>Senate proposals and secret votes run through the bot, and the bot posts the RoE and the territory rules.</li>
+<li>Games: counting forever and the one-word story started fresh, the GIF battle is checked by the bot.</li>
+<li>The territory selection for Season 14 was set up in the bot.</li>
+</ul>
+</section>

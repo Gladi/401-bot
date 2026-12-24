@@ -166,6 +166,27 @@ class WebTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(gif.headers["Content-Type"], "image/gif")
         self.assertIn('href="/guide"', await (await self.client.get("/")).text())
 
+    async def test_changelog_is_public_and_english(self):
+        import re
+        from web401 import guide
+        resp = await self.client.get("/changelog?lang=de")
+        self.assertEqual(resp.status, 200)
+        text = await resp.text()
+        self.assertIn('<div lang="en"><h1>401-Bot changelog</h1>', text)
+        self.assertNotIn("{", text.split("<body>", 1)[1])                 # kein Platzhalter übrig
+        self.assertNotIn("style=", text)
+        self.assertIsNone(resp.headers.get("Cache-Control"))
+        links = re.findall(r'discord.com/channels/(\d+)/(\d+)', text)
+        known = {str(cid) for cid, _name in guide.CHANNELS.values()}
+        self.assertTrue(links and all(g == str(guide.GUILD) and c in known for g, c in links))
+        dates = re.findall(r'<section id="(\d{4}-\d{2}-\d{2})" class="guide">', text)
+        self.assertEqual(dates, sorted(dates, reverse=True))               # neueste zuerst
+        self.assertIn('href="/guide#territory-guidelines"', text)
+        for lang in ("en", "de", "fr", "es", "it", "ru"):                 # der Anker aus dem Changelog gibt es überall
+            self.assertIn('id="territory-guidelines"', guide.guide_page("", lang))
+        for page in ("/guide", "/"):
+            self.assertIn('href="/changelog"', await (await self.client.get(page)).text())
+
     async def test_single_alliance_redirect_and_page(self):
         self.login()
         resp = await self.client.get("/", allow_redirects=False)

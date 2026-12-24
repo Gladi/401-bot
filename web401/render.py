@@ -59,7 +59,7 @@ def layout(title: str, body: str, prefix: str, lang: str = "en", path: str = "/"
 <body>
 <header class="top"><div class="wrap">
 <a class="brand" href="{prefix}/">{esc(brand)}</a>
-<div class="tools"><a class="link-button" href="{prefix}/guide">{esc(tx(lang, "nav_guide"))}</a>{who}<button class="theme-toggle" type="button" hidden></button></div>
+<div class="tools"><a class="link-button" href="{prefix}/guide">{esc(tx(lang, "nav_guide"))}</a><a class="link-button" href="{prefix}/changelog">{esc(tx(lang, "nav_changelog"))}</a>{who}<button class="theme-toggle" type="button" hidden></button></div>
 {_langs(lang, path)}
 </div></header>
 <main><div class="wrap">

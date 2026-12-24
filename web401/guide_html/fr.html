@@ -152,7 +152,8 @@ la feuille.</li>
 {ch_territory_draft} · discussion : {ch_territory_sel} · {ch_territory_de} · {ch_qoda} · {ch_final}</p>
 <h3>Ordre</h3>
 <ul>
-<li>Classement selon la puissance de l'alliance sur stfc.pro, capture 14 jours avant la saison ; la sélection commence 10 jours avant
+<li>Classement selon la puissance de l'alliance sur stfc.pro, capture 14 jours avant la saison - le bot la publie avec une capture d'écran
+de stfc.pro dans {ch_territory_draft} ; la sélection commence 10 jours avant
 (règle 1.3.4). Seules les alliances ayant confirmé les RoE participent.</li>
 <li>Nombre de territoires par rang : 1-3 : cinq · 4-6 : quatre · 7-10 : trois · 11-18 : deux · à partir de 19 : libre pour tous.</li>
 <li>Qoda d'abord : Alliance A et B (rotation parmi le top 6) sont invitées à conserver leur revendication sur Qoda ou à passer.</li>
@@ -166,7 +167,7 @@ Admiral. Dépasser le délai fait descendre ton alliance d'un rang et monter l'a
 ta propre alliance est lue depuis le lien) - ou clique sur <strong>Suggest: community</strong> ou <strong>Suggest:
 isogenite</strong>.</li>
 <li>Le bot vérifie : le nombre, les territoires libres, tous connectés, au moins un T1, les règles de Qoda et la règle 4.2 (aucun
-territoire libre T2 ou supérieur laissé isolé). Tu vois un aperçu avec la carte avant de confirmer. Si ton choix implique
+territoire libre du niveau indiqué dans cette règle ou supérieur laissé isolé). Tu vois un aperçu avec la carte avant de confirmer. Si ton choix implique
 que les alliances suivantes ne peuvent plus obtenir leur quota complet, un avertissement s'affiche et tu dois confirmer deux fois.</li>
 </ol>
 <p>S'il ne reste aucun territoire T1 libre, les alliances restantes sont automatiquement ignorées (les admins peuvent rouvrir la sélection
@@ -186,6 +187,36 @@ territoire déjà pris est rejeté, le second essai est confirmé ; l'alliance s
 <figure><img src="{prefix}/static/territory-link-and-suggestion.gif" width="960" height="640" loading="lazy"
 alt="Animation : une alliance soumet un lien territory.lol, la suivante choisit la suggestion de la communauté">
 <figcaption>La même chose avec un lien territory.lol - et avec la suggestion de la communauté.</figcaption></figure>
+<h3 id="territory-guidelines">Comment les admins appliquent les règles de territoire</h3>
+<p class="meta">Jusqu'en décembre 2026, c'était la section 5 des règles de territoire (« Administrative Guidelines »).
+Elle est fixée par les admins - ni par le Sénat ni par les Amiraux. Elle ne remplace aucune règle ; elle explique comment
+les admins et le bot les appliquent. Les règles elles-mêmes : {ch_territory_rules}.</p>
+<h4>Déroulement</h4>
+<ul>
+<li>La sélection se fait via le 401-Bot dans {ch_territory_draft}, sur la base de la capture du classement (règle
+2.2.2). À la date de la capture, le bot y publie le classement avec une capture d'écran de stfc.pro.</li>
+<li>Le nombre de territoires par rang (2.3), le niveau de la règle 4.2 et les heures par tour (4.3) viennent des règles
+valables pour la saison et sont fixés avec le classement.</li>
+<li>Le bot vérifie chaque sélection selon les règles 2.3, 3.5 et 4.2 : au moins un T1, tous les territoires connectés.
+Si une sélection ne peut pas éviter d'isoler un territoire, elle doit être confirmée volontairement et est affichée
+publiquement.</li>
+<li>Si moins de territoires que le rang ne le permet sont encore possibles, le plus grand nombre possible s'applique.
+Une alliance peut en prendre moins volontairement (au moins un) après une double confirmation.</li>
+<li>Chaque sélection confirmée est affichée tout de suite. Après le dernier tour, le résultat complet avec la carte
+finale est publié dans {ch_final}. Les changements convenus ensuite sont saisis par les admins.</li>
+</ul>
+<h4>Rotation de Qoda - comment les admins lisent la section 3</h4>
+<ul>
+<li><strong>En rotation (3.1) :</strong> parmi le top 6 de la capture du classement (2.2.2), les deux alliances qui
+attendent depuis le plus longtemps leur dernier tour - celles qui n'en ont jamais eu passent d'abord, à égalité le
+meilleur rang l'emporte. La mieux classée des deux est l'Alliance A, l'autre l'Alliance B.</li>
+<li><strong>Ont eu leur tour :</strong> celles qui étaient A ou B lors des 3 dernières saisons - qu'elles aient gardé
+Qoda ou passé (3.4.3). Manquer le premier choix de Qoda compte comme passer.</li>
+<li><strong>Bloquées (3.1.1) :</strong> celles qui ont détenu Qoda au cours des 30 dernières semaines (= les 2 dernières
+saisons) sont sautées. Passer n'est pas détenir.</li>
+<li>Avant que les autres ne choisissent, A et B décident si elles gardent leur droit sur Qoda ou passent (3.4). Les
+admins vérifient la proposition avant le début et peuvent la modifier. État actuel et historique : {ch_qoda}.</li>
+</ul>
 </section>
 
 <section id="senate" class="guide">

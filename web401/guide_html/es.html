@@ -151,7 +151,8 @@ la hoja de cálculo.</li>
 {ch_territory_draft} · debate: {ch_territory_sel} · {ch_territory_de} · {ch_qoda} · {ch_final}</p>
 <h3>Orden</h3>
 <ul>
-<li>Clasificación por poder de alianza en stfc.pro, captura 14 días antes de la temporada; la selección empieza 10 días antes
+<li>Clasificación por poder de alianza en stfc.pro, captura 14 días antes de la temporada - el bot la publica con una captura de pantalla
+de stfc.pro en {ch_territory_draft}; la selección empieza 10 días antes
 (regla 1.3.4). Solo participan las alianzas con confirmación de RoE.</li>
 <li>Número de territorios según el rango: 1-3: cinco · 4-6: cuatro · 7-10: tres · 11-18: dos · a partir del 19: todos contra todos.</li>
 <li>Qoda primero: se pregunta a las alianzas A y B (rotación entre el top 6) si mantienen el reclamo de Qoda o pasan.</li>
@@ -165,7 +166,7 @@ Admiral. Si se pasa el plazo, tu alianza baja un puesto y la siguiente sube.</li
 solo se lee tu propia alianza), o haz clic en <strong>Suggest: community</strong> o <strong>Suggest:
 isogenite</strong>.</li>
 <li>El bot comprueba: la cantidad, territorios libres, todos conectados, al menos un T1, las reglas de Qoda y la regla 4.2 (ningún
-territorio libre T2 o superior queda aislado). Verás una vista previa con el mapa antes de confirmar. Si tu elección hace
+territorio libre del nivel indicado en esa regla o superior queda aislado). Verás una vista previa con el mapa antes de confirmar. Si tu elección hace
 que alguna alianza posterior no pueda obtener su número completo, verás un aviso y tendrás que confirmar dos veces.</li>
 </ol>
 <p>Si no quedan territorios T1 libres, las alianzas restantes se saltan automáticamente (los admins pueden reabrir la selección
@@ -184,6 +185,36 @@ alt="Animación: el bot menciona a una alianza, un miembro no puede enviar, el e
 <figure><img src="{prefix}/static/territory-link-and-suggestion.gif" width="960" height="640" loading="lazy"
 alt="Animación: una alianza envía un enlace de territory.lol, la siguiente acepta la sugerencia de la comunidad">
 <figcaption>Lo mismo con un enlace de territory.lol y con la sugerencia de la comunidad.</figcaption></figure>
+<h3 id="territory-guidelines">Cómo aplican los admins las reglas de territorio</h3>
+<p class="meta">Hasta diciembre de 2026 esto era la sección 5 de las reglas de territorio («Administrative
+Guidelines»). La fijan los admins, no el Senado ni los Almirantes. No sustituye ninguna regla; explica cómo las aplican
+los admins y el bot. Las reglas: {ch_territory_rules}.</p>
+<h4>Procedimiento</h4>
+<ul>
+<li>La selección se hace con el 401-Bot en {ch_territory_draft}, según la captura de la clasificación (regla 2.2.2).
+En la fecha de la captura, el bot publica allí la clasificación con una captura de pantalla de stfc.pro.</li>
+<li>Los territorios por rango (2.3), el nivel de la regla 4.2 y las horas por turno (4.3) salen de las reglas válidas
+para la temporada y se fijan con la clasificación.</li>
+<li>El bot comprueba cada selección según las reglas 2.3, 3.5 y 4.2: al menos un T1, todos los territorios conectados.
+Si una selección no puede evitar dejar un territorio aislado, hay que confirmarla expresamente y se muestra en
+público.</li>
+<li>Si ya solo son posibles menos territorios de los que permite el rango, se aplica el mayor número posible. Una
+alianza puede tomar menos a propósito (al menos uno) tras confirmar dos veces.</li>
+<li>Cada selección confirmada se muestra al momento. Tras el último turno, el resultado completo con el mapa final se
+publica en {ch_final}. Los cambios acordados después los introducen los admins.</li>
+</ul>
+<h4>Rotación de Qoda: cómo leen los admins la sección 3</h4>
+<ul>
+<li><strong>En rotación (3.1):</strong> del top 6 de la captura de la clasificación (2.2.2), las dos alianzas que más
+tiempo llevan esperando desde su último turno; las que nunca lo tuvieron van primero y, en caso de empate, gana el rango
+más alto. La mejor clasificada de las dos es la Alianza A, la otra la Alianza B.</li>
+<li><strong>Ya tuvieron su turno:</strong> quienes fueron A o B en las últimas 3 temporadas, tanto si se quedaron Qoda
+como si pasaron (3.4.3). Perder la primera elección de Qoda cuenta como pasar.</li>
+<li><strong>Bloqueadas (3.1.1):</strong> quien tuvo Qoda en las últimas 30 semanas (= las últimas 2 temporadas) se
+salta. Pasar no es tener.</li>
+<li>Antes de que elija nadie más, A y B deciden si mantienen su derecho a Qoda o pasan (3.4). Los admins revisan la
+propuesta antes del inicio y pueden cambiarla. Estado actual e historial: {ch_qoda}.</li>
+</ul>
 </section>
 
 <section id="senate" class="guide">

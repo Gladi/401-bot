@@ -305,6 +305,23 @@ def diff(change: dict) -> str:
     return "\n".join(out)
 
 
+def remove_admin(ruleset: str, blocks: List[dict], key: str) -> Tuple[List[dict], List[dict]]:
+    """Abschnitt der Admins samt Unterpunkten entfernen (Kapitel "5" nimmt 5.1, 5.2 … mit) - ohne Abstimmung, nur für
+    Abschnitte, die keine Regel sind (admin_only). Gibt (neue Blöcke, entfernte Blöcke) zurück; ValueError sonst."""
+    if not admin_only(ruleset, blocks, key):
+        raise ValueError("not_admin_section")
+    base = key.rstrip("+")
+    gone = [i for i, b in enumerate(blocks)
+            if (k := b["key"].rstrip("+")) == base or k.startswith(base + ".")]
+    if not gone or len(gone) == len(editable(blocks)) or len(blocks) - len(gone) < 1:
+        raise ValueError("cannot_remove")
+    out = [dict(b, tail=list(b["tail"])) for i, b in enumerate(blocks) if i not in gone]
+    first = gone[0]
+    if blocks[first]["start"] and first < len(out):      # Nachfolger beginnt dann einen neuen Beitrag
+        out[first]["start"] = True
+    return out, [blocks[i] for i in gone]
+
+
 def summary(change: dict) -> str:
     name = RULESETS[change["ruleset"]][0]
     where = change["key"]

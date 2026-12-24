@@ -184,6 +184,11 @@ async def guide_page(request: web.Request):
     return _page(guide.guide_page(request.app[CONFIG].prefix, _lang(request, _session(request)[1]), request.path))
 
 
+async def changelog_page(request: web.Request):
+    """Öffentlicher Changelog (ohne Anmeldung, vorerst nur Englisch)."""
+    return _page(guide.changelog_page(request.app[CONFIG].prefix, _lang(request, _session(request)[1]), request.path))
+
+
 async def index(request: web.Request):
     cfg, (_token, session) = request.app[CONFIG], _session(request)
     lang = _lang(request, session)
@@ -340,7 +345,7 @@ async def security_headers(request: web.Request, handler):
     extra = dict(HEADERS) | ({"Strict-Transport-Security": "max-age=31536000"} if cfg.secure else {})
     if not request.path.startswith(f"{cfg.prefix}/static/"):
         extra["Vary"] = "Cookie, Accept-Language"  # Sprache hängt am Cookie bzw. am Browser
-        if not request.path.startswith(f"{cfg.prefix}/guide"):
+        if not request.path.startswith((f"{cfg.prefix}/guide", f"{cfg.prefix}/changelog")):
             extra["Cache-Control"] = "no-store"   # Seiten mit Namen und CSRF-Token nie im Browser-Cache
     try:
         resp = await handler(request)
@@ -368,6 +373,7 @@ def create_app(cfg: Config) -> web.Application:
     app.router.add_get(f"{p}/healthz", healthz)
     app.router.add_get(f"{p}/", index)
     app.router.add_get(f"{p}/guide", guide_page)
+    app.router.add_get(f"{p}/changelog", changelog_page)
     app.router.add_get(f"{p}/login", login)
     app.router.add_get(f"{p}/callback", callback)
     app.router.add_post(f"{p}/logout", logout)

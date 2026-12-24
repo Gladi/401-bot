@@ -155,7 +155,8 @@ vorher).</li>
 {ch_territory_draft} · Diskussion: {ch_territory_sel} · {ch_territory_de} · {ch_qoda} · {ch_final}</p>
 <h3>Reihenfolge</h3>
 <ul>
-<li>Rangliste nach Allianzstärke auf stfc.pro, Stand 14 Tage vor der Saison; die Wahl beginnt 10 Tage vorher
+<li>Rangliste nach Allianzstärke auf stfc.pro, Stand 14 Tage vor der Saison - der Bot postet sie mit einem
+stfc.pro-Screenshot in {ch_territory_draft}; die Wahl beginnt 10 Tage vorher
 (Regel 1.3.4). Nur Allianzen mit RoE-Bestätigung nehmen teil.</li>
 <li>Zahl der Gebiete nach Rang: 1-3: fünf · 4-6: vier · 7-10: drei · 11-18: zwei · ab 19: frei für alle.</li>
 <li>Zuerst Qoda: Allianz A und B (Rotation unter den Top 6) werden gefragt, ob sie den Qoda-Anspruch behalten oder
@@ -170,7 +171,7 @@ den Vice Admiral. Wer die Frist verpasst, rutscht einen Rang nach unten, die nä
 territory.lol-Link (aus dem Link wird nur deine eigene Allianz gelesen) - oder klicke auf <strong>Suggest:
 community</strong> oder <strong>Suggest: isogenite</strong>.</li>
 <li>Der Bot prüft: die Anzahl, freie Gebiete, alle zusammenhängend, mindestens ein T1, die Qoda-Regeln und Regel 4.2
-(kein freies Gebiet ab T2 bleibt isoliert zurück). Vor dem Bestätigen siehst du eine Vorschau mit der Karte. Können
+(kein freies Gebiet ab der dort genannten Stufe bleibt isoliert zurück). Vor dem Bestätigen siehst du eine Vorschau mit der Karte. Können
 nach deiner Wahl nicht mehr alle Allianzen nach dir ihre volle Anzahl bekommen, siehst du eine Warnung und musst
 zweimal bestätigen.</li>
 </ol>
@@ -192,6 +193,35 @@ nimmt einen Vorschlag">
 <figure><img src="{prefix}/static/territory-link-and-suggestion.gif" width="960" height="640" loading="lazy"
 alt="Animation: Eine Allianz reicht einen territory.lol-Link ein, die nächste nimmt den Community-Vorschlag">
 <figcaption>Dasselbe mit einem territory.lol-Link - und mit dem Community-Vorschlag.</figcaption></figure>
+<h3 id="territory-guidelines">Wie die Admins die Gebietsregeln anwenden</h3>
+<p class="meta">Bis Dezember 2026 war das Abschnitt 5 der Gebietsregeln („Administrative Guidelines“). Er wird von den
+Admins festgelegt - nicht vom Senat und nicht von den Admiralen. Er ersetzt keine Regel, sondern erklärt, wie die Admins
+und der Bot sie anwenden. Die Regeln selbst: {ch_territory_rules}.</p>
+<h4>Ablauf</h4>
+<ul>
+<li>Die Wahl läuft über den 401-Bot in {ch_territory_draft} und beruht auf dem Ranking-Stand (Regel 2.2.2). Zum Stichtag
+postet der Bot dort die Rangliste mit einem stfc.pro-Screenshot.</li>
+<li>Gebiete je Rang (2.3), die Stufe aus Regel 4.2 und die Stunden je Zug (4.3) kommen aus den Regeln, die für die
+Saison gelten, und werden mit dem Ranking festgehalten.</li>
+<li>Der Bot prüft jede Auswahl gegen die Regeln 2.3, 3.5 und 4.2: mindestens ein T1, alle Gebiete zusammenhängend. Lässt
+sich eine Isolation nicht vermeiden, muss die Auswahl ausdrücklich bestätigt werden und wird öffentlich angezeigt.</li>
+<li>Sind weniger Gebiete möglich, als der Rang erlaubt, gilt die größte mögliche Anzahl. Eine Allianz kann bewusst
+weniger nehmen (mindestens eines), wenn sie zweimal bestätigt.</li>
+<li>Jede bestätigte Auswahl erscheint sofort. Nach dem letzten Zug wird das Gesamtergebnis mit der fertigen Karte in
+{ch_final} gepostet. Später vereinbarte Änderungen tragen die Admins ein.</li>
+</ul>
+<h4>Qoda-Rotation - wie die Admins Abschnitt 3 lesen</h4>
+<ul>
+<li><strong>In der Rotation (3.1):</strong> von den Top 6 des Ranking-Stands (2.2.2) die beiden Allianzen, die am
+längsten nicht mehr dran waren - wer noch nie dran war, zuerst; bei Gleichstand der höhere Rang. Die höher platzierte
+der beiden ist Allianz A, die andere Allianz B.</li>
+<li><strong>Waren dran:</strong> wer in den letzten 3 Seasons A oder B war - egal ob Qoda behalten oder abgegeben
+(3.4.3). Wer den Qoda-Erstzug verpasst, gilt als abgegeben.</li>
+<li><strong>Gesperrt (3.1.1):</strong> wer Qoda in den letzten 30 Wochen (= den letzten 2 Seasons) gehalten hat, wird
+übersprungen. Abgeben ist kein Halten.</li>
+<li>Bevor jemand anderes wählt, entscheiden A und B, ob sie ihren Qoda-Anspruch behalten oder abgeben (3.4). Die Admins
+prüfen den Vorschlag vor dem Start und können ihn ändern. Aktueller Stand und Verlauf: {ch_qoda}.</li>
+</ul>
 </section>
 
 <section id="senate" class="guide">

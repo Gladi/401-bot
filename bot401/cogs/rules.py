@@ -719,6 +719,47 @@ class RulesCog(commands.GroupCog, group_name="rules", group_description="Rule se
         await interaction.followup.send(text if ok else t("rules_saved_not_published", version=new, reason=text),
                                         ephemeral=True)
 
+    @app_commands.command(name="remove", description="Take out a section set by the admins (not a rule) without a vote")
+    @app_commands.choices(ruleset=RULESET_CHOICES)
+    @app_commands.autocomplete(section=_section_complete)
+    @app_commands.describe(section="Admin section - a chapter takes its points with it", reason="Why (archive and log)")
+    async def remove(self, interaction: discord.Interaction, ruleset: app_commands.Choice[str], section: str,
+                     reason: app_commands.Range[str, 1, 200]):
+        cur = await self.current(interaction.guild_id, ruleset.value)
+        block = rl.find(cur[1], section) if cur else None
+        if block is None:
+            await interaction.response.send_message(t("rules_no_section") if cur else t("rules_not_imported"),
+                                                    ephemeral=True)
+            return
+        try:
+            blocks, gone = rl.remove_admin(ruleset.value, cur[1], section)
+            rl.render(ruleset.value, blocks)
+        except ValueError as exc:
+            await interaction.response.send_message(t("rules_invalid", reason=error_text(exc)), ephemeral=True)
+            return
+        version, reason = cur[0], reason.strip()
+        names = ", ".join(plain(rl.label(b)) for b in gone)
+
+        async def run(i: discord.Interaction) -> str:
+            now = await self.current(i.guild_id, ruleset.value)
+            if now is None or now[0] != version:
+                return t("rules_changed_meanwhile")
+            new, ok, text = await self.new_version(i.guild, ruleset.value, blocks, i.user.id,
+                                                   f"remove {section}: {reason}"[:200])
+            diff = rl.diff({"action": "remove", "old": "\n".join(b["text"] for b in gone), "text": ""})
+            short = diff if len(diff) <= 940 else diff[:940].rsplit("\n", 1)[0] + "\n…"
+            await self._admin(i.guild, logs.embed(t("ruleslog_t_remove"), logs.ORANGE, [
+                (t("ruleslog_f_ruleset"), f"{ruleset.name} · {section}", True),
+                (t("ruleslog_f_version"), str(new), True), (t("rolelog_f_by"), i.user.mention, True),
+                (t("rules_f_reason"), plain(reason), False), (t("ruleslog_f_diff"), f"```diff\n{short}\n```", False)]))
+            await self.archive_note(i.guild, ruleset.value, t("rules_arch_remove_title", section=section), [
+                t("rules_arch_remove", user=i.user.mention, version=new, reason=plain(reason)), "",
+                f"```diff\n{diff}\n```"])
+            return text if ok else t("rules_saved_not_published", version=new, reason=text)
+        await interaction.response.send_message(
+            t("rules_remove_confirm", section=section, ruleset=ruleset.name, version=version, names=names,
+              reason=plain(reason))[:1900], view=Confirm(interaction.user.id, run), ephemeral=True)
+
     @app_commands.command(name="restore", description="Bring back an earlier version as the newest one")
     @app_commands.choices(ruleset=RULESET_CHOICES)
     @app_commands.autocomplete(version=_version_complete)

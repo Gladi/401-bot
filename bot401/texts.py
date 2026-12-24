@@ -564,7 +564,7 @@ T = {
     "terr_qoda_b": "Alliance B (rule 3.5.3): take {nujord} and {rest}.",
     "terr_qoda_b_any": "Alliance B (rule 3.5.3): take {nujord} and the remaining one of Framtid/Duportas.",
     "terr_isolated_more": "Rule 4.2: {names} would be left without a free neighbour - other selections of the same "
-                          "size leave only {n}. Please choose one of them (rule 5.1.4: only what cannot be avoided).",
+                          "size leave only {n}. Please choose one of them (only what cannot be avoided).",
     "terr_isolated": "Rule 4.2: {names} would be left isolated - nobody could claim it.",
     "terr_isolated_t1": "Rule 4.2: {names} would be left without a free neighbour - later alliances could only take "
                         "it on its own.",
@@ -1292,6 +1292,11 @@ T = {
     "rules_err_cannot_remove": "this section cannot be removed.",
     "rules_err_bad_action": "unknown action.",
     "rules_err_admin_section": "this section is set by the admins and cannot be changed by a vote.",
+    "rules_err_not_admin_section": "only sections set by the admins can be removed here - a rule needs a Senate vote to change.",
+    "rules_remove_confirm": "🗑️ Remove **{section}** from **{ruleset}** (version {version}) without a vote? This takes out: {names}\nReason: {reason}\nThe rule posts are posted again afterwards.",
+    "rules_arch_remove_title": "admin removal of {section}",
+    "rules_arch_remove": "🗑️ Removed by {user} without a vote (version {version}). Reason: {reason}",
+    "ruleslog_t_remove": "Rules Section Removed",
     "ruleslog_t_import": "Rules Imported", "ruleslog_t_publish": "Rules Posted", "ruleslog_t_edit": "Rules Edited",
     "ruleslog_t_restore": "Rules Restored", "ruleslog_t_translation": "Rules Translation Failed",
     "ruleslog_f_ruleset": "📜 Rule set", "ruleslog_f_version": "🔢 Version", "ruleslog_f_lang": "🌐 Language",

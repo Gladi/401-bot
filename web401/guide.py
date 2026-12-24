@@ -35,10 +35,12 @@ CHANNELS = {
     "bot": (1581701826397601885, "🤖〢401-bot"), "roles_info": (1484893844255281293, "⭐〢roles"),
     "verification_info": (1544355031451697232, "☑️〢verification"),
     "questions": (1581701827983056998, "❓〢bot-questions"),
+    "upgrade": (1579379631826673674, "🛠️〢upgrade-status"),
 }
 SECTIONS = ["overview", "verification", "roles", "roe-confirmation", "roe-reports", "territory", "senate", "games",
             "questions"]
 HTML_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "guide_html")
+CHANGELOG = os.path.join(os.path.dirname(os.path.abspath(__file__)), "changelog.html")
 SECTION_RE = re.compile(r'<section id="([a-z-]+)" class="guide">\s*<h2>(.*?)</h2>', re.S)
 
 
@@ -65,3 +67,16 @@ def body(prefix: str, lang: str = "en") -> str:
 
 def guide_page(prefix: str, lang: str = "en", path: str = "/guide") -> str:
     return layout(tx(lang, "guide_title"), body(prefix, lang), prefix, lang, path, guide=True)
+
+
+@functools.lru_cache(maxsize=None)
+def changelog_template() -> str:
+    """Changelog - vorerst nur Englisch (Nutzer 2026-12-24), in jeder Sprache derselbe Text."""
+    with open(CHANGELOG, encoding="utf-8") as fh:
+        return fh.read()
+
+
+def changelog_page(prefix: str, lang: str = "en", path: str = "/changelog") -> str:
+    values = {"prefix": prefix, **{f"ch_{key}": ch(key) for key in CHANNELS}}
+    body = f'<div lang="en">{changelog_template().format_map(values)}</div>'
+    return layout(tx(lang, "changelog_title"), body, prefix, lang, path, guide=True)
