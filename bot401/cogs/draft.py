@@ -269,6 +269,7 @@ UNCHECKED_CUTOFF_HOUR = 18         # ... längstens bis 18:00 UTC am Starttag, d
 SAME_SEASON_WINDOW = 42 * 86400     # Review R11 M1: offener Datensatz < 6 Wochen entfernt = dieselbe Season
 WAIT_MIN_WINDOW = 6 * 3600          # Review R10 N1: mindestens 6 h Versuche, auch bei spätem Start
 CACHE_OFFER_AFTER = 24 * 3600      # X12: Karte „Use cached stfc.pro data“ nach 24 h Ranking-Verzug
+RESTART_STFC_WAIT = 2 * 3600       # Z42: Senats-Neustart wartet höchstens 2 h auf stfc.pro (alle 30 Min), dann Stand
 
 
 def parse_day(text: str) -> dt.date:
@@ -1695,14 +1696,17 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
                                    else f"<t:{int(row['ranking_at'])}:F>"))
         await interaction.followup.send(t("rank_planned", draft=f"<t:{int(plan['draft_at'])}:F>"), ephemeral=True)
 
-    async def start_plan_from(self, guild: discord.Guild, ranking: dict, exclude_season: Optional[str] = None) -> dict:
+    async def start_plan_from(self, guild: discord.Guild, ranking: dict, exclude_season: Optional[str] = None,
+                              found: Optional[dict] = None) -> dict:
         """Plätze und Qoda A/B aus dem eingefrorenen Ranking (beim tatsächlichen Start, 2.3): über die stfc.pro-ID
         auflösen, Fehlende überspringen, Reserve rückt nach; Qoda nach Hand-Wahl bzw. Vorschlag. Fehlt ein Halter, wird
-        die nächste berechtigte die zweite Qoda-Allianz, A/B nach Rang (4.2, vor dem Start)."""
+        die nächste berechtigte die zweite Qoda-Allianz, A/B nach Rang (4.2, vor dem Start).
+        found: gespeicherter stfc.pro-Stand statt eines Abrufs (Z42, Neustart bei Ausfall) - nur für den Abgleich über
+        die IDs; die Fusionsprüfung braucht frische Mitgliederlisten und entfällt dann wie bei einem Ausfall."""
         entries, _rosters, values = self.frozen(ranking)
         entries, merged, merge_new = await self.merge_before_start(ranking, entries)
         slots, dropped, renamed, initial = await self.check_ranking_live(
-            [(e["tag"], e.get("stfc_id")) for e in entries], bands=values["bands"])
+            [(e["tag"], e.get("stfc_id")) for e in entries], bands=values["bands"], found=found)
         kept = [tag for _r, tag, _c in slots]
         tag_by_id = holder_tags(entries, {i["stfc_id"]: i["tag"] for i in initial if i.get("stfc_id") is not None},
                                 ranking)               # Z bzw. bleibende Allianz übernimmt Qoda-Rollen (4.3, V3)
@@ -1876,7 +1880,8 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
         from bot401.cogs import rename as rename_mod
         return None if rename_mod.AUTO_ALLIANCE_ACTIONS else await db.applied_tags()
 
-    async def check_ranking_live(self, entries: List[Tuple[str, Optional[int]]], bands: Optional[List[List[int]]] = None
+    async def check_ranking_live(self, entries: List[Tuple[str, Optional[int]]], bands: Optional[List[List[int]]] = None,
+                                 found: Optional[dict] = None
                                  ) -> Tuple[List[Tuple[int, str, int]], List[str], List[Tuple[str, str]], List[dict]]:
         """Prüft eine Rangliste vor dem (Neu-)Start gegen stfc.pro primär über stfc.pro-Allianz-ID (2b):
         umbenannte Allianzen bleiben erhalten, aufgelöste fallen weg, übrige rücken auf (count_for_rank),
@@ -1890,12 +1895,15 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
         base_init = [{"rank": r, "tag": tag, "stfc_id": sid}
                      for r, (tag, sid) in enumerate(resolved, start=1) if count(r)]
         rename_cog = self.bot.get_cog("RenameCog")
-        if not resolved or rename_cog is None or getattr(rename_cog, "pro", None) is None:
+        if not resolved:
             return base_slots, [], [], base_init
-        try:
-            found = await rename_cog.pro.alliances(stale_ok=False)
-        except Exception:  # noqa: BLE001 - bei stfc.pro-Ausfall Rangliste unverändert lassen
-            return base_slots, [], [], base_init
+        if found is None:                                  # Z42: sonst gespeicherter Stand (Neustart bei Ausfall)
+            if rename_cog is None or getattr(rename_cog, "pro", None) is None:
+                return base_slots, [], [], base_init
+            try:
+                found = await rename_cog.pro.alliances(stale_ok=False)
+            except Exception:  # noqa: BLE001 - bei stfc.pro-Ausfall Rangliste unverändert lassen
+                return base_slots, [], [], base_init
         if not found:
             return base_slots, [], [], base_init
         live_by_id = {a.alliance_id: (applied or {}).get(a.alliance_id, a.tag) for a in found.values()
@@ -4847,6 +4855,8 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
                             obsolete_season = old["season"]
                         old = None
                     else:
+                        if (old.get("restart_stfc_next") or 0) > time.time():    # Z42: wartet auf stfc.pro
+                            return False
                         resuming = True
                         old_slots = await db.draft_slots(draft_id)
                         active_slot = next((s for s in old_slots if s["status"] == "active"), None)
@@ -4922,16 +4932,19 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
                 init_entries = [(s["tag"], None) for s in sorted(old_slots, key=lambda s: s["rank"])]
 
             ranking = await db.get_ranking(old["ranking_id"]) if old.get("ranking_id") else None
+            found, waiting = await self.restart_stfc(guild, old)          # Z42 [N]
+            if waiting:
+                return False
             if ranking is not None and ranking["status"] in ("frozen", "used"):   # used: Season-Start vorbei (R9 N1)
                 # V5 (Review R9 M6): Neustart = alles neu bis auf das Ranking - Reihenfolge, eingefrorene Werte, Hand-Qoda
                 # (bleibt, solange die Halter dabei sind; sonst bis Paket 3 Vorschlag wie beim Start)
-                plan = await self.start_plan_from(guild, ranking, exclude_season=old["season"])
+                plan = await self.start_plan_from(guild, ranking, exclude_season=old["season"], found=found)
                 new_slots, dropped, renamed, new_initial = (plan["slots"], plan["dropped"], plan["renamed"],
                                                             plan["initial_ranking"])
                 plan_qoda = (plan["a"], plan["b"])
             else:
                 # 2b: ID-basierte Ranking-Prüfung (umbenannte bleiben erhalten, aufgelöste raus, Aufrücken)
-                new_slots, dropped, renamed, new_initial = await self.check_ranking_live(init_entries)
+                new_slots, dropped, renamed, new_initial = await self.check_ranking_live(init_entries, found=found)
                 plan_qoda = None
             kept_tags = [tag for _r, tag, _c in new_slots]
             rename_map = dict(renamed)
@@ -4973,6 +4986,35 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
         finally:
             self.launching.discard(new_did)
         return True
+
+    async def restart_stfc(self, guild: discord.Guild, old: dict, now: Optional[float] = None
+                           ) -> Tuple[Optional[dict], bool]:
+        """Z42 [N]: vor dem Abgleich eines Senats-Neustarts stfc.pro prüfen. Antwortet es nicht, wartet der Neustart
+        (alter Draft bleibt abgebrochen, restart_handled=2) und versucht es alle 30 Min erneut, höchstens 2 h lang;
+        danach gleicht er mit dem gespeicherten stfc.pro-Stand ab (ohne Stand wie bisher ganz ohne Abgleich).
+        -> (gespeicherter Stand oder None = live bzw. ohne Abgleich, True = jetzt noch warten)."""
+        if await self.stfc_reachable():
+            if old.get("restart_stfc_since"):
+                await db.update_draft(old["id"], restart_stfc_next=None)
+                await self._admin(guild, t("draft_log_restart_stfc_back", season=old["season"]))
+            return None, False
+        now = time.time() if now is None else now
+        since = old.get("restart_stfc_since") or now
+        until = since + RESTART_STFC_WAIT
+        if now < until:
+            await db.update_draft(old["id"], restart_stfc_since=since, restart_stfc_next=min(now + STFC_RETRY, until))
+            if not old.get("restart_stfc_since"):
+                await self._admin(guild, t("draft_log_restart_waits_stfc", season=old["season"],
+                                           until=f"<t:{int(until)}:t>"))
+            return None, True
+        await db.update_draft(old["id"], restart_stfc_next=None)
+        found, taken_at = await self.cached_server_page()
+        if found:
+            await self._admin(guild, t("draft_log_restart_cache", season=old["season"], when=f"<t:{int(taken_at)}:f>",
+                                       age=int((now - taken_at) // 3600)), ping=True)
+            return found, False
+        await self._admin(guild, t("draft_log_restart_unchecked", season=old["season"]), ping=True)
+        return None, False
 
     async def _edit_amend(self, guild: discord.Guild, amend: dict, slots: List[dict], state: str, note: str = ""):
         channel = _channel(guild, await db.get_config(guild.id), "territory")

@@ -247,7 +247,9 @@ MIGRATIONS = {                                           # neue Spalten in vorha
                "wait_until": "REAL",
                "frozen_values": "TEXT",                     # Regelwerte des Rankings, beim Start kopiert (fest)
                "qoda_force_at": "REAL",                     # Z39: ab hier dürfen Admins offene Qoda-Antworten als pass werten
-               "paused_force": "REAL"},                     # Z39: Pause in der Qoda-Phase: Restzeit bis qoda_force_at
+               "paused_force": "REAL",                      # Z39: Pause in der Qoda-Phase: Restzeit bis qoda_force_at
+               "restart_stfc_since": "REAL",                # Z42: Neustart wartet seit hier auf stfc.pro (max. 2 h)
+               "restart_stfc_next": "REAL"},                # Z42: nächster stfc.pro-Versuch für den Neustart
     "draft_slots": {"remind_at": "REAL",                   # Erinnerung des Zugs (Territory, Admiral, Vize)
                     "revision": "INTEGER NOT NULL DEFAULT 0"},   # Stufe 2: Revision des Platzes
     "draft_slot_identities": {"prev_status": "TEXT", "prev_picks": "TEXT",  # Sicherung für /draft restore (b3)
@@ -744,7 +746,7 @@ set_close_message = _async(set_close_message_sync)
 # ----------------- Gebietswahl (Territory Draft) -----------------
 DRAFT_FIELDS = {"qoda_force_at", "paused_force", "frozen_values", "wait_until", "status", "start_date", "begin_at", "ranking_id", "paused_remind", "qoda_remind_at", "qoda_a", "qoda_b", "a_choice", "b_choice", "qoda_message_id", "paused_left",
                 "finished_at", "final_message_id", "corrected_at", "restart_vote_id", "restart_handled",
-                "restart_new_draft_id", "initial_ranking"}
+                "restart_new_draft_id", "initial_ranking", "restart_stfc_since", "restart_stfc_next"}
 # Stufe 2 Revisionen: nur fachliche Änderungen zählen (nicht turn_message_id, remind_at, deadline u. Ä.)
 DRAFT_REV_FIELDS = {"status", "qoda_a", "qoda_b", "a_choice", "b_choice"}
 SLOT_REV_FIELDS = {"tag", "count", "status", "picks", "qoda"}

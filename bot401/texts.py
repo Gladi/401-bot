@@ -469,6 +469,16 @@ T = {
     "draft_log_restart_obsolete": "ℹ️ Senate restart vote {id} for Season {season} was ignored because that draft was already cancelled or replaced.",
     "draft_log_cancel_disarmed_restart": "ℹ️ Pending Senate restart vote {id} for Season {season} was disarmed by /draft cancel (its result will not restart any newer draft).",
     "draft_log_restart_pruned": "🧹 Ranking check before restart removed dissolved alliances: {tags}",
+    "draft_log_restart_waits_stfc": "⏳ The restart of Season {season} waits for stfc.pro (it does not answer) - the bot "
+                                    "tries every 30 minutes until {until}, then it checks against the saved stfc.pro "
+                                    "data.",
+    "draft_log_restart_stfc_back": "✅ stfc.pro answers again - the restart of Season {season} goes on with fresh data.",
+    "draft_log_restart_cache": "🗄️ stfc.pro did not answer for 2 hours - the restart of Season {season} checks the "
+                               "ranking against the saved stfc.pro data from {when} ({age} h old). Merges cannot be "
+                               "checked without fresh member lists; the draft monitor keeps watching.",
+    "draft_log_restart_unchecked": "⚠️ stfc.pro did not answer for 2 hours and there is no saved stfc.pro data - the "
+                                   "restart of Season {season} goes on without a stfc.pro check; the draft monitor "
+                                   "keeps watching.",
     "draft_log_restart_renamed": "🏷️ Ranking check before restart kept renamed alliances (via stfc.pro ID): {pairs}",
     "draft_log_restart_qoda_warn": "⚠️ Season {season} was already finished before the Senate restart - please check Qoda History for an outdated row.",
     "draft_log_detect_dissolved": "⚠️ Draft monitor: **[{tag}]** (rank {rank}) has been missing on stfc.pro for {hours} h ({obs} checks) - no automatic draft change was made.",

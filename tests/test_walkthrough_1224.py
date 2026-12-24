@@ -458,5 +458,84 @@ class CacheFallbackTests(Base):
         self.assertIsNone(RankingMixin.cache_auto_at({"draft_at": None}))
 
 
+class RestartStfcWaitTests(Base):
+    """Z42: Senats-Neustart bei stfc.pro-Ausfall höchstens 2 h verschieben (alle 30 Min), dann gespeicherter Stand."""
+
+    def setup_restart(self, gid, live_page):
+        import json
+        from unittest.mock import patch  # noqa: F401
+        from test_draft_amend_hardening import make_cog, setup_running_draft
+        from test_draft_r47_a3 import _create_restart_vote
+        from bot401 import votes as vt
+        db.upsert_alliance_identities_sync([(1001, "ALP", "Alpha"), (1002, "BRV", "Bravo"), (1003, "CRN", "Carina"),
+                                            (1004, "DLT", "Delta")])
+        did = setup_running_draft(gid, [(1, "ALP", 5), (2, "BRV", 5), (3, "CRN", 5), (4, "DLT", 4)])
+        vid = _create_restart_vote(gid, did, "done", {"tag": vt.TAG_PASSED, "winner": 0})
+        rename = MagicMock()
+        rename.pro.alliances = AsyncMock(return_value=live_page)
+        c = make_cog()
+        c.bot.get_cog = MagicMock(side_effect=lambda name: rename if name == "RenameCog" else None)
+        c.reset_channels, c.kickoff = AsyncMock(return_value=[]), AsyncMock()
+        db.save_stfc_snapshot_sync(401, time.time() - 5 * 3600, json.dumps(
+            [{"alliance_id": aid, "tag": tag, "name": tag, "server": 401, "power": 1000, "rank": 1, "players": 20}
+             for aid, tag in ((1001, "ALP"), (1002, "BRV"), (1003, "CRN"))]))       # DLT aufgelöst
+        return c, did, vid, rename
+
+    def handle(self, c, gid, vid):
+        from unittest.mock import patch
+        with patch.object(draft_mod, "_channel", return_value=None):
+            return asyncio.run(c.handle_restart_vote(MagicMock(id=gid), db.get_vote_sync(vid)))
+
+    def logs(self, c):
+        return [x.args[1] for x in c._admin.await_args_list]
+
+    def test_waits_up_to_two_hours_then_uses_the_saved_data(self):
+        c, did, vid, _rename = self.setup_restart(24801, None)            # stfc.pro antwortet nicht
+        self.assertFalse(self.handle(c, 24801, vid))
+        old = db.get_draft_sync(did)
+        self.assertEqual((old["status"], old["restart_handled"]), ("cancelled", 2))
+        self.assertAlmostEqual(old["restart_stfc_next"], time.time() + 1800, delta=5)
+        self.assertIsNone(db.current_draft_sync(24801))
+        self.assertEqual(sum("waits for stfc.pro" in x for x in self.logs(c)), 1)
+        self.assertFalse(self.handle(c, 24801, vid))                      # vor dem nächsten Versuch: nichts
+        db.update_draft_sync(did, restart_stfc_next=time.time() - 1)      # 30 Min später, immer noch weg
+        self.assertFalse(self.handle(c, 24801, vid))
+        self.assertEqual(sum("waits for stfc.pro" in x for x in self.logs(c)), 1)   # nur einmal gemeldet
+        db.update_draft_sync(did, restart_stfc_since=time.time() - 2 * 3600 - 1, restart_stfc_next=time.time() - 1)
+        self.assertTrue(self.handle(c, 24801, vid))                       # nach 2 h: gespeicherter Stand
+        new = db.current_draft_sync(24801)
+        self.assertEqual([s["tag"] for s in db.draft_slots_sync(new["id"])], ["ALP", "BRV", "CRN"])
+        cache = [x for x in c._admin.await_args_list if "against the saved stfc.pro data from" in x.args[1]]
+        self.assertEqual(len(cache), 1)
+        self.assertIn("(5 h old)", cache[0].args[1])
+        self.assertTrue(cache[0].kwargs.get("ping"))
+        self.assertTrue(any("removed dissolved alliances: [DLT]" in x for x in self.logs(c)))
+
+    def test_stfc_back_on_a_retry_goes_on_with_fresh_data(self):
+        from bot401 import stfc
+        c, did, vid, rename = self.setup_restart(24802, None)
+        self.assertFalse(self.handle(c, 24802, vid))
+        rename.pro.alliances = AsyncMock(return_value={
+            tag: stfc.AllianceInfo(alliance_id=aid, tag=tag, name=tag, server=401, power=1000, rank=1, players=20)
+            for aid, tag in ((1001, "ALP"), (1002, "BRV"), (1004, "DLT"))})     # live: CRN weg, DLT da
+        db.update_draft_sync(did, restart_stfc_next=time.time() - 1)
+        self.assertTrue(self.handle(c, 24802, vid))
+        new = db.current_draft_sync(24802)
+        self.assertEqual([s["tag"] for s in db.draft_slots_sync(new["id"])], ["ALP", "BRV", "DLT"])
+        self.assertTrue(any("answers again" in x for x in self.logs(c)))
+        self.assertFalse(any("against the saved stfc.pro data from" in x for x in self.logs(c)))
+
+    def test_without_saved_data_it_goes_on_unchecked_after_two_hours(self):
+        c, did, vid, _rename = self.setup_restart(24803, None)
+        with db._conn() as conn:
+            conn.execute("DELETE FROM stfc_snapshots")
+        self.assertFalse(self.handle(c, 24803, vid))
+        db.update_draft_sync(did, restart_stfc_since=time.time() - 2 * 3600 - 1, restart_stfc_next=time.time() - 1)
+        self.assertTrue(self.handle(c, 24803, vid))
+        new = db.current_draft_sync(24803)
+        self.assertEqual([s["tag"] for s in db.draft_slots_sync(new["id"])], ["ALP", "BRV", "CRN", "DLT"])
+        self.assertTrue(any("no saved stfc.pro data" in x for x in self.logs(c)))
+
+
 if __name__ == "__main__":
     unittest.main()
