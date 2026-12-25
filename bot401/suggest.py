@@ -9,7 +9,7 @@
 
 Der Vorschlag ist nur eine Vorlage: die Allianz sieht ihn in der Vorschau und bestätigt wie bei einer eigenen Wahl.
 """
-from typing import Iterable, List, Optional, Sequence, Set, Tuple
+from typing import Callable, Iterable, List, Optional, Sequence, Set, Tuple
 
 from bot401.territory import TerritoryMap
 
@@ -62,9 +62,12 @@ def shortfall(m: TerritoryMap, taken: Set[str], later: Sequence[int], min_tier: 
 
 def suggest(m: TerritoryMap, mode: str, count: int, taken: Set[str], qoda: Optional[str] = None,
             qoda_taken: Sequence[str] = (), later: Sequence[int] = (),
-            reach: Optional[int] = None, min_tier: int = 2) -> Optional[List[str]]:
+            reach: Optional[int] = None, min_tier: int = 2,
+            keep_full: Optional[Callable[[frozenset], Optional[bool]]] = None) -> Optional[List[str]]:
     """Vorschlag für die Allianz am Zug. later: Gebietszahlen der folgenden Ränge in ihrer Reihenfolge.
-    reach, min_tier: Regel 4.2 wie bei der Abgabe (siehe TerritoryMap.isolated)."""
+    reach, min_tier: Regel 4.2 wie bei der Abgabe (siehe TerritoryMap.isolated).
+    keep_full (2.6 Stufe 1): Prüfung „behalten alle Späteren ihre volle Zahl?“ - dann nur Kandidaten ohne Fehlbestand
+    (in Rangfolge der Vorschläge, höchstens KEEP_FULL_TRIES Prüfungen); gibt es keinen, bleibt der beste Vorschlag."""
     taken = set(taken)
     strict = m.max_possible(count, taken, reach=reach, min_tier=min_tier,          # Review R12 H1 (Z40)
                             qoda=qoda, qoda_taken=qoda_taken) == count             # Review R15 L2: mit Qoda-Rolle
@@ -72,16 +75,31 @@ def suggest(m: TerritoryMap, mode: str, count: int, taken: Set[str], qoda: Optio
     if not found:
         return None
     if mode == "isogenite":
-        best = max(found, key=lambda s: (iso_value(m, s), -len(m.lonely_t1(taken, set(s))), _tiers(m, s)))
-        return _ordered(m, best)
+        order = sorted(found, key=lambda s: (iso_value(m, s), -len(m.lonely_t1(taken, set(s))), _tiers(m, s)),
+                       reverse=True)
+        return _ordered(m, _first_full(order, keep_full))
     # community: erst grob (keine isolierten T1, freie Nachbarschaft erhalten), dann die besten vorausrechnen
     def rough(s):
         rest = taken | set(s)
         return len(m.lonely_t1(taken, set(s))), len(m.stranded(taken, set(s), reach, min_tier)), -_open_t1(m, rest), \
             tuple(-x for x in iso_value(m, s))
     short = sorted(found, key=rough)[:LOOKAHEAD]
-    best = min(short, key=lambda s: (shortfall(m, taken | set(s), later, min_tier),) + rough(s))
-    return _ordered(m, best)
+    order = sorted(short, key=lambda s: (shortfall(m, taken | set(s), later, min_tier),) + rough(s))
+    if keep_full is not None:
+        order += [s for s in sorted(found, key=rough)[LOOKAHEAD:]]
+    return _ordered(m, _first_full(order, keep_full))
+
+
+KEEP_FULL_TRIES = 40
+
+
+def _first_full(order: List[frozenset], keep_full) -> frozenset:
+    """Erster Kandidat, bei dem alle Späteren ihre volle Zahl behalten (keep_full nicht False); sonst der erste."""
+    if keep_full is not None:
+        for cand in order[:KEEP_FULL_TRIES]:
+            if keep_full(cand) is not False:
+                return cand
+    return order[0]
 
 
 def _tiers(m: TerritoryMap, tids: Iterable[str]) -> int:

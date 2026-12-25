@@ -150,10 +150,11 @@ class FinishRowTests(unittest.TestCase):
 
 
 class ShortfallTests(unittest.TestCase):
+    """2.6: Prüfung mit Regel 4.2 und Reihenfolge (can_fill_ordered); gewarnt wird nur, wer es kippt."""
     def cog(self, before, after):
         c = make_cog(draft_values=AsyncMock(return_value={"bands": [[1, 2, 3], [3, 4, 2]]}))
         c.map = MagicMock()
-        c.map.can_fill = MagicMock(side_effect=[before, after])
+        c.map.can_fill_ordered = MagicMock(side_effect=[before, after])
         return c
 
     def slots(self):
@@ -168,12 +169,17 @@ class ShortfallTests(unittest.TestCase):
     def test_before_counts_the_own_number(self):
         c = self.cog(True, False)
         self.assertTrue(asyncio.run(c.shortfall(self.draft(), self.slots(), 2, ["x"])))
-        self.assertEqual(c.map.can_fill.call_args_list[0].args[0], [3, 2, 2])   # eigene 3 + folgende
+        first = c.map.can_fill_ordered.call_args_list[0].args
+        self.assertEqual(first[0], [(3, None), (2, None), (2, None)])          # eigene 3 + folgende
+        self.assertEqual(first[5], [1, 2, 3])                                 # Ausnahmetest: 1 bis volle Zahl
 
     def test_already_broken_before_no_warning(self):
         c = self.cog(False, False)                                   # eine frühere Wahl hat es gekippt
         self.assertFalse(asyncio.run(c.shortfall(self.draft(), self.slots(), 2, ["x"])))
-        self.assertEqual(c.map.can_fill.call_count, 1)
+        self.assertEqual(c.map.can_fill_ordered.call_count, 1)
+
+    def test_unclear_is_none(self):
+        self.assertIsNone(asyncio.run(self.cog(True, None).shortfall(self.draft(), self.slots(), 2, ["x"])))
 
 
 class StartPostTests(unittest.TestCase):

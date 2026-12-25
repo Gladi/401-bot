@@ -264,7 +264,12 @@ MIGRATIONS = {                                           # neue Spalten in vorha
     "draft_slots": {"remind_at": "REAL",                   # Erinnerung des Zugs (Territory, Admiral, Vize)
                     "revision": "INTEGER NOT NULL DEFAULT 0",    # Stufe 2: Revision des Platzes
                     "position": "INTEGER",        # Paket 4: wirksamer Rang (leer = rank); rank bleibt die feste Zeile
-                    "contacts": "TEXT"},          # 4.3 V2: Ansprechpartner beider Quellen, bis Z verifiziert ist
+                    "contacts": "TEXT",           # 4.3 V2: Ansprechpartner beider Quellen, bis Z verifiziert ist
+                    "submitted_at": "REAL",       # 2.6: „Confirm“ geklickt, Prüfung läuft (missed() wartet)
+                    "rejected_json": "TEXT",      # 2.6 W11: zuletzt abgelehnte Wahl (Picks, wer, Revision)
+                    "help_json": "TEXT",          # 2.6/2.7: gespeicherte Hilfe-Anfrage dieses Zugs
+                    "full_ok": "INTEGER NOT NULL DEFAULT 0",   # 2.7 W12: Admin hat die Sperre für diesen Zug aufgehoben
+                    "deadend": "INTEGER NOT NULL DEFAULT 0"},  # 2.7: volle Zahl nur mit 4.2-Verstoß (Zug-Hinweis)
     "draft_slot_identities": {"prev_status": "TEXT", "prev_picks": "TEXT",  # Sicherung für /draft restore (b3)
                               "action_applied_at": "REAL",                  # Trennung Erkennung vs. Ausführung (2a)
                               "merge_event_json": "TEXT",                   # gemerktes Fusions-Event bei paused (2a)
@@ -768,7 +773,8 @@ DRAFT_REV_FIELDS = {"status", "qoda_a", "qoda_b", "a_choice", "b_choice"}
 SLOT_REV_FIELDS = {"tag", "count", "status", "picks", "qoda", "position"}
 PAUSE_REASONS = ("manual", "help", "unknown_check")   # bekannte Gründe; weitere kommen mit ihren Karten
 SLOT_FIELDS = {"tag", "count", "status", "picks", "qoda", "deadline", "picked_at", "picked_by", "misses",
-               "turn_message_id", "remind_at", "position", "contacts"}
+               "turn_message_id", "remind_at", "position", "contacts", "submitted_at", "rejected_json",
+               "help_json", "full_ok", "deadend"}
 SLOT_ID_FIELDS = {"missing_since", "missing_obs", "dissolve_alerted_at", "merge_alerted_tag",
                   "prev_status", "prev_picks", "action_applied_at", "merge_event_json", "tag", "stfc_id",
                   "present_since", "present_obs", "restore_hint_at", "prev_position"}
@@ -1447,6 +1453,18 @@ def draft_events_sync(draft_id: int) -> List[dict]:
                                                     (draft_id,))]
 
 
+def last_event_seq_sync(draft_id: int) -> int:
+    with _conn() as conn:
+        return conn.execute("SELECT COALESCE(MAX(seq), 0) FROM draft_events WHERE draft_id = ?", (draft_id,)).fetchone()[0]
+
+
+def set_event_feasible_sync(draft_id: int, seq: int, feasible: Optional[bool]) -> bool:
+    """2.7: Ergebnis der Neuberechnung „bekommen alle noch ihre volle Zahl?“ am Ereignis seq ablegen."""
+    with _conn() as conn:
+        return conn.execute("UPDATE draft_events SET feasible = ? WHERE draft_id = ? AND seq = ?",
+                            (None if feasible is None else int(bool(feasible)), draft_id, seq)).rowcount == 1
+
+
 def draft_revision_sync(draft_id: int) -> Tuple[int, Dict[int, int]]:
     """(Brett-Revision, {rank: Platz-Revision}) - für Karten, die beim Klick prüfen, ob sich der Stand geändert hat."""
     with _conn() as conn:
@@ -1886,6 +1904,8 @@ get_draft = _async(get_draft_sync)
 current_draft = _async(current_draft_sync)
 latest_draft = _async(latest_draft_sync)
 running_drafts = _async(running_drafts_sync)
+last_event_seq = _async(last_event_seq_sync)
+set_event_feasible = _async(set_event_feasible_sync)
 pending_restart_drafts = _async(pending_restart_drafts_sync)
 create_restarted_draft = _async(create_restarted_draft_sync)
 due_drafts = _async(due_drafts_sync)

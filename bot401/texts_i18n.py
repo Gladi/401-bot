@@ -1350,6 +1350,40 @@ TR_MIRROR = {
                                    "Qoda-Vorrecht und bekommt {hours} Stunden mehr.",
         "draft_missed_qoda_fixed": "⏰ **[{tag}]** hat als Qoda B erneut nicht rechtzeitig gewählt. Damit die "
                                    "Qoda-Rotation funktioniert, bekommt die Allianz diese Gebiete: **{names}**.",
+        "draft_btn_help": "Hilfe anfordern",
+        "draft_check_slow": "⏳ Die Prüfung dauert länger, bitte warten …",
+        "draft_check_unclear": "Der Bot konnte die Prüfung noch nicht abschließen. Beim Bestätigen prüft er bis zu 3 "
+                               "Minuten erneut - ist es dann noch unklar, wird eure Wahl unter Vorbehalt angenommen und "
+                               "die Admins prüfen sie.",
+        "draft_short_rejected": "❌ **{names}** würde späteren Allianzen ihre volle Gebietszahl nehmen (Regel 4.2 "
+                                "Stufe 1). Wählt weniger Gebiete oder einen anderen Satz - oder drückt **Hilfe "
+                                "anfordern**, dann entscheiden die Admins.",
+        "draft_needs_help_42": "❌ Eure volle Gebietszahl geht nur mit einem Verstoß gegen Regel 4.2. Wählt weniger "
+                               "Gebiete (doppelte Rückfrage) oder drückt **Hilfe anfordern** auf eurer Zugkarte - die "
+                               "Admins entscheiden.",
+        "draft_help_outdated": "Dieser Knopf ist veraltet - das Brett hat sich geändert. Bitte erneut einreichen.",
+        "draft_help_sent": "🆘 Die Admins sind um Hilfe gebeten. Die Gebietswahl pausiert, bis sie entscheiden.",
+        "draft_help_called": "🆘 **[{tag}]** hat die Admins um Hilfe gebeten - die Gebietswahl pausiert, bis sie "
+                             "entscheiden.",
+        "draft_help_resolved": "▶️ Die Admins haben über die Hilfe-Anfrage von **[{tag}]** entschieden - die Wahl geht "
+                               "weiter.",
+        "draft_help_resolved_outdated": "▶️ Die offene Hilfe-Anfrage ist überholt - die Wahl geht weiter.",
+        "draft_undone_to": "↩️ Die Admins haben die Wahlen bis **[{tag}]** zurückgenommen ({tags}). **[{tag}]** wählt "
+                           "neu.",
+        "draft_turn_deadend": "⚠️ Eure volle Gebietszahl geht nur mit einem Verstoß gegen Regel 4.2. Wählt weniger "
+                              "Gebiete (doppelte Rückfrage) oder drückt **Hilfe anfordern** - die Admins entscheiden.",
+        "draft_turn_full_ok": "✅ Die Admins erlauben euch für diesen Zug die volle Gebietszahl (4.2-Hinweis und "
+                              "Fehlbestand angenommen). Reicht eure Wahl ein und bestätigt sie.",
+        "draft_turn_fewer_set": "ℹ️ Die Admins haben eure Gebietszahl für diesen Zug auf {count} gesetzt.",
+        "draft_turn_check_undone": "↩️ Eure Wahl wurde nach der Admin-Prüfung zurückgenommen - bitte neu wählen. Eure "
+                                   "Restzeit läuft weiter.",
+        "draft_check_reserved": "⏳ Eure Wahl ist **unter Vorbehalt** gespeichert: unklar, ob spätere Allianzen "
+                                "betroffen sind, eine manuelle Prüfung steht aus. Die Wahl pausiert, bis die Admins "
+                                "entscheiden.",
+        "draft_check_resumed": "▶️ Die Prüfung der letzten Wahl ist abgeschlossen - die Gebietswahl geht weiter.",
+        "draft_check_undone": "↩️ Die Admins haben die Wahl von **[{tag}]** nach der Prüfung zurückgenommen - "
+                              "**[{tag}]** wählt neu.",
+        "draft_suggest_short_hint": "⚠️ Jeder mögliche Satz nimmt späteren Allianzen Gebiete - dieser Vorschlag auch.",
         "draft_missed_moved": "[{tag_down}] rutscht auf Rang {down} ({down_count} Gebiete), **[{up}]** rückt auf Rang "
                               "{up_rank} ({up_count} Gebiete).",
         "draft_missed": "⏰ **[{tag}]** hat nicht rechtzeitig gewählt und rutscht auf Rang {down} ({down_count} Gebiete). "

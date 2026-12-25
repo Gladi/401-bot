@@ -49,8 +49,8 @@ class Round15Tests(unittest.TestCase):
         c.map.max_possible = MagicMock(side_effect=lambda count, taken, strict=True, **_k: 1 if strict else 2)
         asyncio.run(c.next_turn(MagicMock(id=15103), did))
         slot = next(x for x in db.draft_slots_sync(did) if x["rank"] == 8)
-        self.assertEqual((slot["status"], slot["count"]), ("active", 2))
-        self.assertEqual(c.post_turn.await_args.kwargs["note"][0], "draft_turn_full_breaks_42")
+        self.assertEqual((slot["status"], slot["count"], slot["deadend"]), ("active", 2, 1))
+        self.assertEqual(c.post_turn.await_args.kwargs["note"][0], "draft_turn_deadend")
 
     def test_suggest_passes_the_qoda_role_to_the_strictness(self):
         m = MagicMock(wraps=M)

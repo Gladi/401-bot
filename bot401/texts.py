@@ -956,6 +956,84 @@ T = {
                                "{hours} more hours.",
     "draft_missed_qoda_fixed": "⏰ **[{tag}]** did not pick in time as Qoda B again. To keep the Qoda rotation "
                                "working, it gets these territories: **{names}**.",
+    "draft_btn_help": "Call for help",
+    "draft_check_slow": "⏳ The check is taking longer, please wait …",
+    "draft_check_unclear": "The bot could not finish the check yet. When you confirm, it checks again for up to 3 "
+                           "minutes - if it is still unclear then, your pick is accepted under reservation and the "
+                           "admins check it.",
+    "draft_short_rejected": "❌ **{names}** would leave later alliances without their full number of territories "
+                            "(rule 4.2 level 1). Pick fewer territories or a different set - or press **Call for "
+                            "help** and the admins decide.",
+    "draft_needs_help_42": "❌ Your full number of territories is only possible with a rule 4.2 violation. Pick fewer "
+                           "territories (you will be asked twice) or press **Call for help** on your turn card - the "
+                           "admins decide.",
+    "draft_help_outdated": "This button is outdated - the board has changed. Please submit again.",
+    "draft_help_sent": "🆘 The admins have been asked for help. The selection is paused until they decide.",
+    "draft_help_called": "🆘 **[{tag}]** asked the admins for help - the territory selection is paused until they "
+                         "decide.",
+    "draft_help_resolved": "▶️ The admins decided on the help request of **[{tag}]** - the selection continues.",
+    "draft_help_resolved_outdated": "▶️ The open help request is outdated - the selection continues.",
+    "draft_undone_to": "↩️ The admins took back the picks up to **[{tag}]** ({tags}). **[{tag}]** picks again.",
+    "draft_turn_deadend": "⚠️ Your full number of territories is only possible with a rule 4.2 violation. Either pick "
+                          "fewer territories (you will be asked twice) or press **Call for help** - the admins decide.",
+    "draft_turn_full_ok": "✅ The admins allow your full number of territories for this turn (rule 4.2 hint and "
+                          "shortfall accepted). Submit and confirm your pick.",
+    "draft_turn_fewer_set": "ℹ️ The admins set your number of territories for this turn to {count}.",
+    "draft_turn_check_undone": "↩️ Your pick was taken back after the admin check - please pick again. Your remaining "
+                               "time continues.",
+    "draft_check_reserved": "⏳ Your pick is saved **under reservation**: it is unclear whether later alliances are "
+                            "affected, a manual check is pending. The selection is paused until the admins decide.",
+    "draft_check_resumed": "▶️ The check of the last pick is finished - the selection continues.",
+    "draft_check_undone": "↩️ The admins took back the pick of **[{tag}]** after the check - **[{tag}]** picks again.",
+    "draft_suggest_short_hint": "⚠️ Every possible set leaves later alliances short - this suggestion does too.",
+    "draft_help_kind_s": "shortfall",
+    "draft_help_kind_d": "full count only with a rule 4.2 violation",
+    "draft_help_card_t": "🆘 Help request [{tag}]",
+    "draft_help_card_s": "[{tag}] called for help: its pick would leave later alliances without their full number "
+                         "(shortfall). Submitted pick: {names}. The selection is paused (reason: help), the deadline "
+                         "stands.",
+    "draft_help_card_d": "[{tag}] called for help: its full number ({count}) is only possible with a rule 4.2 "
+                         "violation. Submitted pick: {names}. The selection is paused (reason: help), the deadline "
+                         "stands.",
+    "draft_help_card_cause": "The pick that caused it: [{cause}] - \"Undo to [{cause}]\" takes back all picks up to "
+                             "and including it.",
+    "draft_help_card_nocause": "No causing pick can be found. Instead of an undo: restart the draft or fix it with "
+                               "/draft amend.",
+    "draft_help_btn_full_s": "Full count (shortfall accepted)",
+    "draft_help_btn_full_d": "Full count – 4.2 hint and shortfall accepted",
+    "draft_help_btn_fewer": "Fewer territories",
+    "draft_help_btn_fewer_d": "Fewer territories (5.1.5)",
+    "draft_help_btn_undo": "Undo to [{tag}]",
+    "draft_help_btn_restart": "Restart draft",
+    "draft_help_no_fewer": "There is no smaller set without a rule 4.2 violation - use one of the other options.",
+    "draft_help_act_full": "full count accepted",
+    "draft_help_act_fewer": "fewer territories ({count})",
+    "draft_help_act_undo": "undo to [{tag}]",
+    "draft_help_act_restart": "restart",
+    "draft_log_help_called": "🆘 [{tag}] called for help ({kind}) - {user}. The selection is paused.",
+    "draft_log_help_decided": "🆘 Help request [{tag}]: {act} - {user}.",
+    "draft_log_help_pick_gone": "⚠️ Help request [{tag}]: the stored pick is no longer possible - please decide again "
+                                "(/draft status).",
+    "draft_log_help_undo_gone": "⚠️ Undo: the causing pick has changed in the meantime - nothing was taken back.",
+    "draft_log_cards_outdated": "{n} help/check card(s) closed as outdated ({why}); their pause reason was removed.",
+    "draft_check_card_t": "⏳ Pick under reservation [{tag}]",
+    "draft_check_card": "[{tag}] picked {names}. The bot could not decide within 3 minutes whether later alliances "
+                        "still get their full number. The pick is saved under reservation, the selection is paused "
+                        "(reason: unknown_check).",
+    "draft_check_state_checking": "The bot keeps checking in the background for up to 30 minutes and updates this card.",
+    "draft_check_state_fine": "Check finished: fine - the selection continues.",
+    "draft_check_state_short": "Check finished: **shortfall** - later alliances lose territories. Please decide.",
+    "draft_check_state_unclear": "Check finished without a result after 30 minutes. Please decide.",
+    "draft_check_btn_fine": "Pick is fine – resume",
+    "draft_check_btn_undo": "Undo pick",
+    "draft_log_check_reserved": "⏳ [{tag}]: pick accepted under reservation (check unclear after 3 minutes) - the "
+                                "selection is paused.",
+    "draft_log_check_fine": "✅ Background check for [{tag}] finished: fine. The pause reason was removed.",
+    "draft_log_check_short": "⚠️ Background check for [{tag}] finished: shortfall. The selection stays paused.",
+    "draft_log_check_unclear": "⚠️ Background check for [{tag}] finished without a result after 30 minutes.",
+    "draft_log_check_fine_by": "✅ Pick of [{tag}] marked as fine - {user}.",
+    "draft_log_check_undo_by": "↩️ Pick of [{tag}] taken back after the check - {user}.",
+    "draft_log_check_still_paused": "The selection stays paused (open reasons: {reasons}).",
     "draft_missed_moved": "[{tag_down}] moves down to rank {down} ({down_count} territories), **[{up}]** moves up to "
                           "rank {up_rank} ({up_count} territories).",
     "draft_paused": "⏸️ The territory selection is paused ({user}).",

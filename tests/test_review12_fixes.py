@@ -212,7 +212,8 @@ class NoSilentReduceTests(unittest.TestCase):
     def test_full_count_only_against_42_keeps_the_full_count(self):
         c, slot = self.run_turn(12701, 1, 2)
         self.assertEqual((slot["status"], slot["count"]), ("active", 2))
-        self.assertEqual(c.post_turn.await_args.kwargs["note"][0], "draft_turn_full_breaks_42")
+        self.assertEqual(c.post_turn.await_args.kwargs["note"][0], "draft_turn_deadend")     # 2.7: Hinweis + Hilfe
+        self.assertEqual(slot["deadend"], 1)
         self.assertFalse(c.post_turn.await_args.kwargs["reduced"])
         self.assertIn("rule 4.2", c._admin.await_args.args[1])
 

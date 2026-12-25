@@ -474,6 +474,61 @@ class TerritoryMap:
         except TimeoutError:
             return None
 
+    def can_fill_ordered(self, turns: Sequence[Tuple[int, Optional[str]]], taken: Set[str], min_tier: int = 2,
+                         qoda_taken: Iterable[str] = (), deadline: Optional[float] = None,
+                         first_sizes: Optional[Sequence[int]] = None) -> Optional[bool]:
+        """Paket 2.6: bekommen alle diese Züge (in Reihenfolge, je (Zahl, Qoda-Rolle)) ihre volle Zahl - jede Wahl
+        zusammenhängend, mit T1, mit den Qoda-Vorgaben und ohne neuen Verstoß gegen Regel 4.2 (Stufe min_tier,
+        reach = größte Zahl der Züge danach)? True/False; None, wenn die Zeitgrenze (deadline, time.time()) in der
+        Suche erreicht ist (Threads sind nicht abbrechbar - die Suche prüft sie selbst).
+        first_sizes: erlaubte Größen für den ersten Zug (Ausnahmetest 2.6: irgendeine Wahl 1..volle Zahl), sonst
+        nur seine volle Zahl. qoda_taken: Gebiete der Qoda-A-Allianz, falls A schon gewählt hat."""
+        import time as _time
+        turns = [(int(k), role) for k, role in turns if int(k) > 0]
+        if not turns:
+            return True
+        if first_sizes is None and self.can_fill([k for k, _r in turns], taken) is False:
+            return False                                  # schon ohne Regel 4.2 unmöglich
+        tier1 = {t for t in self.territories if self.territories[t].tier == 1}
+        failed: Set[Tuple[frozenset, int, frozenset]] = set()
+        ticks = [0]
+
+        def check_time():
+            ticks[0] += 1
+            if deadline is not None and ticks[0] % 64 == 1 and _time.time() > deadline:
+                raise TimeoutError
+
+        def solve(taken_now: frozenset, i: int, a_picks: frozenset) -> bool:
+            if i == len(turns):
+                return True
+            key = (taken_now, i, a_picks)
+            if key in failed:
+                return False
+            reach = max((k for k, _r in turns[i + 1:]), default=0)
+            before = self.isolated(set(taken_now), reach, min_tier)
+            free = self.selectable - taken_now
+            sizes = [turns[i][0]] if i or first_sizes is None else sorted(set(first_sizes), reverse=True)
+            role = turns[i][1]
+            for k in sizes:
+                for sub in self._connected_subsets(free, k):
+                    check_time()
+                    if not sub & tier1 or (role and not self.role_ok(sub, role, a_picks)):
+                        continue
+                    if self.isolated(set(taken_now | sub), reach, min_tier) - before:
+                        continue
+                    rest = [kk for kk, _r in turns[i + 1:]]
+                    if rest and self.can_fill(rest, set(taken_now | sub), budget=2_000) is False:
+                        continue                          # schneller Ausschluss ohne Regel 4.2 (gleiche Grenze)
+                    if solve(taken_now | sub, i + 1, sub if role == "A" else a_picks):
+                        return True
+            failed.add(key)
+            return False
+
+        try:
+            return solve(frozenset(taken), 0, frozenset(qoda_taken))
+        except TimeoutError:
+            return None
+
     def _connected_subsets(self, free: Set[str], k: int):
         """Zusammenhängende Teilmengen der Größe k (ESU-Aufzählung, jede Menge genau einmal)."""
         order = {t: i for i, t in enumerate(sorted(free, key=int))}

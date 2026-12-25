@@ -33,6 +33,8 @@ from discord.ext import commands, tasks
 
 from bot401 import access, db, locks, logs, ranking as rk, reminders, rule_values as rv, sheets, stfc, suggest, \
     territory as tt
+from bot401.cogs.draft_help import (CHECK_CONFIRM, CHECK_PREVIEW, CheckCardButton, HelpButton, HelpCardButton,
+                                    HelpMixin, upcoming_turns)
 from bot401.cogs.draft_ranking import RankCacheButton, RankingMixin, RankKeepButton, RankQodaButton
 from bot401.cogs.setup import _channel, _role, admin_channel
 from bot401.cogs.verify import is_admin
@@ -138,6 +140,11 @@ def qoda_role(draft: dict, tag: str) -> Optional[str]:
     if keep == [tag]:
         return "solo"
     return None
+
+
+def turn_fields(deadend: bool) -> dict:
+    """Felder, die mit jedem neu geöffneten Zug zurückgesetzt werden (2.6/2.7: Prüfung, Hilfe, Sperre, Hinweis)."""
+    return {"full_ok": 0, "help_json": None, "rejected_json": None, "submitted_at": None, "deadend": int(deadend)}
 
 
 def next_slot(draft: dict, slots: List[dict]) -> Optional[dict]:
@@ -1328,7 +1335,7 @@ def amend_isolates(m: tt.TerritoryMap, slots: List[dict], new: Dict[str, List[st
 
 @app_commands.guild_only()
 @app_commands.default_permissions(manage_roles=True)
-class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_description="Territory selection (admins)"):
+class DraftCog(RankingMixin, HelpMixin, commands.GroupCog, group_name="draft", group_description="Territory selection (admins)"):
     def __init__(self, bot: commands.Bot):
         self.bot = bot
         self.map: Optional[tt.TerritoryMap] = tt.load_cache()
@@ -1336,6 +1343,8 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
         self.start_lock = asyncio.Lock()              # /draft start: Prüfen und Anlegen ohne zweiten Start dazwischen
         self.search = asyncio.Semaphore(2)            # Vorschläge rechnen höchstens zwei gleichzeitig
         self._fill_before: dict = {}                  # can_fill vor dem aktuellen Zug (To-do 34)
+        self._bg: set = set()                          # 2.7: laufende Neuberechnungen (Hintergrund)
+        self._bg_checks: dict = {}                     # 2.6 T5: Hintergrundprüfung je Prüfkarte
         self.launching: set = set()                   # Drafts, deren Start gerade in diesem Prozess läuft
         self._stalled: Dict[int, tuple] = {}          # Review R15 H1/M1: Draft -> (Zustand, zuerst gesehen)
         self._turn_opened: Dict[Tuple[int, int], float] = {}   # R15 H1: (Draft, Rang) -> in diesem Prozess geöffnet
@@ -1352,7 +1361,7 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
         self.bot.add_dynamic_items(SubmitButton, SuggestButton, QodaButton, AmendButton, MergeChoiceButton,
                                    RankQodaButton, RankCacheButton, UncheckedButton,
                                    LateStartButton, MergeNewButton, RankKeepButton, TagConflictButton,
-                                   QodaLostButton, QodaUndoButton)
+                                   QodaLostButton, QodaUndoButton, HelpButton, HelpCardButton, CheckCardButton)
         stfc.SERVER_HOOK = self.save_server_page          # X12: Serverseite mit Abrufzeit speichern
         self.deadlines.start()
         if self.map is None:
@@ -2625,7 +2634,8 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
     CARD_POSTERS: Dict[str, str] = {"start_unchecked": "_post_unchecked_card", "start_late": "_post_late_card",
                                     "merge_new": "_post_merge_new_card", "tag_conflict": "_post_tag_conflict_card",
                                     "qoda_lost": "_post_qoda_lost_card", "qoda_undo": "_post_qoda_undo_card",
-                                    "qoda_nocontact": "_post_qoda_undo_card"}
+                                    "qoda_nocontact": "_post_qoda_undo_card", "help": "_post_help_card",
+                                    "unknown_check": "_post_check_card"}
 
     async def close_all_cards(self, guild: discord.Guild, draft_id: int, reason: str):
         """cancel/restart/finish: alle offenen Register-Karten des Drafts schließen und ihre Knöpfe entfernen; die
@@ -4440,7 +4450,8 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
                         deadline = time.time() + int(values["hours"]) * HOUR
                         if not await db.update_slot(draft_id, slot["rank"], only_if={"status": "waiting"},
                                                     status="active", deadline=deadline, qoda=role,
-                                                    count=possible, remind_at=await self.check_remind(guild, draft_id)):
+                                                    count=possible, remind_at=await self.check_remind(guild, draft_id),
+                                                    **turn_fields(unavoidable and bool(possible))):
                             return
                         self._turn_opened[(draft_id, slot["rank"])] = time.time()
                         action = ("turn", (draft, slot["rank"], await db.draft_slots(draft_id),
@@ -4471,22 +4482,22 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
                     deadline = time.time() + await self.turn_hours(draft) * HOUR
                     if not await db.update_slot(draft_id, slot["rank"], only_if={"status": "waiting"},
                                                 status="active", deadline=deadline, qoda=role,
-                                                count=possible, remind_at=await self.check_remind(guild, draft_id)):
+                                                count=possible, remind_at=await self.check_remind(guild, draft_id),
+                                                **turn_fields(unavoidable and bool(possible))):
                         return
                     self._turn_opened[(draft_id, slot["rank"])] = time.time()
                     fresh_slots = await db.draft_slots(draft_id)
                 await self.post_turn(guild, fresh_draft, next(s for s in fresh_slots if s["rank"] == slot["rank"]),
                                      fresh_slots, reduced=possible < rank_count,
-                                     note=(("draft_turn_full_breaks_42" if full_breaks_42 else "draft_turn_unavoidable"),
-                                           {}) if unavoidable and possible else None)
+                                     note=("draft_turn_deadend", {}) if unavoidable and possible else None)
                 await self.write_sheet(draft_id)
+                self.spawn_feasible(draft_id)                        # 2.7: Neuberechnung im Hintergrund
                 return
             draft, rank, fresh_slots, reduced, is_unavoidable = payload
             await self.post_turn(guild, draft, next(s for s in fresh_slots if s["rank"] == rank), fresh_slots,
-                                 reduced=reduced,
-                                 note=(("draft_turn_full_breaks_42" if full_breaks_42 else "draft_turn_unavoidable"),
-                                       {}) if is_unavoidable else None)
+                                 reduced=reduced, note=("draft_turn_deadend", {}) if is_unavoidable else None)
             await self.write_sheet(draft_id)
+            self.spawn_feasible(draft_id)                            # 2.7: Neuberechnung im Hintergrund
             return
 
     async def strictness(self, picks: Sequence[str], slot: dict, taken: Set[str], qoda_taken: List[str],
@@ -4610,6 +4621,8 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
         view.add_item(SubmitButton(draft["id"], slot["rank"]))
         view.add_item(SuggestButton("community", draft["id"], slot["rank"]))
         view.add_item(SuggestButton("isogenite", draft["id"], slot["rank"]))
+        if slot.get("deadend") and not slot.get("full_ok"):          # 2.7: Sackgasse - Hilfe auf der Zugkarte
+            view.add_item(HelpButton(draft["id"], slot["rank"], draft.get("revision") or 0, "d"))
         msg = await self.post(guild, build, image=await self.image(slots, title=f"Season {draft['season']}"),
                               view=view, ping=ping)
         if msg is None:
@@ -4659,36 +4672,33 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
             return
         await interaction.response.defer(ephemeral=True, thinking=True)
         qoda_taken = [tid for s in slots if s["qoda"] == "A" and s["status"] == "done" for tid in picks_of(s)]
+        values = await self.draft_values(draft)
+        min_tier, taken = int(values["min_tier"]), taken_by(slots)
+        count = slot["count"]
+        if slot.get("deadend") and not slot.get("full_ok"):        # 2.7 F11: Vorschlag ohne 4.2-Verstoß
+            count = self.map.max_possible(count, taken, reach=reach_of(slots, rank), min_tier=min_tier,
+                                          qoda=slot["qoda"], qoda_taken=qoda_taken) or count
+        keep_full = None
+        if min_tier <= 1:                                            # 2.6 Stufe 1: nur ohne Fehlbestand [A]
+            later = upcoming_turns(draft, slots, rank, values["bands"])
+            done_a = list(qoda_taken)
+
+            def keep_full(sub):
+                return self.map.can_fill_ordered(later, taken | set(sub), min_tier,
+                                                 list(sub) if slot["qoda"] == "A" else done_a, time.time() + 10)
         async with self.search:
-            picks = await asyncio.to_thread(suggest.suggest, self.map, mode, slot["count"], taken_by(slots),
-                                            slot["qoda"], qoda_taken,
-                                            upcoming(draft, slots, rank, (await self.draft_values(draft))["bands"]),
-                                            reach_of(slots, rank), int((await self.draft_values(draft))["min_tier"]))
+            picks = await asyncio.to_thread(suggest.suggest, self.map, mode, count, taken, slot["qoda"], qoda_taken,
+                                            upcoming(draft, slots, rank, values["bands"]), reach_of(slots, rank),
+                                            min_tier, keep_full)
+            hint = keep_full is not None and picks is not None and \
+                await asyncio.to_thread(keep_full, frozenset(picks)) is False
         if not picks:
             await interaction.followup.send(tu(interaction, "draft_suggest_none"), ephemeral=True)
             return
+        intro = tu(interaction, f"draft_suggest_{mode}") + ("\n" + tu(interaction, "draft_suggest_short_hint")
+                                                             if hint else "")
         await self.check_submission(interaction, draft_id, rank, ", ".join(self.map.territories[x].name for x in picks),
-                                    intro=tu(interaction, f"draft_suggest_{mode}"))
-
-    async def shortfall(self, draft: dict, slots: List[dict], rank: int, picks: Iterable[str]) -> bool:
-        """To-do 34: True, wenn vor dieser Wahl diese Allianz und alle folgenden Ränge noch ihre volle Anzahl bekommen
-        konnten, danach die folgenden aber nicht mehr. War es schon vorher unmöglich (hat eine frühere Wahl die Lage
-        gekippt) oder ist die Suche zu groß (None): keine Warnung - Nutzer 2026-12-24, S14-Probelauf: gewarnt werden
-        soll nur, wer es kippt."""
-        sizes, taken = upcoming(draft, slots, rank, (await self.draft_values(draft))["bands"]), taken_by(slots)
-        if not sizes:
-            return False
-        own = next((s["count"] for s in slots if s["rank"] == rank), 0)
-        key = (draft["id"], rank, frozenset(taken), tuple(sizes), own)
-        async with self.search:
-            before = self._fill_before.get(key)
-            if before is None:
-                before = await asyncio.to_thread(self.map.can_fill, [own] + list(sizes), taken)
-                self._fill_before = {key: before}             # nur den aktuellen Zug merken
-            if before is not True:
-                return False
-            after = await asyncio.to_thread(self.map.can_fill, sizes, taken | set(picks))
-        return after is False
+                                    intro=intro)
 
     async def check_submission(self, interaction: discord.Interaction, draft_id: int, rank: int, text: str,
                                intro: str = ""):
@@ -4715,10 +4725,25 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
                                                    errors="\n".join(f"❌ {tt.tr_msg(e, lang)}" for e in errors))),
                                             ephemeral=True)
             return
+        if not strict and not slot.get("full_ok"):
+            # 2.7 F11 [N]: volle Zahl nur mit 4.2-Verstoß - keine Selbstbestätigung mehr, nur „Call for help“
+            await interaction.followup.send(tu(interaction, "draft_needs_help_42"), ephemeral=True)
+            return
         # Stufe 1 (2.5): T1 ohne freien Nachbarn ist ein Verstoß (Fehler bzw. ohne andere Wahl in stranded)
         lonely = self.map.lonely_t1(taken, set(picks)) if min_tier >= 2 else []
         stranded = [] if strict else self.map.stranded(taken, set(picks), reach, min_tier)
-        short = await self.shortfall(draft, slots, rank, picks)
+        short = await self.shortfall_with_notice(interaction, draft, slots, rank, picks, CHECK_PREVIEW)
+        stage1 = min_tier <= 1
+        if short:
+            await db.update_slot(draft_id, rank, rejected_json=json.dumps(
+                {"picks": list(picks), "by": interaction.user.id, "rev": draft["revision"]}))
+        if short and stage1 and not slot.get("full_ok"):
+            # 2.6 Stufe 1 [N, U1]: Wahl abgelehnt - weniger wählen (8.1) oder „Call for help“ (W11)
+            view = discord.ui.View(timeout=900)
+            view.add_item(HelpButton(draft_id, rank, draft["revision"], "s"))
+            await interaction.followup.send(tu(interaction, "draft_short_rejected", names=self.map.names(picks)),
+                                            view=view, ephemeral=True)
+            return
         embed = discord.Embed(title=tu(interaction, "draft_preview_title", tag=slot["tag"]),
                               description=(intro + "\n" if intro else "") +
                               tu(interaction, "draft_preview_text", names=self.map.names(picks)),
@@ -4729,6 +4754,9 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
                             value=tu(interaction, "draft_fewer_warning", n=fewer[0], count=fewer[1]), inline=False)
         if short:
             embed.add_field(name=tu(interaction, "draft_short_title"), value=tu(interaction, "draft_short_warning"),
+                            inline=False)
+        elif short is None and stage1:
+            embed.add_field(name=tu(interaction, "draft_short_title"), value=tu(interaction, "draft_check_unclear"),
                             inline=False)
         if lonely:
             embed.add_field(name=tu(interaction, "draft_isolates_title"), value=tu(interaction, "draft_isolates_warning",
@@ -4741,57 +4769,106 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
                             inline=False)
         embed.set_image(url="attachment://map.png")
         file = await self.image(slots, picks, extra=(slot["tag"], pos(slot) - 1, picks))
-        await interaction.followup.send(embed=embed, file=file, ephemeral=True,
-                                        view=ConfirmView(self, interaction.user.id, draft_id, rank, picks,
-                                                         lonely + stranded, short, fewer))
+        view = ConfirmView(self, interaction.user.id, draft_id, rank, picks, lonely + stranded, bool(short), fewer)
+        if short:                                     # 2.6 Stufe 2 [N, U1]: „Call for help“ steht zusätzlich offen
+            view.add_item(HelpButton(draft_id, rank, draft["revision"], "s"))
+        await interaction.followup.send(embed=embed, file=file, ephemeral=True, view=view)
 
     async def confirm(self, interaction: discord.Interaction, draft_id: int, rank: int, picks: List[str],
                       isolates: List[str] = (), short_ok: bool = False):
+        """Wahl bestätigen. 2.6: Ab dem Klick steht die Frist (submitted_at, missed() wartet); die Prüfung auf
+        Fehlbestand läuft vor dem Draft-Lock (bis CHECK_CONFIRM). Stufe 1: Fehlbestand -> Ablehnung, unklar ->
+        Annahme unter Vorbehalt mit Pause. Danach wird unter dem Lock geprüft, ob sich das Brett geändert hat."""
         guild = interaction.guild
-        async with self.lock:
-            draft = await db.get_draft(draft_id)
-            slots = await db.draft_slots(draft_id)
-            slot = next((s for s in slots if s["rank"] == rank), None)
-            if not draft or draft["status"] != "running" or not slot or slot["status"] != "active":
-                await interaction.followup.send(tu(interaction, _inactive_key(draft, slot)), ephemeral=True)
-                return
-            if slot["deadline"] and slot["deadline"] < time.time():     # Frist vorbei, Fristen-Takt kommt gleich
-                await interaction.followup.send(tu(interaction, "draft_too_late"), ephemeral=True)
-                return
-            qoda_taken = [tid for s in slots if s["qoda"] == "A" and s["status"] == "done" for tid in picks_of(s)]
-            taken = taken_by(slots)
-            reach = reach_of(slots, rank)
-            min_tier = int((await self.draft_values(draft))["min_tier"])
-            strict, least = await self.strictness(picks, slot, taken, qoda_taken, reach, min_tier)
-            errors, _hints = self.map.validate(picks, slot["count"], taken, slot["qoda"], qoda_taken, strict=strict,
-                                               reach=reach, min_tier=min_tier, least=least)
-            warn = (self.map.lonely_t1(taken, set(picks)) if min_tier >= 2 else []) + \
-                ([] if strict else self.map.stranded(taken, set(picks), reach, min_tier))
-            if errors or not set(warn) <= set(isolates) or \
-                    (not short_ok and await self.shortfall(draft, slots, rank, picks)):   # Stand hat sich geändert
-                await interaction.followup.send(fit_lines([f"❌ {tt.tr_msg(e, lang_of(interaction.locale))}"
-                                                           for e in errors]) or tu(interaction, "draft_recheck"),
-                                                ephemeral=True)
-                return
-            await db.update_slot(draft_id, rank, status="done", picks=json.dumps(picks), picked_at=time.time(),
-                                 picked_by=interaction.user.id, deadline=None)
+        clicked = time.time()
+        draft = await db.get_draft(draft_id)
+        slots = await db.draft_slots(draft_id)
+        slot = next((s for s in slots if s["rank"] == rank), None)
+        if not draft or draft["status"] != "running" or not slot or slot["status"] != "active":
+            await interaction.followup.send(tu(interaction, _inactive_key(draft, slot)), ephemeral=True)
+            return
+        if slot["deadline"] and slot["deadline"] < clicked:     # Frist vorbei, Fristen-Takt kommt gleich
+            await interaction.followup.send(tu(interaction, "draft_too_late"), ephemeral=True)
+            return
+        stage1 = await self.stage1(draft)
+        await db.update_slot(draft_id, rank, submitted_at=clicked)
+        try:
+            short = await self.shortfall_with_notice(interaction, draft, slots, rank, picks, CHECK_CONFIRM)
+            check_time = time.time() - clicked
+            reserve = False
+            async with self.lock:
+                fresh_draft = await db.get_draft(draft_id)
+                fresh_slots = await db.draft_slots(draft_id)
+                slot = next((s for s in fresh_slots if s["rank"] == rank), None)
+                if not fresh_draft or fresh_draft["status"] != "running" or not slot or slot["status"] != "active":
+                    await interaction.followup.send(tu(interaction, _inactive_key(fresh_draft, slot)), ephemeral=True)
+                    return
+                if taken_by(fresh_slots) != taken_by(slots) or fresh_draft["revision"] != draft["revision"]:
+                    await interaction.followup.send(tu(interaction, "draft_recheck"), ephemeral=True)
+                    return
+                qoda_taken = [tid for s in fresh_slots if s["qoda"] == "A" and s["status"] == "done"
+                              for tid in picks_of(s)]
+                taken = taken_by(fresh_slots)
+                reach = reach_of(fresh_slots, rank)
+                min_tier = int((await self.draft_values(fresh_draft))["min_tier"])
+                strict, least = await self.strictness(picks, slot, taken, qoda_taken, reach, min_tier)
+                errors, _hints = self.map.validate(picks, slot["count"], taken, slot["qoda"], qoda_taken,
+                                                   strict=strict, reach=reach, min_tier=min_tier, least=least)
+                warn = (self.map.lonely_t1(taken, set(picks)) if min_tier >= 2 else []) + \
+                    ([] if strict else self.map.stranded(taken, set(picks), reach, min_tier))
+                if not strict and not slot.get("full_ok"):
+                    errors = errors or [None]                # 2.7 F11: nur über „Call for help“
+                rejected = short and stage1 and not slot.get("full_ok")
+                if errors or not set(warn) <= set(isolates) or rejected or (short and not short_ok):
+                    if slot["deadline"] and slot["deadline"] < time.time():
+                        # 2.6 [A]: Ablehnung nach der ursprünglichen Frist - Frist um die Prüfdauer verlängern
+                        await db.update_slot(draft_id, rank, deadline=slot["deadline"] + check_time)
+                    if rejected:
+                        await db.update_slot(draft_id, rank, rejected_json=json.dumps(
+                            {"picks": list(picks), "by": interaction.user.id, "rev": fresh_draft["revision"]}))
+                        view = discord.ui.View(timeout=900)
+                        view.add_item(HelpButton(draft_id, rank, fresh_draft["revision"], "s"))
+                        await interaction.followup.send(tu(interaction, "draft_short_rejected",
+                                                           names=self.map.names(picks)), view=view, ephemeral=True)
+                        return
+                    if errors == [None]:
+                        await interaction.followup.send(tu(interaction, "draft_needs_help_42"), ephemeral=True)
+                        return
+                    await interaction.followup.send(fit_lines([f"❌ {tt.tr_msg(e, lang_of(interaction.locale))}"
+                                                               for e in errors]) or tu(interaction, "draft_recheck"),
+                                                    ephemeral=True)
+                    return
+                reserve = short is None and stage1 and not slot.get("full_ok")
+                await db.update_slot(draft_id, rank, status="done", picks=json.dumps(picks), picked_at=time.time(),
+                                     picked_by=interaction.user.id, deadline=None, submitted_at=None)
+        finally:
+            await db.update_slot(draft_id, rank, submitted_at=None)
+        if reserve:                                   # 2.6 T5: unklar nach 3 Minuten - Annahme unter Vorbehalt
+            left = max(0.0, (slot["deadline"] or clicked) - clicked)
+            await self.reserve_pick(guild, draft_id, slot, picks, interaction.user.id, left)
+            await interaction.followup.send(tu(interaction, "draft_check_reserved"), ephemeral=True)
+        await self.after_pick(guild, draft_id, slot, picks, interaction.user.mention, isolates, bool(short_ok and short))
+
+    async def after_pick(self, guild: discord.Guild, draft_id: int, slot: dict, picks: List[str], user: str,
+                         isolates=(), short_ok: bool = False):
+        """Nach einer gespeicherten Wahl: Zugkarte schließen, Admin-Spur, öffentliche Meldung, Sheet, nächster Zug."""
+        draft = await db.get_draft(draft_id)
         slots = await db.draft_slots(draft_id)
         await self._close_turn_message(guild, slot)
         if isolates:
             await self._admin(guild, t("draft_log_isolates", tag=slot["tag"], names=self.map.names(isolates),
-                                       user=interaction.user.mention))
+                                       user=user))
         if short_ok:
-            await self._admin(guild, t("draft_log_short", tag=slot["tag"], user=interaction.user.mention))
+            await self._admin(guild, t("draft_log_short", tag=slot["tag"], user=user))
         if len(picks) < slot["count"]:                # 8.1: freiwillig weniger (Spur im Admin-Log, Review R7)
             await self._admin(guild, t("draft_log_fewer", tag=slot["tag"], n=len(picks), count=slot["count"],
-                                       user=interaction.user.mention))
-
+                                       user=user))
         try:                          # Review R15 M1 (Opus): ein Postfehler hält den Draft nicht an
-            await self.post_pick(guild, draft, slots, slot, picks, interaction.user.mention, isolates, short_ok)
+            await self.post_pick(guild, draft, slots, slot, picks, user, isolates, short_ok)
         except Exception:  # noqa: BLE001
             log.exception("Wahl von [%s] nicht öffentlich gepostet", slot["tag"])
-            await self._admin(guild, t("draft_log_post_failed", tag=slot["tag"], rank=rank))
-            await self.queue_announcement(guild, draft_id, "pick", rank=rank, user=interaction.user.mention,
+            await self._admin(guild, t("draft_log_post_failed", tag=slot["tag"], rank=slot["rank"]))
+            await self.queue_announcement(guild, draft_id, "pick", rank=slot["rank"], user=user,
                                           isolates=list(isolates or ()), short=bool(short_ok))
         await self.write_sheet(draft_id)
         await self.next_turn(guild, draft_id)
@@ -4935,6 +5012,10 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
                 await self.stfc_back_while_card_open(guild)
             except Exception:  # noqa: BLE001 - nächste Minute erneut
                 log.exception("Prüfung „stfc.pro wieder da“ fehlgeschlagen")
+            try:
+                await self.recover_background_checks(guild)         # 2.6 T5: nach einem Neustart weiterrechnen
+            except Exception:  # noqa: BLE001 - nächste Minute erneut
+                log.exception("Hintergrundprüfung nicht wieder aufgenommen")
             try:
                 await self.resume_orphaned_hold(guild)
             except Exception:  # noqa: BLE001 - nächste Minute erneut
@@ -5182,6 +5263,8 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
             if draft["status"] != "running" or slot is None or slot["status"] != "active" or not slot["deadline"] \
                     or slot["deadline"] >= time.time():          # inzwischen gewählt, verlängert oder pausiert
                 return
+            if slot.get("submitted_at") and time.time() - slot["submitted_at"] < CHECK_CONFIRM + 60:
+                return                                      # 2.6: „Confirm“ vor der Frist, Prüfung läuft noch
             await self._close_turn_message(guild, slot)
             role = qoda_role(draft, slot["tag"])
             if role in ("A", "B"):                                  # G1 [N]: Rollentausch bzw. B-Kette
@@ -5217,6 +5300,7 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
                                down_count=band_count(bands, pos(below)), up=below["tag"],
                                up_rank=pos(slot), up_count=band_count(bands, pos(slot)))
                 await self._admin(guild, t("draft_log_missed", tag=slot["tag"], down=pos(below), up=below["tag"]))
+        await self.outdate_turn_cards(guild, draft["id"], "missed")                 # Z55
         await self.next_turn(guild, draft["id"])
 
     async def _slide_down_locked(self, draft: dict, slot: dict, below: dict, bands) -> dict:
@@ -5526,6 +5610,7 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
         if refresh_qoda:
             await self.refresh_qoda_history(interaction.guild, await db.get_draft(draft_id))
         await self._close_turn_message(interaction.guild, slot)
+        await self.outdate_turn_cards(interaction.guild, draft_id, "skip")         # Z55
         await self._announce(interaction, "draft_skipped", tag=slot["tag"])
         await self.write_sheet(draft_id)
         await self.next_turn(interaction.guild, draft_id)
@@ -5576,6 +5661,7 @@ class DraftCog(RankingMixin, commands.GroupCog, group_name="draft", group_descri
         if active:
             await self._close_turn_message(interaction.guild, active)
         await self._finish_cancelled_amends(interaction.guild, draft["id"], closed_amends, "draft_amend_reason_undo")
+        await self.outdate_turn_cards(interaction.guild, draft["id"], "undo")      # Z55
         await self._announce(interaction, "draft_undone", extra="draft_reopened" if reopen else "", tag=last["tag"])
         await self.write_sheet(draft["id"])
         await self.next_turn(interaction.guild, draft["id"])
