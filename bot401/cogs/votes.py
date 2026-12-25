@@ -1938,14 +1938,40 @@ class VotesCog(commands.GroupCog, group_name="votes", group_description="Senate 
                 log.warning("Archiv-Tags nicht anlegbar: %s", exc)
         return [have[n.casefold()] for n in names if n.casefold() in have][:5]
 
+    async def who(self, guild: discord.Guild, user_id, tag: Optional[str] = None) -> str:
+        """Archiv-Eintrag für eine Person: Erwähnung (ohne Ping, siehe NONE) + fester Server-Name von jetzt.
+
+        Der Server-Name enthält meist schon "[TAG]"; der Tag der Stimme/Unterstützung wird nur angehängt, wenn er
+        dort fehlt (z.B. Allianzwechsel). Wer nicht mehr auf dem Server ist: globaler Discord-Name, sonst nur die
+        Erwähnung."""
+        name = None
+        member = guild.get_member(int(user_id)) if hasattr(guild, "get_member") else None
+        if member is not None and isinstance(getattr(member, "display_name", None), str):
+            name = member.display_name
+        if name is None:
+            try:
+                user = self.bot.get_user(int(user_id)) or await self.bot.fetch_user(int(user_id))
+                name = getattr(user, "global_name", None) or getattr(user, "name", None)
+            except Exception:                                  # Nutzer gelöscht/unbekannt oder Discord nicht erreichbar
+                name = None
+            if not isinstance(name, str):
+                name = None
+        text = f"<@{user_id}>" + (f" ({plain(name)})" if name else "")
+        if tag and (not name or f"[{tag}]".casefold() not in name.casefold()):
+            text += f" [{tag}]"
+        return text
+
+    async def who_list(self, guild: discord.Guild, people: List[tuple]) -> List[str]:
+        return [await self.who(guild, uid, tag) for uid, tag in people]
+
     async def archive_lines(self, guild: discord.Guild, p: dict, v: Optional[dict], result: Optional[dict]) -> List[str]:
         if p["kind"] == "admin":
             o = self.opts(v) if v else {}
-            lines = [t("arch_admin", author=f"<@{p['author_id']}>", date=_date(p["created_at"]),
+            lines = [t("arch_admin", author=await self.who(guild, p["author_id"]), date=_date(p["created_at"]),
                        mode=t(f"vote_mode_{o.get('mode', 'secret')}"),
                        quorum=t("vote_quorum_on") if o.get("quorum") else t("vote_quorum_off"))]
         else:
-            lines = [t("arch_proposal", author=f"<@{p['author_id']}>", tag=p["author_tag"],
+            lines = [t("arch_proposal", author=await self.who(guild, p["author_id"], p["author_tag"]),
                        date=_date(p["created_at"]))]
         lines.append("🆔 " + " · ".join([vt.prop_ref(p["id"])] + ([vt.vote_ref(v["id"])] if v else [])))
         if p["roe"]:
@@ -1977,15 +2003,13 @@ class VotesCog(commands.GroupCog, group_name="votes", group_description="Senate 
                 lines.append(f"- {_date(h['at'])}: **{plain(h['title'])}** - {plain(h['text'])[:300]}")
         support = await db.support(p["id"])
         if p["kind"] != "admin":
-            lines += ["", t("arch_support",
-                            pro=", ".join(f"<@{s['user_id']}> [{s['tag']}]" for s in support
-                                          if s["side"] == "for" and s.get("valid", 1)) or "–",
-                            contra=", ".join(f"<@{s['user_id']}> [{s['tag']}]" for s in support
-                                             if s["side"] == "against" and s.get("valid", 1)) or "–")]
+            for side, key in (("for", "arch_support_pro"), ("against", "arch_support_contra")):
+                lines += ["", t(key)] + (await self.who_list(guild, [
+                    (s["user_id"], s["tag"]) for s in support if s["side"] == side and s.get("valid", 1)]) or ["–"])
             dropped = [s for s in support if not s.get("valid", 1)]
             if dropped:
-                lines.append(t("arch_support_dropped",
-                               dropped=", ".join(f"<@{s['user_id']}> [{s['tag']}]" for s in dropped)))
+                lines += ["", t("arch_support_dropped")] + \
+                    await self.who_list(guild, [(s["user_id"], s["tag"]) for s in dropped])
         if v is None:
             lines += ["", t(f"arch_closed_{p['status']}", note=p["note"] or "")]
             if p.get("note") and p["status"] != "cancelled":
@@ -2003,12 +2027,12 @@ class VotesCog(commands.GroupCog, group_name="votes", group_description="Senate 
                             n=total, of=result["eligible"], pct=round(100 * result["participation"]))]
             lines += [f"{plain(o)}: `{vt.bar(c, total)}` {c}" for o, c in zip(options, result["counts"])]
             if o["mode"] == "open":
-                lines += [""] + [t("arch_open_choice", option=plain(opt), voters=", ".join(
-                    f"<@{x[0]}>" for x in result["voters"] if len(x) > 2 and x[2] == i) or "–")
-                    for i, opt in enumerate(options)]
+                for i, opt in enumerate(options):
+                    lines += ["", t("arch_open_choice", option=plain(opt))] + (await self.who_list(guild, [
+                        (x[0], x[1]) for x in result["voters"] if len(x) > 2 and x[2] == i]) or ["–"])
             else:
-                lines += ["", t("arch_voters", voters=", ".join(f"<@{x[0]}> [{x[1]}]" for x in result["voters"])
-                                or "–")]
+                lines += ["", t("arch_voters")] + \
+                    (await self.who_list(guild, [(x[0], x[1]) for x in result["voters"]]) or ["–"])
             if result.get("rules"):
                 lines += ["", ("📜 " if result["rules"]["ok"] else "⚠️ ") + result["rules"]["text"]]
         else:
