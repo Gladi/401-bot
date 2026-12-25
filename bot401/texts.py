@@ -1034,6 +1034,20 @@ T = {
     "draft_log_check_fine_by": "✅ Pick of [{tag}] marked as fine - {user}.",
     "draft_log_check_undo_by": "↩️ Pick of [{tag}] taken back after the check - {user}.",
     "draft_log_check_still_paused": "The selection stays paused (open reasons: {reasons}).",
+    "draft_restart_pending_qoda": "🔄 Restart pending - Qoda is being decided. The new territory selection starts "
+                                  "at the latest {until}.",
+    "draft_restart_pending_wait": "ℹ️ A restart is already pending (waiting for the Qoda decision) - a second restart "
+                                  "request is not possible now.",
+    "rank_btn_proposal": "Use proposal now",
+    "rank_card_restart_hint": "🔄 Restart: the hand-picked Qoda alliance {tags} is no longer in the draft. The restart "
+                              "waits for this card until {until} - without an answer the proposal applies (the "
+                              "remaining hand-picked alliance + the next eligible one, A/B by rank).",
+    "rank_card_proposal_used": "Closed - the proposal is used (\"Use proposal now\").",
+    "rank_log_proposal_now": "👑 Season {season}: proposal used now - {user}. The waiting start begins.",
+    "draft_log_restart_waits_qoda": "🔄 Season {season}: restart waits for the \"Change Qoda\" card - hand-picked "
+                                    "{tags} is missing. Deadline {until}, then the proposal applies.",
+    "draft_log_qoda_card_reminder": "⏰ Season {season}: the restart still waits for the \"Change Qoda\" card "
+                                    "(deadline {until}).",
     "draft_missed_moved": "[{tag_down}] moves down to rank {down} ({down_count} territories), **[{up}]** moves up to "
                           "rank {up_rank} ({up_count} territories).",
     "draft_paused": "⏸️ The territory selection is paused ({user}).",

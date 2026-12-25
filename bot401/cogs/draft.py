@@ -35,7 +35,7 @@ from bot401 import access, db, locks, logs, ranking as rk, reminders, rule_value
     territory as tt
 from bot401.cogs.draft_help import (CHECK_CONFIRM, CHECK_PREVIEW, CheckCardButton, HelpButton, HelpCardButton,
                                     HelpMixin, upcoming_turns)
-from bot401.cogs.draft_ranking import RankCacheButton, RankingMixin, RankKeepButton, RankQodaButton
+from bot401.cogs.draft_ranking import RankCacheButton, RankingMixin, RankKeepButton, RankProposalButton, RankQodaButton
 from bot401.cogs.setup import _channel, _role, admin_channel
 from bot401.cogs.verify import is_admin
 from bot401.texts import lang_of, t, tl, tu
@@ -52,6 +52,7 @@ HOUR = 3600
 QODA_MISS_HOURS = 4               # G1 [N]: B-Kette - versäumter Qoda-Zug, je Stufe 4 h mehr
 QODA_B_FIXED_SETS = {"Framtid": ("Aylus", "Duportas", "Nujord"),    # G1 [N]: feste Zuteilung für B bei 3 Gebieten,
                      "Duportas": ("Nujord", "Framtid", "Hrojost")}  # je nachdem, was A genommen hat
+QODA_CARD_REMIND_STEPS = (240, 420)   # W9/X3 [A]: Erinnerungen der 8-h-Karte „Change Qoda“ beim Neustart
 QODA_REMIND_STEPS = (480, 840)    # 4.2 U6.1 [A]: Qoda-Erinnerungen nach 480 und 840 Min (Frage + 2 = 3 Pings)
 SNAPSHOT_PAUSE = 1.0    # Pause zwischen stfc.pro-Spielerabrufen beim Start-Snapshot (2c)
 HEALTH_CHECK_EVERY = 6 * HOUR    # Auflösungs-/Fusionserkennung während des Drafts alle 6 h (schont stfc.pro)
@@ -566,6 +567,18 @@ class MergeNewButton(discord.ui.DynamicItem[discord.ui.Button],
     @guarded
     async def callback(self, interaction: discord.Interaction):
         await interaction.client.get_cog("DraftCog").merge_new_click(interaction, self.card_id, self.act)
+
+
+@reminders.register("qoda_card")
+async def _qoda_card_reminder(bot, rem: dict, step: int):
+    """W9/X3 [A]: Erinnerung an die wartende Karte „Change Qoda“ (240/420 Min) - nur solange der Neustart wartet."""
+    cog, guild = bot.get_cog("DraftCog"), bot.get_guild(rem["guild_id"])
+    ranking = await db.get_ranking(int(rem.get("ref") or 0))
+    until = ranking.get("qoda_wait_until") if ranking else None
+    if cog is None or guild is None or not until or until <= time.time():
+        return
+    await cog._admin(guild, t("draft_log_qoda_card_reminder", season=ranking["season"], until=f"<t:{int(until)}:F>"),
+                     ping=True)
 
 
 @reminders.register("qoda_answer")
@@ -1361,7 +1374,8 @@ class DraftCog(RankingMixin, HelpMixin, commands.GroupCog, group_name="draft", g
         self.bot.add_dynamic_items(SubmitButton, SuggestButton, QodaButton, AmendButton, MergeChoiceButton,
                                    RankQodaButton, RankCacheButton, UncheckedButton,
                                    LateStartButton, MergeNewButton, RankKeepButton, TagConflictButton,
-                                   QodaLostButton, QodaUndoButton, HelpButton, HelpCardButton, CheckCardButton)
+                                   QodaLostButton, QodaUndoButton, HelpButton, HelpCardButton, CheckCardButton,
+                                   RankProposalButton)
         stfc.SERVER_HOOK = self.save_server_page          # X12: Serverseite mit Abrufzeit speichern
         self.deadlines.start()
         if self.map is None:
@@ -3625,14 +3639,17 @@ class DraftCog(RankingMixin, HelpMixin, commands.GroupCog, group_name="draft", g
                     if unchecked and await self.stfc_reachable():
                         # F15 [N]: „Start unchecked“ gleicht trotzdem ab, wenn stfc.pro (wieder) antwortet - Admin-Info
                         await self._admin(guild, t("draft_log_unchecked_reachable", season=draft["season"]))
-                    plan = await self.start_plan_from(guild, ranking, strict=unchecked)   # P3: ohne Zweitprüfung
+                    origin = await db.restart_origin(draft["id"])   # W9: eigene Season-Zeile der Qoda History nicht zählen
+                    plan = await self.start_plan_from(guild, ranking, strict=unchecked,   # P3: ohne Zweitprüfung
+                                                      exclude_season=origin["season"] if origin else None)
                     for _round in range(2):                   # F12 [N]: X + Y -> Z erst nach der Admin-Entscheidung
                         if not plan.get("merge_new"):
                             break
                         if await self.hold_for_merge_new(guild, draft, ranking, plan):
                             return
                         ranking = await db.get_ranking(ranking["id"]) or ranking       # Frist vorbei: Z oben
-                        plan = await self.start_plan_from(guild, ranking, strict=unchecked)
+                        plan = await self.start_plan_from(guild, ranking, strict=unchecked,
+                                                          exclude_season=origin["season"] if origin else None)
                     await self.close_merge_new_cards(guild, draft["id"], "started", ranking_id=ranking["id"])
                     if not unchecked and await self.recheck_missing(guild, draft, ranking, plan):
                         return
@@ -6029,6 +6046,9 @@ class DraftCog(RankingMixin, HelpMixin, commands.GroupCog, group_name="draft", g
     async def amend(self, interaction: discord.Interaction, link: str):
         await interaction.response.defer(ephemeral=True, thinking=True)
         draft = await db.current_draft(interaction.guild_id)
+        if draft is not None and draft["status"] == "scheduled" and await db.restart_origin(draft["id"]):
+            await interaction.followup.send(t("draft_restart_pending_wait"), ephemeral=True)   # W9: zweiter Antrag
+            return
         if draft is None or draft["status"] not in AMEND_STATUS:
             await interaction.followup.send(t("draft_amend_none"), ephemeral=True)
             return
@@ -6409,7 +6429,7 @@ class DraftCog(RankingMixin, HelpMixin, commands.GroupCog, group_name="draft", g
             found, waiting = await self.restart_stfc(guild, old)          # Z42 [N]
             if waiting:
                 return False
-            plan, restart_merge_new, partial = None, [], None
+            plan, restart_merge_new, partial, hand_wait = None, [], None, []
             if ranking is not None and ranking["status"] in ("frozen", "used"):   # used: Season-Start vorbei (R9 N1)
                 # V5 (Review R9 M6): Neustart = alles neu bis auf das Ranking - Reihenfolge, eingefrorene Werte, Hand-Qoda
                 # (bleibt, solange die Halter dabei sind; sonst bis Paket 3 Vorschlag wie beim Start)
@@ -6456,15 +6476,29 @@ class DraftCog(RankingMixin, HelpMixin, commands.GroupCog, group_name="draft", g
             kept_set = set(kept_tags)
             qoda_a = qoda_a if qoda_a in kept_set else None
             qoda_b = qoda_b if qoda_b in kept_set else None
-
-            # 2c: Atomar neuen Draft ('launching') anlegen UND restart_handled 2 -> 1 setzen
-            new_did = await db.create_restarted_draft(
-                draft_id, guild.id, old["season"], old["start_date"], new_slots,
-                qoda_a, qoda_b, initial_ranking=new_initial, ranking_id=old.get("ranking_id"),
-            )
-            if new_did is None:
-                return False
-            self.launching.add(new_did)
+            hand_wait = self.restart_hand_missing(ranking, plan, new_initial, kept_set)
+            if hand_wait:
+                # W9 [N]: eine der beiden Hand-Qoda-Allianzen fehlt - der Neustart wartet als „scheduled“ (ohne Plätze)
+                # auf die Karte „Change Qoda“ (F7: 8 h, aufgerundet auf 06:00/18:00 UTC); danach normaler Start mit
+                # den Prüfungen des geplanten Starts
+                new_did = await db.create_restarted_draft(
+                    draft_id, guild.id, old["season"], old["start_date"], [], None, None,
+                    initial_ranking=new_initial, ranking_id=old.get("ranking_id"), status="scheduled",
+                    begin_at=rk.card_deadline(time.time()))
+                if new_did is None:
+                    return False
+            else:
+                # 2c: Atomar neuen Draft ('launching') anlegen UND restart_handled 2 -> 1 setzen
+                new_did = await db.create_restarted_draft(
+                    draft_id, guild.id, old["season"], old["start_date"], new_slots,
+                    qoda_a, qoda_b, initial_ranking=new_initial, ranking_id=old.get("ranking_id"),
+                )
+                if new_did is None:
+                    return False
+                self.launching.add(new_did)
+        if hand_wait:
+            await self.restart_wait_for_qoda(guild, old, ranking, new_did, hand_wait)
+            return True
 
         if dropped:
             await self._admin(guild, t("draft_log_restart_pruned", tags=", ".join(f"[{x}]" for x in dropped)))
@@ -6503,6 +6537,34 @@ class DraftCog(RankingMixin, HelpMixin, commands.GroupCog, group_name="draft", g
         finally:
             self.launching.discard(new_did)
         return True
+
+    def restart_hand_missing(self, ranking: Optional[dict], plan: Optional[dict], initial: List[dict],
+                             kept: Set[str]) -> List[str]:
+        """W9: von Hand gesetzte Qoda-Allianzen, die beim Neustart fehlen - nur wenn genau eine fehlt (fehlen beide,
+        gilt der Vorschlag nach 5.2 ohne Wartekarte, X3). -> fehlende Kürzel (leer = nicht warten)."""
+        if not ranking or not ranking.get("qoda_hand") or plan is None or not plan.get("hand_replaced"):
+            return []
+        hand_ids = [x for x in (ranking.get("qoda_a_id"), ranking.get("qoda_b_id")) if x is not None]
+        entries, _r, _v = self.frozen(ranking)
+        tag_of = {e.get("stfc_id"): e["tag"] for e in entries if e.get("stfc_id") is not None}
+        tag_of.update({i.get("stfc_id"): i["tag"] for i in initial or () if i.get("stfc_id") is not None})
+        missing = [tag_of.get(x, str(x)) for x in hand_ids if tag_of.get(x) not in kept]
+        return missing if len(hand_ids) == 2 and len(missing) == 1 else []
+
+    async def restart_wait_for_qoda(self, guild: discord.Guild, old: dict, ranking: dict, new_did: int,
+                                    missing: List[str]):
+        """W9/F7/X3: Wartekarte „Change Qoda“ mit Frist, Erinnerungen nach 240/420 Min, öffentlicher Hinweis."""
+        now = time.time()
+        until = (await db.get_draft(new_did) or {}).get("begin_at") or rk.card_deadline(now)
+        await db.update_ranking(ranking["id"], qoda_wait_until=until)
+        fresh = await db.get_ranking(ranking["id"]) or ranking
+        await self.post_qoda_card(guild, fresh, hint=t("rank_card_restart_hint", tags=", ".join(
+            f"[{x}]" for x in missing), until=f"<t:{int(until)}:F>"))
+        await db.create_reminder(guild.id, "qoda_card", "start", now, list(QODA_CARD_REMIND_STEPS), deadline=until,
+                                 ref=str(ranking["id"]), draft_id=new_did)
+        await self._admin(guild, t("draft_log_restart_waits_qoda", season=old["season"], tags=", ".join(
+            f"[{x}]" for x in missing), until=f"<t:{int(until)}:F>"), ping=True)
+        await self.say(guild, "draft_restart_pending_qoda", until=f"<t:{int(until)}:F>")
 
     async def restart_stfc(self, guild: discord.Guild, old: dict, now: Optional[float] = None
                            ) -> Tuple[Optional[dict], bool]:

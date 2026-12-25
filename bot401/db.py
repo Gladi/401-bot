@@ -1376,9 +1376,12 @@ def create_restarted_draft_sync(old_draft_id: int, guild_id: int, season: str, s
                                 slots: List[Tuple[int, str, int]], qoda_a: Optional[str] = None,
                                 qoda_b: Optional[str] = None,
                                 initial_ranking: Optional[List[dict]] = None,
-                                ranking_id: Optional[int] = None) -> Optional[int]:
+                                ranking_id: Optional[int] = None, status: str = "launching",
+                                begin_at: Optional[float] = None) -> Optional[int]:
     """Legt den neu gestarteten Draft ('launching') atomar an und schließt restart_handled (2 -> 1) +
-    restart_new_draft_id auf dem alten Draft in einer SQLite-Transaktion (schließt Crash-Fenster 2c)."""
+    restart_new_draft_id auf dem alten Draft in einer SQLite-Transaktion (schließt Crash-Fenster 2c).
+    W9 [N]: status='scheduled' ohne Plätze (begin_at) - der Neustart wartet auf die Karte „Change Qoda“, die Plätze
+    füllt dann der normale Start aus dem Ranking-Datensatz."""
     with _conn() as conn:
         conn.execute("BEGIN IMMEDIATE")
         old = conn.execute(
@@ -1393,9 +1396,9 @@ def create_restarted_draft_sync(old_draft_id: int, guild_id: int, season: str, s
         ]
         cur = conn.execute(
             "INSERT INTO drafts (guild_id, season, status, start_date, qoda_a, qoda_b, a_choice, b_choice, "
-            "created_at, begin_at, initial_ranking, ranking_id) VALUES (?, ?, 'launching', ?, ?, ?, ?, ?, ?, NULL, ?, ?)",
-            (guild_id, season, start_date, qoda_a, qoda_b, "pending" if qoda_a else "none",
-             "pending" if qoda_b else "none", time.time(), json.dumps(init_list), ranking_id),
+            "created_at, begin_at, initial_ranking, ranking_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (guild_id, season, status, start_date, qoda_a, qoda_b, "pending" if qoda_a else "none",
+             "pending" if qoda_b else "none", time.time(), begin_at, json.dumps(init_list), ranking_id),
         )
         new_did = cur.lastrowid
         conn.executemany("INSERT INTO draft_slots (draft_id, rank, tag, count) VALUES (?, ?, ?, ?)",
@@ -2737,6 +2740,16 @@ def update_ranking_sync(ranking_id: int, only_if: Optional[dict] = None, **field
     with _conn() as conn:
         return conn.execute(f"UPDATE rankings SET {', '.join(f'{k} = ?' for k in fields)} WHERE {where}",
                             (*fields.values(), *args)).rowcount > 0
+
+
+def restart_origin_sync(draft_id: int) -> Optional[dict]:
+    """W9: der abgebrochene Draft, den dieser Neustart ersetzt (oder None)."""
+    with _conn() as conn:
+        row = _row(conn).execute("SELECT * FROM drafts WHERE restart_new_draft_id = ?", (draft_id,)).fetchone()
+        return dict(row) if row else None
+
+
+restart_origin = _async(restart_origin_sync)
 
 
 def wake_waiting_start_sync(ranking_id: int, now: float) -> bool:

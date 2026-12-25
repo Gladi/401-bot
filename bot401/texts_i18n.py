@@ -1384,6 +1384,8 @@ TR_MIRROR = {
         "draft_check_undone": "↩️ Die Admins haben die Wahl von **[{tag}]** nach der Prüfung zurückgenommen - "
                               "**[{tag}]** wählt neu.",
         "draft_suggest_short_hint": "⚠️ Jeder mögliche Satz nimmt späteren Allianzen Gebiete - dieser Vorschlag auch.",
+        "draft_restart_pending_qoda": "🔄 Neustart steht an - Qoda wird gerade entschieden. Die neue Gebietswahl "
+                                      "beginnt spätestens {until}.",
         "draft_missed_moved": "[{tag_down}] rutscht auf Rang {down} ({down_count} Gebiete), **[{up}]** rückt auf Rang "
                               "{up_rank} ({up_count} Gebiete).",
         "draft_missed": "⏰ **[{tag}]** hat nicht rechtzeitig gewählt und rutscht auf Rang {down} ({down_count} Gebiete). "

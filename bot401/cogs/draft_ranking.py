@@ -59,6 +59,23 @@ class RankQodaButton(discord.ui.DynamicItem[discord.ui.Button], template=r"b401:
         await interaction.client.get_cog("DraftCog").rank_qoda_open(interaction, self.ranking_id)
 
 
+class RankProposalButton(discord.ui.DynamicItem[discord.ui.Button], template=r"b401:rank:proposal:(?P<rid>\d+)"):
+    """W9 [N]: wartender Neustart/Start - „Use proposal now“ beendet das Warten auf die Karte sofort."""
+
+    def __init__(self, ranking_id: int):
+        super().__init__(discord.ui.Button(label=t("rank_btn_proposal"), style=discord.ButtonStyle.primary,
+                                           custom_id=f"b401:rank:proposal:{ranking_id}"))
+        self.ranking_id = ranking_id
+
+    @classmethod
+    async def from_custom_id(cls, interaction: discord.Interaction, item: discord.ui.Button, match):
+        return cls(int(match["rid"]))
+
+    @guarded
+    async def callback(self, interaction: discord.Interaction):
+        await interaction.client.get_cog("DraftCog").rank_proposal_now(interaction, self.ranking_id)
+
+
 class RankQodaModal(discord.ui.Modal, title="Change Qoda"):
     """Beide Felder leer = keine Qoda-Phase in dieser Season (wie beim Start)."""
 
@@ -511,6 +528,8 @@ class RankingMixin:
             return
         view = discord.ui.View(timeout=None)
         view.add_item(RankQodaButton(ranking["id"]))
+        if ranking.get("qoda_wait_until"):                  # W9: ein Start wartet auf diese Karte
+            view.add_item(RankProposalButton(ranking["id"]))
         text = self.qoda_card_text(ranking) + (f"\n\n{hint}" if hint else "")
         try:
             msg = await channel.send(embed=logs.embed(t("rank_card_t"), logs.ORANGE if hint else logs.BLUE, [],
@@ -595,6 +614,23 @@ class RankingMixin:
         if row.get("qoda_wait_until") and await db.update_ranking(
                 ranking_id, only_if={"qoda_wait_until": row["qoda_wait_until"]}, qoda_wait_until=None):
             await db.wake_waiting_start(ranking_id, time.time())     # X14: wartender Start geht gleich los
+
+    async def rank_proposal_now(self, interaction: discord.Interaction, ranking_id: int):
+        """W9 [N]: Vorschlag sofort übernehmen - der wartende Start geht gleich los (Hand-Qoda wie gespeichert,
+        fehlende Halter füllt der Start nach 5.2)."""
+        row = await self._card_ranking(interaction, ranking_id)
+        if row is None:
+            return
+        until = row.get("qoda_wait_until")
+        if not until or not await db.update_ranking(ranking_id, only_if={"qoda_wait_until": until},
+                                                    qoda_wait_until=None):
+            await interaction.response.send_message(t("rank_card_closed"), ephemeral=True)
+            return
+        await interaction.response.defer()
+        await self.close_qoda_card(interaction.guild, row, "rank_card_proposal_used")
+        await db.wake_waiting_start(ranking_id, time.time())
+        await self._admin(interaction.guild, t("rank_log_proposal_now", season=row["season"],
+                                               user=interaction.user.mention))
 
     async def _show_ranking_in_sheet(self, entries: List[dict], bands: List[List[int]]):
         client = getattr(self.sheet, "client", None) if self.sheet else None
