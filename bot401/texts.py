@@ -942,6 +942,16 @@ T = {
     "rank_btn_merge_new_z": "[{target}] gets the higher place", "rank_btn_merge_new_drop": "Drop both",
     "rank_merge_new_what_z": "[{target}] gets the higher place", "rank_merge_new_what_drop": "{sources} leave the ranking",
     "rank_log_merge_new_choice": "🔀 {user} decided for season **{season}**: {what}.",
+    "draft_held_gone_t": "Kept Alliance [{tag}] Missing - Decide",
+    "draft_held_gone_card": "⚠️ Draft monitor: **[{tag}]** (start rank {rank}) was kept at the start although it was "
+                            "missing in the server list of stfc.pro. It is still missing there, and now its own "
+                            "alliance page is gone too ({hours} h, {obs} checks). The bot does not dissolve it on its "
+                            "own:\n• **Dissolve** - handled like a dissolved alliance (rule 4.1), everyone below "
+                            "moves up.\n• **Keep** - it stays in the territory selection; no further card.",
+    "draft_held_btn_dissolve": "Dissolve [{tag}]", "draft_held_btn_keep": "Keep [{tag}]",
+    "draft_log_held_keep": "🧭 {user}: [{tag}] stays in the territory selection although stfc.pro does not show it.",
+    "draft_log_held_dissolve": "🧭 {user}: [{tag}] is dissolved (admin decision) - handled like a detected "
+                               "dissolution.",
     "draft_shrink_t": "Alliance [{tag}] Shrank - Merge?",
     "draft_shrink_card": "⚠️ Draft monitor: **[{tag}]** (start rank {rank}) has only **{now}** players now, {pct}% less "
                          "than its start base of {base} (seen twice, at least 30 minutes apart). No merge was detected "
@@ -1050,6 +1060,9 @@ T = {
     "draft_turn_repick": "🔁 The admins have helped - please submit your pick again.",
     "draft_resume_check_failed": "⚠️ {user} The bot restarted while it was checking the pick of **[{tag}]** - the pick "
                                  "could not be saved. Please submit it again (at least 1 hour is left).",
+    "draft_resume_board_changed": "⚠️ {user} The bot restarted while it was checking the pick of **[{tag}]**, and the "
+                                  "board has changed since then - the pick was not saved. Please pick again (at "
+                                  "least 1 hour is left).",
     "draft_turn_full_again": "✅ Your full number of territories ({count}) is possible again - pick as usual.",
     "draft_turn_check_undone": "↩️ Your pick was taken back after the admin check - please pick again. Your remaining "
                                "time continues (at least 1 hour).",

@@ -14,7 +14,8 @@ import _testenv  # noqa: F401
 from bot401 import db, stfc  # noqa: E402
 from bot401.cogs import draft  # noqa: E402
 from bot401.texts import T, TR, t  # noqa: E402
-from test_draft_amend_hardening import make_interaction, setup_running_draft  # noqa: E402
+from test_draft_amend_hardening import make_cog, make_interaction, setup_running_draft  # noqa: E402
+from test_draft_r47_b2 import _alliance  # noqa: E402
 from test_draft_ranking_schedule import cog, live  # noqa: E402
 from test_paket26 import SPEC, cog_for as help_cog  # noqa: E402
 from test_paket4 import cog_for  # noqa: E402
@@ -167,6 +168,127 @@ class SubmittedResumeRaceTests(unittest.TestCase):
         c.confirm_pick = AsyncMock(return_value="inactive")
         asyncio.run(c.resume_submitted(MagicMock(id=18306), did, 1))
         c.say.assert_not_awaited()
+
+
+class BoardChangedResumeTests(unittest.TestCase):
+    def setup(self, gid, rev_shift):
+        did = setup_running_draft(gid, SPEC)
+        db.update_slot_sync(did, 1, status="active", deadline=time.time() - 5)
+        rev = db.get_draft_sync(did)["revision"]
+        db.update_slot_sync(did, 1, submitted_json=json.dumps(
+            {"picks": [I["A"]], "by": 7, "clicked": time.time() - 600, "rev": rev - rev_shift}))
+        c = cog_for()
+        c.say = AsyncMock()
+        c.confirm_pick = AsyncMock(return_value="saved")
+        return did, c
+
+    def test_the_click_stores_the_board_revision(self):
+        did = setup_running_draft(18311, SPEC)
+        db.update_slot_sync(did, 1, status="active", deadline=time.time() + 3600)
+        c = cog_for()
+        c.stage1 = AsyncMock(return_value=False)
+        seen = {}
+
+        async def look(*_a, **_k):
+            seen.update(json.loads(db.draft_slots_sync(did)[0]["submitted_json"]))
+            raise RuntimeError("stop")
+        c.shortfall = AsyncMock(side_effect=look)
+        with self.assertRaises(RuntimeError):
+            asyncio.run(c.confirm_pick(MagicMock(id=18311), did, 1, [I["A"]], 7, reply=AsyncMock()))
+        self.assertEqual(seen["rev"], db.get_draft_sync(did)["revision"])
+
+    def test_a_changed_board_discards_the_pick_and_asks_again(self):
+        did, c = self.setup(18312, rev_shift=1)
+        asyncio.run(c.resume_submitted(MagicMock(id=18312), did, 1))
+        c.confirm_pick.assert_not_awaited()
+        self.assertEqual(c.say.await_args.args[1], "draft_resume_board_changed")
+        self.assertEqual(c.say.await_args.kwargs["notify"], [7])
+        slot = db.draft_slots_sync(did)[0]
+        self.assertIsNone(slot["submitted_json"])
+        self.assertGreaterEqual(slot["deadline"], time.time() + db.MIN_RESUME_LEFT - 5)
+
+    def test_the_same_board_continues_the_check(self):
+        did, c = self.setup(18313, rev_shift=0)
+        asyncio.run(c.resume_submitted(MagicMock(id=18313), did, 1))
+        c.confirm_pick.assert_awaited_once()
+        c.say.assert_not_awaited()
+
+
+class HeldAllianceMonitorTests(unittest.TestCase):
+    def setup(self, gid, page):
+        did = setup_running_draft(gid, SPEC)
+        db.save_draft_snapshot_sync(did, [(r, tag, 1000 + r, r * 10, [r * 10 + i for i in range(5)])
+                                          for r, tag, _c in SPEC])
+        db.update_slot_identity_sync(did, 4, held=1)                         # DLT beim Start gehalten
+        rename = MagicMock()
+        rename.pro.alliances = AsyncMock(return_value={tag: _alliance(1000 + r, tag, tag) for r, tag, _c in SPEC
+                                                       if tag != "DLT"})
+        rename.pro.alliance_page = AsyncMock(return_value=page)
+        rename.pro.players = AsyncMock(return_value={})
+        c = make_cog()
+        c.bot.get_cog = MagicMock(side_effect=lambda name: rename if name == "RenameCog" else None)
+        c.post_registered_card = AsyncMock()
+        c._on_dissolved_detected = AsyncMock()
+        return did, c
+
+    def run_checks(self, gid, c):
+        with patch.object(draft, "HEALTH_PAUSE", 0):
+            for at in (50000.0, 50000.0 + 12 * 3600, 50000.0 + 24 * 3600 + 60):
+                asyncio.run(c.check_draft_health(MagicMock(id=gid), now=at))
+
+    def test_the_own_page_with_members_counts_as_present(self):
+        did, c = self.setup(18701, ("ok", {1: MagicMock()}))
+        self.run_checks(18701, c)
+        snap = db.draft_snapshot_sync(did)[4]
+        self.assertEqual((snap["missing_obs"], snap["dissolve_alerted_at"]), (0, None))
+        c._on_dissolved_detected.assert_not_awaited()
+
+    def test_gone_on_the_own_page_asks_the_admins_instead_of_dissolving(self):
+        did, c = self.setup(18702, ("gone", None))
+        self.run_checks(18702, c)
+        snap = db.draft_snapshot_sync(did)[4]
+        self.assertIsNone(snap["dissolve_alerted_at"])
+        c._on_dissolved_detected.assert_not_awaited()
+        [card] = db.open_cards_sync(18702, did, "held_gone")
+        self.assertEqual(json.loads(card["data"])["tag"], "DLT")
+        with patch.object(draft, "HEALTH_PAUSE", 0):                          # keine zweite Karte
+            asyncio.run(c.check_draft_health(MagicMock(id=18702), now=50000.0 + 48 * 3600))
+        self.assertEqual(len(db.open_cards_sync(18702, did, "held_gone")), 1)
+
+    def test_dissolve_on_the_card_handles_it_like_a_detected_dissolution(self):
+        did, c = self.setup(18703, ("gone", None))
+        self.run_checks(18703, c)
+        [card] = db.open_cards_sync(18703, did, "held_gone")
+        with patch.object(draft, "is_admin", return_value=True):
+            asyncio.run(c.held_gone_click(make_interaction(18703, 1, admin=True), card["id"], "dissolve"))
+        self.assertIsNotNone(db.draft_snapshot_sync(did)[4]["dissolve_alerted_at"])
+        c._on_dissolved_detected.assert_awaited_once()
+
+    def test_keep_on_the_card_leaves_it_in_the_draft(self):
+        did, c = self.setup(18704, ("gone", None))
+        self.run_checks(18704, c)
+        [card] = db.open_cards_sync(18704, did, "held_gone")
+        with patch.object(draft, "is_admin", return_value=True):
+            asyncio.run(c.held_gone_click(make_interaction(18704, 1, admin=True), card["id"], "keep"))
+        with patch.object(draft, "HEALTH_PAUSE", 0):
+            asyncio.run(c.check_draft_health(MagicMock(id=18704), now=50000.0 + 72 * 3600))
+        self.assertIsNone(db.draft_snapshot_sync(did)[4]["dissolve_alerted_at"])
+        self.assertEqual(db.open_cards_sync(18704, did, "held_gone"), [])
+        c._on_dissolved_detected.assert_not_awaited()
+
+    def test_the_start_snapshot_marks_kept_alliances(self):
+        db.init()
+        c = cog(live(skip={1}))
+        rid = frozen_ranking(18705, c)
+        did = db.create_draft_sync(18705, "15", "202701212000", [(1, "A0", 5), (2, "A1", 5)], ranking_id=rid)
+        db.add_start_keep_sync(rid, ["A1"])                                    # beim Start dieses Drafts gehalten
+        db.update_draft_sync(did, status="running", initial_ranking=json.dumps(
+            [{"rank": 1, "tag": "A0", "stfc_id": 600}, {"rank": 2, "tag": "A1", "stfc_id": 601}]))
+        c.bot.get_cog("RenameCog").pro.players = AsyncMock(return_value={5: MagicMock(rank="Member", player_id=5)})
+        with patch.object(draft, "SNAPSHOT_PAUSE", 0):
+            asyncio.run(c.capture_snapshot(MagicMock(id=18705), did))
+        snaps = db.draft_snapshot_sync(did)
+        self.assertEqual((snaps[1]["held"], snaps[2]["held"]), (0, 1))
 
 
 class AlliancePageTests(unittest.TestCase):

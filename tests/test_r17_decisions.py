@@ -60,7 +60,7 @@ class RestoreTurnBackTests(unittest.TestCase):
         s = by_tag(did)
         self.assertEqual((s["CRN"]["position"], s["CRN"]["status"]), (3, "waiting"))
         self.assertEqual((s["DLT"]["position"], s["DLT"]["status"]), (4, "waiting"))
-        self.assertAlmostEqual(s["DLT"]["resume_left"], 1000, delta=30)
+        self.assertAlmostEqual(s["DLT"]["resume_left"], db.MIN_RESUME_LEFT, delta=30)   # R18-13: mind. 1 h
         cog.next_turn.assert_awaited()
         self.assertEqual(cog.say.await_args.args[1], "draft_restore_turn_back")
         # der nächste Zug geht an CRN (volle Zeit), danach DLT mit der Restzeit
@@ -76,7 +76,7 @@ class RestoreTurnBackTests(unittest.TestCase):
         asyncio.run(real(MagicMock(id=gid), did))
         s = by_tag(did)
         self.assertEqual(s["DLT"]["status"], "active")
-        self.assertAlmostEqual(s["DLT"]["deadline"], time.time() + 1000, delta=60)
+        self.assertAlmostEqual(s["DLT"]["deadline"], time.time() + db.MIN_RESUME_LEFT, delta=60)   # R18-13
         self.assertIsNone(s["DLT"]["resume_left"])
 
 

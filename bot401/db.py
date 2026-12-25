@@ -288,7 +288,9 @@ MIGRATIONS = {                                           # neue Spalten in vorha
                               "prev_position": "INTEGER",                   # Paket 4: Position vor dem Wegfall (restore)
                               "prev_ahead": "TEXT",         # 4.1: feste Zeilen davor beim Wegfall (JSON, restore)
                               "shrink_alerted_at": "REAL",   # R18-10: Schwund > 30 % ohne Fusion gemeldet (Karte)
-                              "shrink_seen_at": "REAL"},     # R18-10: erste Beobachtung des Schwunds (2. bestätigt)
+                              "shrink_seen_at": "REAL",      # R18-10: erste Beobachtung des Schwunds (2. bestätigt)
+                              "held": "INTEGER NOT NULL DEFAULT 0",   # R18-12: beim Start gehalten (Seite/„Keep“)
+                              "held_alerted_at": "REAL"},    # R18-12: Admin-Karte „Dissolve/Keep“ gezeigt
     "draft_merge_choices": {"paused_left": "REAL",      # Paket 4.3: Restzeit der 24-h-Karte während einer Pause
                             "qoda": "INTEGER NOT NULL DEFAULT 0"},   # R17-1b: A geht in B auf, beide gewählt
     "alliance_identities": {"applied_tag": "TEXT",                          # zuletzt im Bot/Sheet umgesetztes Kürzel (R50 2a)
@@ -810,7 +812,7 @@ SLOT_FIELDS = {"tag", "count", "status", "picks", "qoda", "deadline", "picked_at
 SLOT_ID_FIELDS = {"missing_since", "missing_obs", "dissolve_alerted_at", "merge_alerted_tag",
                   "prev_status", "prev_picks", "action_applied_at", "merge_event_json", "tag", "stfc_id",
                   "present_since", "present_obs", "restore_hint_at", "prev_position", "prev_ahead",
-                  "shrink_alerted_at", "shrink_seen_at"}
+                  "shrink_alerted_at", "shrink_seen_at", "held", "held_alerted_at"}
 MERGE_CHOICE_FIELDS = {"message_id", "status", "decided_by", "decided_at", "paused_left", "qoda"}
 
 

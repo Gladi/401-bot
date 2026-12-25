@@ -624,6 +624,26 @@ class UncheckedButton(discord.ui.DynamicItem[discord.ui.Button],
         await interaction.client.get_cog("DraftCog").unchecked_click(interaction, self.card_id, self.act)
 
 
+class HeldGoneButton(discord.ui.DynamicItem[discord.ui.Button],
+                     template=r"b401:card:heldgone:(?P<act>dissolve|keep):(?P<cid>\d+)"):
+    """R18-12 [N]: beim Start gehaltene Allianz auch auf der eigenen Seite weg - „Dissolve [TAG]“ / „Keep [TAG]“."""
+
+    def __init__(self, act: str, card_id: int, tag: str = "?"):
+        label = t("draft_held_btn_dissolve" if act == "dissolve" else "draft_held_btn_keep", tag=tag)
+        super().__init__(discord.ui.Button(label=label[:80], style=discord.ButtonStyle.danger if act == "dissolve"
+                                           else discord.ButtonStyle.success,
+                                           custom_id=f"b401:card:heldgone:{act}:{card_id}"))
+        self.act, self.card_id = act, card_id
+
+    @classmethod
+    async def from_custom_id(cls, interaction: discord.Interaction, item: discord.ui.Button, match):
+        return cls(match["act"], int(match["cid"]))
+
+    @guarded
+    async def callback(self, interaction: discord.Interaction):
+        await interaction.client.get_cog("DraftCog").held_gone_click(interaction, self.card_id, self.act)
+
+
 class ShrinkButton(discord.ui.DynamicItem[discord.ui.Button],
                    template=r"b401:card:shrink:(?P<act>merge|keep):(?P<cid>\d+):(?P<i>\d+)"):
     """R18-10 [N]: Allianz um mehr als 30 % geschrumpft, keine Fusion erkannt - „Merged into [X]“ / „No merge“."""
@@ -1494,7 +1514,7 @@ class DraftCog(RankingMixin, HelpMixin, AllianceMixin, commands.GroupCog, group_
                                    LateStartButton, MergeNewButton, RankKeepButton, TagConflictButton,
                                    QodaLostButton, QodaUndoButton, HelpButton, HelpCardButton, CheckCardButton,
                                    RankProposalButton, NoContactButton, StartMissingButton,
-                                   ShrinkButton)
+                                   ShrinkButton, HeldGoneButton)
         stfc.SERVER_HOOK = self.save_server_page          # X12: Serverseite mit Abrufzeit speichern
         self.deadlines.start()
         if self.map is None:
@@ -2450,7 +2470,12 @@ class DraftCog(RankingMixin, HelpMixin, AllianceMixin, commands.GroupCog, group_
             entries.append((init_rank, tag, info.alliance_id, admiral, member_ids))
         if not entries:
             return sum(1 for e in have.values() if db.snapshot_complete(e))
-        return await db.save_draft_snapshot(draft_id, entries)
+        complete = await db.save_draft_snapshot(draft_id, entries)
+        kept = set(_json_of(ranking.get("start_keep"), [])) if ranking is not None else set()
+        for init_rank, tag, _sid, _adm, _members in entries:      # R18-12: beim Start gehalten
+            if tag in kept:
+                await db.update_slot_identity(draft_id, init_rank, held=1)
+        return complete
 
     async def _qoda_lost_locked(self, draft: dict, slots: List[dict], slot: dict) -> Optional[dict]:
         """Unter self.lock, vor dem Wegfall (4.1): 4.2 [N, R18.1] - ein Qoda-Halter fällt weg (Auflösung/Fusion).
@@ -2790,7 +2815,8 @@ class DraftCog(RankingMixin, HelpMixin, AllianceMixin, commands.GroupCog, group_
                     left = draft.get("paused_left") if draft["status"] == "paused" and draft.get("paused_left") \
                         else (active.get("deadline") or now) - now
                     await db.update_slot(draft["id"], active["rank"], status="waiting", deadline=None, remind_at=None,
-                                         submitted_at=None, resume_left=max(60.0, float(left)))
+                                         submitted_at=None, submitted_json=None,
+                                         resume_left=max(db.MIN_RESUME_LEFT, float(left)))   # R18-13: mind. 1 h
                     turn_back, repost = active, None
                     need_turn = draft["status"] == "running"
             side = "a" if slot["tag"] == draft.get("qoda_a") else "b" if slot["tag"] == draft.get("qoda_b") else None
@@ -2880,6 +2906,7 @@ class DraftCog(RankingMixin, HelpMixin, AllianceMixin, commands.GroupCog, group_
     CARD_POSTERS: Dict[str, str] = {"start_unchecked": "_post_unchecked_card", "start_late": "_post_late_card",
                                     "merge_new": "_post_merge_new_card", "tag_conflict": "_post_tag_conflict_card",
                                     "start_missing": "_post_start_missing_card", "shrink": "_post_shrink_card",
+                                    "held_gone": "_post_held_gone_card",
                                     "qoda_lost": "_post_qoda_lost_card", "qoda_undo": "_post_qoda_undo_card",
                                     "qoda_nocontact": "_post_qoda_undo_card", "help": "_post_help_card",
                                     "unknown_check": "_post_check_card", "turn_nocontact": "_post_nocontact_card",
@@ -3391,6 +3418,20 @@ class DraftCog(RankingMixin, HelpMixin, AllianceMixin, commands.GroupCog, group_
             sid = s["stfc_id"]
             info = live_by_id.get(sid)
             already_handled = bool(s.get("merge_alerted_tag") or s.get("dissolve_alerted_at") is not None)
+            if info is None and s.get("held") and not already_handled and hasattr(rename_cog.pro, "alliance_page"):
+                # R18-12 [N]: beim Start gehalten - fehlt sie nur in der Serverliste, zählt die eigene Seite
+                try:
+                    page, _players = await rename_cog.pro.alliance_page(sid)
+                except Exception:  # noqa: BLE001 - wie keine Antwort
+                    page = "unreachable"
+                if page == "ok":
+                    if s["missing_since"] is not None or s["missing_obs"]:
+                        await db.update_slot_identity(draft["id"], rank, missing_since=None, missing_obs=0)
+                        s["missing_since"], s["missing_obs"] = None, 0
+                    continue
+                if page == "unreachable":
+                    continue                                # keine Beobachtung
+
             if info is not None:
                 if s["missing_since"] is not None or s["missing_obs"]:
                     await db.update_slot_identity(draft["id"], rank, missing_since=None, missing_obs=0)
@@ -3473,6 +3514,19 @@ class DraftCog(RankingMixin, HelpMixin, AllianceMixin, commands.GroupCog, group_
         for rank, s in sorted(known.items()):
             if rank in merged_ranks or s.get("merge_alerted_tag") or s.get("dissolve_alerted_at") is not None:
                 continue
+            if s["missing_since"] is not None and s["missing_obs"] >= 2 and now - s["missing_since"] >= DISSOLVE_AFTER \
+                    and s.get("held"):
+                # R18-12 [N]: gehaltene Allianz auch auf der eigenen Seite weg - nicht automatisch, Admin-Karte
+                if s.get("held_alerted_at") is None:
+                    await db.update_slot_identity(draft["id"], rank, held_alerted_at=now)
+                    s["held_alerted_at"] = now
+                    cid = await db.open_card(guild.id, draft["id"], "held_gone", ref=str(rank), data={
+                        "season": draft["season"], "rank": rank, "tag": s["tag"],
+                        "hours": round((now - s["missing_since"]) / HOUR), "obs": s["missing_obs"]})
+                    card = await db.get_card(cid)
+                    if card is not None:
+                        await self.post_registered_card(guild, card)
+                continue
             if s["missing_since"] is not None and s["missing_obs"] >= 2 and now - s["missing_since"] >= DISSOLVE_AFTER:
                 await db.update_slot_identity(draft["id"], rank, dissolve_alerted_at=now)
                 hours = round((now - s["missing_since"]) / HOUR)
@@ -3482,6 +3536,56 @@ class DraftCog(RankingMixin, HelpMixin, AllianceMixin, commands.GroupCog, group_
                 counts["dissolved"] += 1
         await self.flush_pending_health_actions(guild, draft["id"])
         return counts
+
+    async def _post_held_gone_card(self, guild: discord.Guild, card: dict) -> Optional[discord.Message]:
+        channel = admin_channel(guild, await db.get_config(guild.id))
+        if channel is None:
+            return None
+        data = _json_of(card["data"], {}) if not isinstance(card["data"], dict) else card["data"]
+        view = discord.ui.View(timeout=None)
+        view.add_item(HeldGoneButton("dissolve", card["id"], data.get("tag", "?")))
+        view.add_item(HeldGoneButton("keep", card["id"], data.get("tag", "?")))
+        role = _role(guild, await db.get_config(guild.id), "admin")
+        return await channel.send(content=role.mention if role else None,
+                                  embed=logs.embed(t("draft_held_gone_t", tag=data.get("tag", "?")), logs.ORANGE, [],
+                                                   description=t("draft_held_gone_card", tag=data.get("tag", "?"),
+                                                                 rank=data.get("rank", "?"),
+                                                                 hours=data.get("hours", "?"),
+                                                                 obs=data.get("obs", "?"))),
+                                  view=view, allowed_mentions=discord.AllowedMentions(roles=True))
+
+    async def held_gone_click(self, interaction: discord.Interaction, card_id: int, act: str):
+        """R18-12 [N]: „Dissolve [TAG]“ behandelt die beim Start gehaltene Allianz wie eine erkannte Auflösung (4.1;
+        in einer Pause nach /draft resume); „Keep [TAG]“ lässt sie im Draft (keine weitere Karte)."""
+        if not is_admin(interaction.user, await db.get_config(interaction.guild_id)):
+            await interaction.response.send_message(t("admin_only"), ephemeral=True)
+            return
+        card = await db.get_card(card_id)
+        reason = await self.card_still_valid(card_id, card and card["draft_id"], statuses=AMEND_STATUS)
+        if reason:
+            await interaction.response.send_message(t(reason), ephemeral=True)
+            return
+        data = _json_of(card["data"], {})
+        snap = (await db.draft_snapshot(card["draft_id"])).get(data.get("rank"))
+        stale = snap is None or snap.get("merge_alerted_tag") or snap.get("dissolve_alerted_at") is not None \
+            or snap.get("action_applied_at") is not None
+        if not await db.close_card(card_id, "stale" if stale else act):
+            await interaction.response.send_message(t("card_closed"), ephemeral=True)
+            return
+        await interaction.response.edit_message(view=None)
+        if stale:
+            await interaction.followup.send(t("draft_shrink_stale", tag=data.get("tag", "?")), ephemeral=True)
+            return
+        if act == "keep":
+            await self._admin(interaction.guild, t("draft_log_held_keep", tag=data["tag"],
+                                                   user=interaction.user.mention))
+            return
+        await db.update_slot_identity(card["draft_id"], data["rank"], dissolve_alerted_at=time.time())
+        await self._admin(interaction.guild, t("draft_log_held_dissolve", tag=data["tag"],
+                                               user=interaction.user.mention))
+        draft = await db.get_draft(card["draft_id"])
+        if draft is not None:
+            await self._on_dissolved_detected(interaction.guild, draft, data["rank"])
 
     async def _check_shrink(self, guild: discord.Guild, draft: dict, known: Dict[int, dict], live_by_id: dict,
                             live_rosters: Dict[int, Set[int]], merged_ranks: Set[int], rename_cog, now: float) -> int:
@@ -5553,7 +5657,7 @@ class DraftCog(RankingMixin, HelpMixin, AllianceMixin, commands.GroupCog, group_
         cancelled = False
         await db.update_slot(draft_id, rank, submitted_at=time.time(), submitted_json=json.dumps(
             {"picks": list(picks), "by": by, "isolates": list(isolates or ()), "short_ok": bool(short_ok),
-             "clicked": clicked}))
+             "clicked": clicked, "rev": draft["revision"]}))     # R18-14: Brett-Stand beim Klick
         try:
             if interaction is not None:
                 short = await self.shortfall_with_notice(interaction, draft, slots, rank, picks, CHECK_CONFIRM)
@@ -5636,6 +5740,20 @@ class DraftCog(RankingMixin, HelpMixin, AllianceMixin, commands.GroupCog, group_
             if not data.get("picks"):
                 return
             notes: List[str] = []
+            draft_now = await db.get_draft(draft_id)
+            if draft_now is not None and data.get("rev") is not None and draft_now["revision"] != data["rev"] \
+                    and draft_now["status"] in ("running", "paused"):
+                # R18-14 [N]: das Brett hat sich seit dem Klick geändert - Wahl verwerfen, neu wählen lassen
+                await db.update_slot(draft_id, rank, submitted_at=None, submitted_json=None)
+                if draft_now["status"] == "running" and slot["status"] == "active" and slot["deadline"] \
+                        and slot["deadline"] < time.time() + db.MIN_RESUME_LEFT:
+                    await db.update_slot(draft_id, rank, deadline=time.time() + db.MIN_RESUME_LEFT)
+                await self._admin(guild, t("draft_log_resume_check", tag=slot["tag"], result="discarded",
+                                           detail="the board changed since the click"))
+                if slot["status"] == "active":
+                    await self.say(guild, "draft_resume_board_changed", notify=[int(data["by"])], tag=slot["tag"],
+                                   user=f"<@{data['by']}>")
+                return
 
             async def collect(key: Optional[str] = None, view=None, text: Optional[str] = None, **kw):
                 notes.append(text if text is not None else t(key, **kw))
