@@ -211,7 +211,8 @@ class MergeTests(unittest.TestCase):
         self.assertEqual(s["CRN"]["position"], 3)                                 # dazwischen: bleibt
         self.assertEqual((s["ECH"]["position"], s["ECH"]["count"]), (4, 4))       # darunter: rückt auf
 
-    def test_both_holders_merge_remaining_becomes_a_and_b_counts_as_lost(self):
+    def test_a_merges_into_b_after_both_picked_pauses_with_a_qoda_card(self):
+        """R17-1b [N]: Pause, Karte „eigener Satz oder A's Satz“ (eine Zugzeit), ohne Antwort der Satz mit Qoda."""
         did = setup_running_draft(4302, SPEC)
         snapshot(did)
         db.update_draft_sync(did, qoda_a="ALP", qoda_b="CRN", a_choice="keep", b_choice="keep")
@@ -219,15 +220,23 @@ class MergeTests(unittest.TestCase):
         db.update_slot_sync(did, 3, status="done", qoda="B", picks=json.dumps([I["E"], I["F"]]), picked_at=2.0)
         db.update_slot_sync(did, 2, status="active", deadline=time.time() + 3600)
         cog = cog_for()
+        cog._post_merge_choice_card = AsyncMock()
         with patch.object(draft, "_channel", return_value=None):
             res = asyncio.run(cog.apply_merge(MagicMock(id=4302), did, keep_init_rank=3, drop_init_rank=1))
-        self.assertEqual(res, "merged")                                           # keine 24-h-Karte (V3)
+        self.assertEqual(res, "choice")
         d = db.get_draft_sync(did)
+        self.assertEqual((d["status"], json.loads(d["pause_reasons"])), ("paused", ["qoda_merge"]))
+        [choice] = db.pending_merge_choices_sync(did)
+        hours = asyncio.run(cog.draft_values(d))["hours"]
+        self.assertEqual(choice["qoda"], 1)
+        self.assertAlmostEqual(choice["deadline"], time.time() + float(hours) * 3600, delta=60)
+        with patch.object(draft, "_channel", return_value=None):
+            asyncio.run(cog.resolve_merge_choice(MagicMock(id=4302), choice["id"], "timeout"))
+        d, s = db.get_draft_sync(did), by_tag(did)
         self.assertEqual((d["qoda_a"], d["a_choice"], d["qoda_b"], d["b_choice"]), ("CRN", "keep", "ALP", "lost"))
-        s = by_tag(did)
-        self.assertEqual(s["CRN"]["position"], 1)
-        self.assertEqual(db.pending_merge_choices_sync(did), [])
-        self.assertEqual(len(db.open_cards_sync(4302, did, "qoda_lost")), 1)
+        self.assertEqual(sorted(json.loads(s["CRN"]["picks"])), sorted([I["Q"], I["G"], I["A"]]))
+        self.assertEqual(s["CRN"]["qoda"], "A")
+        self.assertEqual(d["status"], "running")
 
     def test_new_alliance_keeps_both_contacts_until_verified(self):
         did = setup_running_draft(4303, SPEC)
@@ -361,15 +370,17 @@ class MissedHolderTests(unittest.TestCase):
         self.assertEqual(draft.qoda_role(d, "ALP"), "B")
         cog.next_turn.assert_awaited()
 
-    def test_second_a_miss_after_swap_uses_the_chain_not_another_swap(self):
+    def test_second_a_miss_after_swap_swaps_back_with_an_admin_ping(self):
+        """R17-3 [N]: jedes weitere Versäumnis des neuen A tauscht wieder zurück, mit Admin-Ping (mögliche Schleife)."""
         did = setup_running_draft(4402, SPEC8)
         db.update_draft_sync(did, qoda_a="CRN", qoda_b="ALP", a_choice="keep", b_choice="keep", qoda_swapped=1)
         db.update_slot_sync(did, 3, status="active", qoda="A", deadline=time.time() - 1)
         cog = self.run_missed(4402, did, 3)
         d, s = db.get_draft_sync(did), by_tag(did)
-        self.assertEqual((d["qoda_a"], d["qoda_b"]), ("CRN", "ALP"))
-        self.assertEqual((s["CRN"]["status"], s["CRN"]["position"], s["CRN"]["count"]), ("active", 4, 4))
-        self.assertTrue(cog.post_turn.call_args.kwargs["ping_all"])
+        self.assertEqual((d["qoda_a"], d["qoda_b"], d["qoda_swapped"]), ("ALP", "CRN", 2))
+        self.assertEqual(s["CRN"]["status"], "waiting")
+        self.assertTrue(cog._admin.call_args.kwargs.get("ping"))
+        self.assertIn("swap 2", cog._admin.call_args.args[1])
 
     def test_b_chain_moves_down_with_four_more_hours_while_four_or_five(self):
         did = setup_running_draft(4403, SPEC8)

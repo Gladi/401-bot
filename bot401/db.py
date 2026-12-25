@@ -158,6 +158,9 @@ CREATE TABLE IF NOT EXISTS roe_pending (
     reminders INTEGER NOT NULL DEFAULT 0, last_reminded_at REAL,
     escalated_at REAL,
     PRIMARY KEY (guild_id, tag));
+CREATE TABLE IF NOT EXISTS roe_revoked (
+    guild_id INTEGER NOT NULL, tag TEXT NOT NULL, stfc_id INTEGER, revoked_at REAL NOT NULL,
+    PRIMARY KEY (guild_id, tag));
 CREATE TABLE IF NOT EXISTS draft_slot_identities (
     draft_id INTEGER NOT NULL, initial_rank INTEGER NOT NULL, tag TEXT NOT NULL,
     stfc_id INTEGER, admiral_player_id INTEGER,
@@ -270,7 +273,8 @@ MIGRATIONS = {                                           # neue Spalten in vorha
                     "help_json": "TEXT",          # 2.6/2.7: gespeicherte Hilfe-Anfrage dieses Zugs
                     "full_ok": "INTEGER NOT NULL DEFAULT 0",   # 2.7 W12: Admin hat die Sperre für diesen Zug aufgehoben
                     "deadend": "INTEGER NOT NULL DEFAULT 0",   # 2.7: volle Zahl nur mit 4.2-Verstoß (Zug-Hinweis)
-                    "allowed": "INTEGER"},        # 4.1: Gebietszahl beim Wählen, bleibt Amend-Grenze (leer = Position)
+                    "allowed": "INTEGER",         # 4.1: Gebietszahl beim Wählen, bleibt Amend-Grenze (leer = Position)
+                    "resume_left": "REAL"},       # R17-2: Restzeit, wenn ein Restore den Zug zurückgenommen hat
     "draft_slot_identities": {"prev_status": "TEXT", "prev_picks": "TEXT",  # Sicherung für /draft restore (b3)
                               "action_applied_at": "REAL",                  # Trennung Erkennung vs. Ausführung (2a)
                               "merge_event_json": "TEXT",                   # gemerktes Fusions-Event bei paused (2a)
@@ -279,7 +283,8 @@ MIGRATIONS = {                                           # neue Spalten in vorha
                               "restore_hint_at": "REAL",                    # Hinweis /draft restore schon gegeben
                               "prev_position": "INTEGER",                   # Paket 4: Position vor dem Wegfall (restore)
                               "prev_ahead": "TEXT"},        # 4.1: feste Zeilen davor beim Wegfall (JSON, restore)
-    "draft_merge_choices": {"paused_left": "REAL"},     # Paket 4.3: Restzeit der 24-h-Karte während einer Pause
+    "draft_merge_choices": {"paused_left": "REAL",      # Paket 4.3: Restzeit der 24-h-Karte während einer Pause
+                            "qoda": "INTEGER NOT NULL DEFAULT 0"},   # R17-1b: A geht in B auf, beide gewählt
     "alliance_identities": {"applied_tag": "TEXT",                          # zuletzt im Bot/Sheet umgesetztes Kürzel (R50 2a)
                             "applied_name": "TEXT",                         # zuletzt im Bot/Sheet umgesetzter Name (R50 2a/2d)
                             "pending_admiral_id": "INTEGER",
@@ -562,7 +567,22 @@ def add_confirmation_sync(guild_id: int, tag: str, user_id: int, user_name: str,
     with _conn() as conn:
         cur = conn.execute("INSERT OR IGNORE INTO roe_confirmations (guild_id, tag, confirmed_at, user_id, user_name, "
                            "comment) VALUES (?, ?, ?, ?, ?, ?)", (guild_id, tag, time.time(), user_id, user_name, comment))
+        if cur.rowcount == 1:                   # R17-5: neue Bestätigung hebt einen Revoke auf
+            conn.execute("DELETE FROM roe_revoked WHERE guild_id = ? AND UPPER(tag) = UPPER(?)", (guild_id, tag))
         return cur.rowcount == 1
+
+
+def add_revoked_sync(guild_id: int, tag: str, stfc_id: Optional[int]):
+    """R17-5 [N]: „Revoke eligibility“ gilt über die Season hinaus, bis die Allianz die RoE neu bestätigt hat."""
+    with _conn() as conn:
+        conn.execute("INSERT OR REPLACE INTO roe_revoked (guild_id, tag, stfc_id, revoked_at) VALUES (?, ?, ?, ?)",
+                     (guild_id, tag, stfc_id, time.time()))
+
+
+def revoked_sync(guild_id: int) -> List[dict]:
+    with _conn() as conn:
+        return [dict(r) for r in _row(conn).execute(
+            "SELECT * FROM roe_revoked WHERE guild_id = ? ORDER BY tag", (guild_id,))]
 
 
 def update_confirmation_sync(guild_id: int, tag: str, **fields):
@@ -585,6 +605,8 @@ def delete_confirmation_sync(guild_id: int, tag: str):
 
 
 add_confirmation = _async(add_confirmation_sync)
+add_revoked = _async(add_revoked_sync)
+revoked = _async(revoked_sync)
 update_confirmation = _async(update_confirmation_sync)
 get_confirmation = _async(get_confirmation_sync)
 delete_confirmation = _async(delete_confirmation_sync)
@@ -778,11 +800,11 @@ SLOT_REV_FIELDS = {"tag", "count", "status", "picks", "qoda", "position"}
 PAUSE_REASONS = ("manual", "help", "unknown_check")   # bekannte Gründe; weitere kommen mit ihren Karten
 SLOT_FIELDS = {"tag", "count", "status", "picks", "qoda", "deadline", "picked_at", "picked_by", "misses",
                "turn_message_id", "remind_at", "position", "contacts", "submitted_at", "rejected_json",
-               "help_json", "full_ok", "deadend", "allowed"}
+               "help_json", "full_ok", "deadend", "allowed", "resume_left"}
 SLOT_ID_FIELDS = {"missing_since", "missing_obs", "dissolve_alerted_at", "merge_alerted_tag",
                   "prev_status", "prev_picks", "action_applied_at", "merge_event_json", "tag", "stfc_id",
                   "present_since", "present_obs", "restore_hint_at", "prev_position", "prev_ahead"}
-MERGE_CHOICE_FIELDS = {"message_id", "status", "decided_by", "decided_at", "paused_left"}
+MERGE_CHOICE_FIELDS = {"message_id", "status", "decided_by", "decided_at", "paused_left", "qoda"}
 
 
 def upsert_alliance_identities_sync(items: List[Tuple[int, str, str]]) -> int:
@@ -1240,6 +1262,9 @@ def rename_alliance_sync(guild_id: int, stfc_id: Optional[int], old_tag: str, ne
             conn.execute("DELETE FROM pending_admiral_links WHERE guild_id = ? AND tag = ?", (guild_id, new_tag))
             conn.execute("UPDATE pending_admiral_links SET tag = ? WHERE guild_id = ? AND tag = ?",
                          (new_tag, guild_id, old_tag))
+        if conn.execute("SELECT 1 FROM roe_revoked WHERE guild_id = ? AND tag = ?", (guild_id, old_tag)).fetchone():
+            conn.execute("DELETE FROM roe_revoked WHERE guild_id = ? AND tag = ?", (guild_id, new_tag))
+            conn.execute("UPDATE roe_revoked SET tag = ? WHERE guild_id = ? AND tag = ?", (new_tag, guild_id, old_tag))
         if conn.execute("SELECT 1 FROM roe_pending WHERE guild_id = ? AND tag = ?",
                         (guild_id, old_tag)).fetchone():
             conn.execute("DELETE FROM roe_pending WHERE guild_id = ? AND tag = ?", (guild_id, new_tag))

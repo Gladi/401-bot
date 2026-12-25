@@ -114,6 +114,7 @@ class MissedChainTextTests(unittest.TestCase):
         gid = 17301
         did = setup_running_draft(gid, SPEC8)
         db.update_draft_sync(did, qoda_a="CRN", qoda_b="ALP", a_choice="keep", b_choice="keep", qoda_swapped=1)
+        db.update_slot_sync(did, 1, status="done", qoda="B", picks=json.dumps([I["E"]]), picked_at=1.0)  # B fertig
         db.update_slot_sync(did, 3, status="active", qoda="A", deadline=time.time() - 1)
         cog = cog_for()
         cog.post_auto = AsyncMock()

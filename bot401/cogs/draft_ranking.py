@@ -318,6 +318,24 @@ class RankingMixin:
             return dict(rv.DEFAULTS), {}, []
         return await rc.season_values(guild_id, season_start)
 
+    async def without_revoked(self, guild: discord.Guild, entries: List[dict]) -> List[dict]:
+        """R17-5 [N]: Allianzen mit „Revoke eligibility“ und ohne neue RoE-Bestätigung fallen aus dem Ranking (über
+        Kürzel oder stfc.pro-ID); die übrigen rücken auf, Admin-Log."""
+        revoked = await db.revoked(guild.id)
+        if not revoked:
+            return entries
+        tags = {r["tag"].upper() for r in revoked}
+        ids = {r["stfc_id"] for r in revoked if r.get("stfc_id") is not None}
+        out, gone = [], []
+        for e in entries:
+            if e["tag"].upper() in tags or (e.get("stfc_id") is not None and e["stfc_id"] in ids):
+                gone.append(e["tag"])
+                continue
+            out.append(dict(e, rank=len(out) + 1))
+        if gone:
+            await self._admin(guild, t("draft_log_ranking_revoked", tags=", ".join(f"[{x}]" for x in gone)))
+        return out
+
     async def qoda_history(self) -> list:
         """Blatt Qoda History. Review R16 M4 (Sonnet): ein Lesefehler wird gemerkt (_qoda_history_failed), damit der
         Vorschlag ohne Rotation nicht still als normaler Vorschlag erscheint. Ohne Sheet-Anbindung kein Hinweis."""
@@ -353,6 +371,7 @@ class RankingMixin:
             await db.upsert_alliance_identities(id_items)
         config = await db.get_config(guild.id)
         entries = rk.build_entries(found.values(), forum_map(guild, config), await self.bot_tags())
+        entries = await self.without_revoked(guild, entries)        # R17-5: Revoke bis zur neuen Bestätigung
         empty = self.__dict__.setdefault("_freeze_empty", {})   # Review R12 N4 (Sonnet): Ursache in der Meldung
         if not entries:                                     # Review R9 M4: leeres Ranking wie „nicht erreichbar“
             log.warning("Ranking leer (keine Allianz aus der RoE-Kategorie auf stfc.pro gefunden)")

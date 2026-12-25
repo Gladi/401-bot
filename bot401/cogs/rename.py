@@ -932,6 +932,7 @@ class RenameCog(commands.Cog):
         ohne Draft nur Statusverlust + Hinweis. Danach Ping an den Admiral wie 5.2."""
         await db.delete_roe_pending(guild.id, tag)
         await db.delete_confirmation(guild.id, tag)
+        await db.add_revoked(guild.id, tag, (await db.alliance_id_map(applied=True)).get(tag.upper()))   # R17-5
         for kind in ("roe_pending", "roe_revoke_card"):
             await db.cancel_reminders(guild_id=guild.id, kind=kind, ref=tag)
         draft_cog = self.bot.get_cog("DraftCog")

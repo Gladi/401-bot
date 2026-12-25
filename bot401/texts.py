@@ -402,6 +402,14 @@ T = {
     "draft_qoda_timeout_pass": "⏳ No Qoda answer from **{tags}** within one turn - counted as pass (rule 3.4.3).",
     "draft_qoda_extended": "⏳ Qoda answer from **{tags}**: more time until {when} ({user}).",
     "draft_qoda_reopened": "🔄 The Qoda question for **[{tag}]** is open again (the admins took back the pass by deadline) - please answer until {when}.",
+    "draft_qoda_restored": "🔄 **[{tag}]** is back (restored by the admins) and keeps its Qoda claim - please answer the Qoda question until {when}.",
+    "draft_qoda_reasked": "🔀 The two Qoda holders merged ([{tag}] is gone). **[{a}]** stays Qoda A, **[{b}]** is now Qoda B. Both are asked again - please answer the new Qoda question.",
+    "draft_restore_turn_back": "↩️ **[{tag}]** is back on rank {rank} and picks first. [{other}] picks right after it with the time it had left.",
+    "draft_merge_qoda_paused": "⏸️ Qoda holder **[{drop}]** merged into **[{keep}]** after both had picked. The territory selection pauses until [{keep}] decides which set to keep.",
+    "draft_log_qoda_reasked": "Both Qoda holders merged ([{tag}] is gone): [{a}] stays Qoda A, next eligible Qoda B: [{b}]. Both are asked again with a new deadline.",
+    "draft_log_restore_qoda_back": "Restore: [{tag}] gets its Qoda claim back (Qoda {side}) and is asked again.",
+    "draft_log_restore_qoda_lost": "Restore: [{tag}] is back on its place, but its Qoda claim stays lost - the territory selection has already begun.",
+    "draft_log_ranking_revoked": "Not in the ranking - RoE eligibility was revoked and not confirmed again: {tags}",
     "draft_log_qoda_timeout": "⏳ Season **{season}**: no Qoda answer from {tags} in time - counted as pass. The territory selection starts at the next 06:00 or 18:00 UTC that is at least 2 hours away; until then admins can take the pass back on the card.",
     "draft_qundo_btn": "Undo timeout pass ([{tag}])",
     "draft_qundo_card_t": "⏳ Qoda pass by deadline",
@@ -587,6 +595,8 @@ T = {
     "draft_merge_resolved_a": "🔀 Merge **[{drop}] → [{keep}]**: **[{keep}]** kept its own territories; [{drop}]'s territories ({freed}) are free again.",
     "draft_merge_resolved_b": "🔀 Merge **[{drop}] → [{keep}]**: **[{keep}]** switched to [{drop}]'s territories ({kept}); [{keep}]'s previous territories ({freed}) are free again.",
     "draft_merge_resolved_timeout": "⏰ Merge **[{drop}] → [{keep}]** (24 h timeout): **[{keep}]** keeps its own territories; [{drop}]'s territories ({freed}) are free again.",
+    "draft_merge_resolved_qoda_timeout": "⏰ Merge **[{drop}] → [{keep}]** (no answer in time): **[{keep}]** keeps the set with Qoda ({kept}); its previous territories ({freed}) are free again.",
+    "draft_merge_choice_qoda_text": "Both Qoda holders already picked territories. Leadership of **[{keep}]** (Admiral / Territory) must choose which set to keep before {when} ({rel}): its own set or **[{drop}]**'s set with Qoda. The other set becomes free. Without an answer, **[{keep}]** keeps the set with Qoda. The territory selection is paused until then.\n\n**[{keep}]:** {keep_names}\n**[{drop}]:** {drop_names}",
     "draft_log_merged_applied": "🔀 Auto-merged **[{drop}]** (rank {drop_rank}) into **[{keep}]** (rank {keep_rank}): {outcome}.",
     "draft_amend_isolates": "This change leaves **{names}** without a free neighbour - later alliances can only get "
                             "**1 territory** there. It is not against the rules, but you have to confirm it with "
@@ -1181,6 +1191,9 @@ T = {
                                         "how to finish it (/draft status).",
     "draft_log_missed_qoda_swap": "[{tag}] missed its turn as Qoda A - roles swapped, [{other}] is now Qoda A, [{tag}] "
                                   "is Qoda B on rank {down}.",
+    "draft_log_missed_qoda_swap_again": "[{tag}] missed its turn as Qoda A again - roles swapped back (swap {n} in "
+                                        "this draft): [{other}] is Qoda A, [{tag}] is Qoda B on rank {down}. This can "
+                                        "repeat - please check.",
     "draft_log_missed_qoda_chain": "[{tag}] missed its turn as Qoda {role} - now rank {rank} with up to {count} "
                                    "territories, 4 more hours, Territory/Admiral/Vice pinged.",
     "draft_log_missed_qoda_fixed": "[{tag}] missed its Qoda B turn at 3 territories - fixed allocation: {names}.",

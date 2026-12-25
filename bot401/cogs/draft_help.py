@@ -433,6 +433,8 @@ class HelpMixin:
             for s in slots:
                 if s["status"] == d.NO_T1:
                     await db.update_slot(draft_id, s["rank"], status="waiting", count=d.band_count(bands, d.pos(s)))
+                if s.get("resume_left"):                    # R17-2: Restzeit nach einem Undo verworfen
+                    await db.update_slot(draft_id, s["rank"], resume_left=None)
             closed_amends = await self._cancel_pending_amends(draft_id)
         if active:
             await self._close_turn_message(guild, active)
