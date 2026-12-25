@@ -2,6 +2,26 @@
 <p class="lead">What changed in the 401-Bot, newest first. Short update notes are also posted in {ch_upgrade}. How
 everything works: <a href="{prefix}/guide">the guide</a>.</p>
 
+<section id="2026-12-26" class="guide">
+<h2>2026-12-26 - Repick, safer restarts and start checks</h2>
+<h3>🗺️ Territory selection</h3>
+<ul>
+<li>On a <strong>Call for help</strong> the admins can now also let you <strong>pick again</strong> - your turn comes
+back and you submit a new pick.</li>
+<li>After a pause your turn always has at least 1 hour left.</li>
+<li>If the bot restarts while it checks your submitted pick, it finishes the check afterwards instead of dropping it.
+If the pick cannot be saved, the bot tells you in the channel and you have at least 1 hour for a new one.</li>
+<li>More private bot answers during the selection are now translated into French, Spanish, Italian and Russian.</li>
+</ul>
+<h3>🛡️ Admins</h3>
+<ul>
+<li>At the start, an alliance missing on stfc.pro is checked on its own alliance page. If it is still missing, the admins
+decide on a card whether it drops out or keeps its place - it no longer drops out on its own.</li>
+<li>If a draft alliance loses more than 30% of its players without a detected merge, the admins get a card: merged
+into another alliance, or no merge.</li>
+</ul>
+</section>
+
 <section id="2026-12-25" class="guide">
 <h2>2026-12-25 - Qoda deadlines, help with picks, alliance changes</h2>
 <h3>🗺️ Territory selection</h3>
@@ -11,7 +31,7 @@ that the admins can take the pass back.</li>
 <li>If Qoda alliance A or B misses its turn, the admins' reading of rules 3.5 and 4.4 applies: A and B swap roles, or B
 moves down a place and gets 4 more hours. Details: <a href="{prefix}/guide#territory">the guide</a>.</li>
 <li>A pick that would cost a later alliance its full number is refused while rule 4.2 names 1*; with 2* it needs a
-double confirmation. Stuck? <strong>Call for help</strong> pauses the selection and the admins decide.</li>
+double confirmation. Stuck? <strong>Call for help</strong> pauses the selection and the admins help you.</li>
 <li>An alliance that holds Qoda alone (the other one passed) is reminded on its turn card that its pick must include
 Qoda.</li>
 <li>Merges, dissolved alliances and alliances excluded by the admins are handled in the running selection: everyone
