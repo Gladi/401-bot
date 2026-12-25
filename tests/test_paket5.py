@@ -93,6 +93,8 @@ class C1RenameCardTests(unittest.TestCase):
         with patch.object(rename, "is_admin", return_value=True):
             asyncio.run(cog.roe_card_click(inter, cards[0]["id"], "request"))
         self.assertEqual(db.pending_roe_tags_sync(5102), ["ALP2"])
+        self.assertIsNone(db.get_confirmation_sync(5102, "ALP2"))               # ab dem Klick: neu bestätigen
+        self.assertTrue(db.add_confirmation_sync(5102, "ALP2", 900, "x", ""))  # die Allianz kann wieder bestätigen
         self.assertEqual(db.open_cards_sync(5102, kind="roe_rename"), [])
         before = admin_ch.send.await_count
         asyncio.run(reminders.run_due(bot, now=t0 + 9000 * 60, kinds=["roe_rename_card"]))

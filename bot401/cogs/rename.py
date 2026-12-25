@@ -757,8 +757,11 @@ class RenameCog(commands.Cog):
     async def trigger_roe_pending(self, guild: discord.Guild, tag: str, stfc_id: Optional[int], reason: str,
                                   old_tag: Optional[str] = None, now: Optional[float] = None):
         """RoE-Vorbehalt (5.1 Request RoE, 5.3): vorläufig berechtigt, Erinnerungen nach 2880 und dann alle 1440 Min,
-        nach 10080 Min Admin-Karte „Revoke eligibility / Extend“ (Erinnerungshelfer 5.4)."""
+        nach 10080 Min Admin-Karte „Revoke eligibility / Extend“ (Erinnerungshelfer 5.4).
+        Die bisherige Bestätigung entfällt (5.1: „RoE gültig bis zum Klick“), sonst könnte die Allianz nicht neu
+        bestätigen und der Vorbehalt bliebe bis zum Revoke stehen."""
         now = now if now is not None else time.time()
+        await db.delete_confirmation(guild.id, tag)
         await db.add_roe_pending(guild.id, tag, stfc_id, reason, requested_at=now)
         for kind in ("roe_pending", "roe_revoke_card"):
             await db.cancel_reminders(guild_id=guild.id, kind=kind, ref=tag)

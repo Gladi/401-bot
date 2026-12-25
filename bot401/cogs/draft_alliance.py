@@ -137,7 +137,8 @@ class AllianceMixin:
         if ranking is None:
             return None
         rows = excluded_of(await db.get_ranking(ranking["id"]))
-        hit = next((x for x in rows if str(x["tag"]).upper() == tag.upper()), None)
+        item = {"tag": tag, "stfc_id": (await db.alliance_id_map(applied=True)).get(tag.upper())}
+        hit = next((x for x in rows if matches(item, x)), None)        # über die ID: auch nach einer Umbenennung
         if hit is None:
             return None
         await db.update_ranking(ranking["id"], excluded=json.dumps([x for x in rows if x is not hit]))
