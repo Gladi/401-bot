@@ -1322,7 +1322,7 @@ TR_MIRROR = {
         "draft_qoda_reopened": "🔄 Die Qoda-Frage für **[{tag}]** ist wieder offen (die Admins haben den Pass durch Fristablauf zurückgenommen) - bitte bis {when} antworten.",
         "draft_qoda_restored": "🔄 **[{tag}]** ist wieder da (von den Admins zurückgeholt) und behält den Qoda-Anspruch - bitte die Qoda-Frage bis {when} beantworten.",
         "draft_qoda_reasked": "🔀 Die beiden Qoda-Halter haben fusioniert ([{tag}] ist weg). **[{a}]** bleibt Qoda A, **[{b}]** ist jetzt Qoda B. Beide werden neu gefragt - bitte die neue Qoda-Frage beantworten.",
-        "draft_restore_turn_back": "↩️ **[{tag}]** ist wieder auf Rang {rank} und wählt zuerst. [{other}] wählt direkt danach mit der Zeit, die noch übrig war.",
+        "draft_restore_turn_back": "↩️ **[{tag}]** ist wieder auf Rang {rank} und wählt zuerst. [{other}] wählt direkt danach mit der Zeit, die noch übrig war (mindestens 1 Stunde).",
         "draft_merge_qoda_paused": "⏸️ Qoda-Halter **[{drop}]** ist in **[{keep}]** aufgegangen, nachdem beide gewählt hatten. Die Gebietswahl pausiert, bis [{keep}] entschieden hat, welchen Satz sie behält.",
         "draft_merged_freed": "🔀 **[{tag}]** ist in **[{into}]** aufgegangen - die Gebiete von [{tag}] ({names}) sind wieder frei. [{into}] behält den höheren der beiden Plätze; alle darunter rücken einen Platz auf.",
         "draft_merged_skipped": "🔀 **[{tag}]** ist in **[{into}]** aufgegangen - [{into}] behält den höheren der beiden Plätze; alle darunter rücken einen Platz auf.",
@@ -1386,6 +1386,9 @@ TR_MIRROR = {
                               "Fehlbestand angenommen). Reicht eure Wahl ein und bestätigt sie.",
         "draft_turn_fewer_set": "ℹ️ Die Admins haben eure Gebietszahl für diesen Zug auf {count} gesetzt.",
         "draft_turn_repick": "🔁 Die Admins haben geholfen - bitte reicht eure Wahl neu ein.",
+        "draft_resume_board_changed": "⚠️ {user} Der Bot wurde neu gestartet, während er die Wahl von **[{tag}]** "
+                                      "geprüft hat, und das Brett hat sich seitdem geändert - die Wahl wurde nicht "
+                                      "gespeichert. Bitte neu wählen (mindestens 1 Stunde bleibt).",
         "draft_resume_check_failed": "⚠️ {user} Der Bot wurde neu gestartet, während er die Wahl von **[{tag}]** "
                                      "geprüft hat - die Wahl konnte nicht gespeichert werden. Bitte reicht sie neu ein "
                                      "(mindestens 1 Stunde bleibt).",

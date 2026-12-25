@@ -1317,9 +1317,6 @@ def create_draft_sync(guild_id: int, season: str, start_date: str, slots: List[T
         did = cur.lastrowid
         conn.executemany("INSERT INTO draft_slots (draft_id, rank, tag, count) VALUES (?, ?, ?, ?)",
                          [(did, r, t, c) for r, t, c in slots])
-        if ranking_id is not None:          # R18-9 (Prüfrunde 18): Start-Entscheidungen gelten nur für einen Draft
-            conn.execute("UPDATE rankings SET start_keep = '[]', start_missing = '{}', start_unreach_at = NULL "
-                         "WHERE id = ?", (ranking_id,))
         if status != "scheduled":
             _copy_values_in(conn, did)
         return did
@@ -1465,6 +1462,11 @@ def update_draft_sync(draft_id: int, only_if: Optional[dict] = None, **fields) -
     with _conn() as conn:
         cur = conn.execute(f"UPDATE drafts SET {', '.join(f'{k} = ?' for k in fields)} WHERE id = ?"
                            + "".join(f" AND {k} IS ?" for k in only_if), (*fields.values(), draft_id, *only_if.values()))
+        if cur.rowcount == 1 and fields.get("status") == "cancelled":
+            # R18-9 (Nachprüfung 18): Start-Entscheidungen gelten nur für den Draft, in dem sie fielen - ein neuer
+            # Start auf demselben Ranking-Datensatz (auch Vorschau und W9-Neustart) prüft neu
+            conn.execute("UPDATE rankings SET start_keep = '[]', start_missing = '{}', start_unreach_at = NULL "
+                         "WHERE id = (SELECT ranking_id FROM drafts WHERE id = ?)", (draft_id,))
         if cur.rowcount == 1 and set(fields) & DRAFT_REV_FIELDS:
             rev = _bump(conn, draft_id)
             if "status" in fields:

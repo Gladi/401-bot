@@ -2472,6 +2472,9 @@ class DraftCog(RankingMixin, HelpMixin, AllianceMixin, commands.GroupCog, group_
             return sum(1 for e in have.values() if db.snapshot_complete(e))
         complete = await db.save_draft_snapshot(draft_id, entries)
         kept = set(_json_of(ranking.get("start_keep"), [])) if ranking is not None else set()
+        origin = await db.restart_origin(draft_id)          # Nachprüfung 18: Neustart mit übernommenen Plätzen
+        if origin is not None:
+            kept |= {x["tag"] for x in (await db.draft_snapshot(origin["id"])).values() if x.get("held")}
         for init_rank, tag, _sid, _adm, _members in entries:      # R18-12: beim Start gehalten
             if tag in kept:
                 await db.update_slot_identity(draft_id, init_rank, held=1)
@@ -3418,6 +3421,13 @@ class DraftCog(RankingMixin, HelpMixin, AllianceMixin, commands.GroupCog, group_
             sid = s["stfc_id"]
             info = live_by_id.get(sid)
             already_handled = bool(s.get("merge_alerted_tag") or s.get("dissolve_alerted_at") is not None)
+            if info is not None and s.get("held_alerted_at") is not None and not already_handled:
+                # Nachprüfung 18: wieder in der Serverliste - Karte zu, ein neues Fehlen bekommt eine neue Karte
+                await self.close_rank_cards(guild, draft["id"], "held_gone", rank, "back")
+                await db.update_slot_identity(draft["id"], rank, held_alerted_at=None)
+                s["held_alerted_at"] = None
+            if info is None and s.get("held") and s.get("held_alerted_at") is not None:
+                continue            # Nachprüfung 18: Karte gezeigt/„Keep“ - keine Abrufe, keine Zählung mehr
             if info is None and s.get("held") and not already_handled and hasattr(rename_cog.pro, "alliance_page"):
                 # R18-12 [N]: beim Start gehalten - fehlt sie nur in der Serverliste, zählt die eigene Seite
                 try:
@@ -3425,12 +3435,13 @@ class DraftCog(RankingMixin, HelpMixin, AllianceMixin, commands.GroupCog, group_
                 except Exception:  # noqa: BLE001 - wie keine Antwort
                     page = "unreachable"
                 if page == "ok":
+                    await self.close_rank_cards(guild, draft["id"], "held_gone", rank, "back")
                     if s["missing_since"] is not None or s["missing_obs"]:
                         await db.update_slot_identity(draft["id"], rank, missing_since=None, missing_obs=0)
                         s["missing_since"], s["missing_obs"] = None, 0
                     continue
-                if page == "unreachable":
-                    continue                                # keine Beobachtung
+                # Nachprüfung 18: 404/leer oder dauerhaft keine Antwort zählt als Beobachtung - die Folge ist nur die
+                # Admin-Karte, nie eine automatische Auflösung
 
             if info is not None:
                 if s["missing_since"] is not None or s["missing_obs"]:
@@ -3537,6 +3548,31 @@ class DraftCog(RankingMixin, HelpMixin, AllianceMixin, commands.GroupCog, group_
         await self.flush_pending_health_actions(guild, draft["id"])
         return counts
 
+    async def close_rank_cards(self, guild: discord.Guild, draft_id: int, kind: str, rank: int, reason: str):
+        """Nachprüfung 18: offene Karten einer Art für einen Start-Rang schließen (Allianz wieder da/erholt)."""
+        for card in await db.open_cards(guild.id, draft_id, kind):
+            if card.get("ref") == str(rank) and await db.close_card(card["id"], reason):
+                await self._strip_card(guild, card)
+
+    async def _held_alive(self, stfc_id: Optional[int]) -> Optional[bool]:
+        """Nachprüfung 18: frischer Stand vor „Dissolve“ - True = Serverliste oder eigene Seite zeigt die Allianz,
+        False = weg, None = stfc.pro antwortet nicht."""
+        rename_cog = self.bot.get_cog("RenameCog")
+        pro = getattr(rename_cog, "pro", None)
+        if pro is None or stfc_id is None:
+            return None
+        try:
+            alliances = await pro.alliances(stale_ok=False)
+        except Exception:  # noqa: BLE001
+            alliances = None
+        if alliances and any(getattr(a, "alliance_id", None) == stfc_id for a in alliances.values()):
+            return True
+        try:
+            page, _players = await pro.alliance_page(stfc_id)
+        except Exception:  # noqa: BLE001
+            return None
+        return True if page == "ok" else False if page == "gone" else None
+
     async def _post_held_gone_card(self, guild: discord.Guild, card: dict) -> Optional[discord.Message]:
         channel = admin_channel(guild, await db.get_config(guild.id))
         if channel is None:
@@ -3569,6 +3605,17 @@ class DraftCog(RankingMixin, HelpMixin, AllianceMixin, commands.GroupCog, group_
         snap = (await db.draft_snapshot(card["draft_id"])).get(data.get("rank"))
         stale = snap is None or snap.get("merge_alerted_tag") or snap.get("dissolve_alerted_at") is not None \
             or snap.get("action_applied_at") is not None
+        if not stale and act == "dissolve":
+            alive = await self._held_alive(snap.get("stfc_id"))
+            if alive:                                       # None (keine Antwort): die Admins entscheiden                                       # Nachprüfung 18: inzwischen wieder da
+                if await db.close_card(card_id, "back"):
+                    await interaction.response.edit_message(view=None)
+                    await db.update_slot_identity(card["draft_id"], data["rank"], held_alerted_at=None,
+                                                  missing_since=None, missing_obs=0)
+                    await interaction.followup.send(t("draft_held_back", tag=data.get("tag", "?")), ephemeral=True)
+                else:
+                    await interaction.response.send_message(t("card_closed"), ephemeral=True)
+                return
         if not await db.close_card(card_id, "stale" if stale else act):
             await interaction.response.send_message(t("card_closed"), ephemeral=True)
             return
@@ -3606,6 +3653,8 @@ class DraftCog(RankingMixin, HelpMixin, AllianceMixin, commands.GroupCog, group_
             elif s.get("shrink_seen_at") is not None and s.get("shrink_alerted_at") is None:
                 await db.update_slot_identity(draft["id"], rank, shrink_seen_at=None)    # wieder normal
                 s["shrink_seen_at"] = None
+            elif s.get("shrink_alerted_at") is not None:   # Nachprüfung 18: erholt - offene Karte zu
+                await self.close_rank_cards(guild, draft["id"], "shrink", rank, "recovered")
         if listed and len(seen_now) > max(1, listed * SHRINK_MASS):
             # Prüfrunde 18: so viele auf einmal sind eher ein Fehler der Serverliste (z. B. Spielerzahl fehlt)
             key = (draft["id"], len(seen_now))
@@ -5724,6 +5773,15 @@ class DraftCog(RankingMixin, HelpMixin, AllianceMixin, commands.GroupCog, group_
         await self.after_pick(guild, draft_id, slot, picks, f"<@{by}>", isolates, bool(short_ok and short))
         return "reserved" if reserve else "saved"
 
+    def resume_if_due(self, guild: discord.Guild, draft: dict, slot: dict) -> bool:
+        """R18-8 (Nachprüfung 18), Minutentakt: eine abgebrochene Prüfung fortsetzen - auch wenn der Draft beim
+        Neustart pausiert war - solange in diesem Prozess keine Prüfung für den Zug läuft."""
+        if not slot.get("submitted_json") or (draft["id"], slot["rank"]) in self.__dict__.get("_checking", ()) \
+                or time.time() - (slot.get("submitted_at") or 0) < CHECK_CONFIRM + 60:
+            return False
+        self._spawn(self.resume_submitted(guild, draft["id"], slot["rank"]))
+        return True
+
     async def resume_submitted(self, guild: discord.Guild, draft_id: int, rank: int):
         """R18-8 [N]: Der Bot wurde während der Prüfung einer eingereichten Wahl neu gestartet. Die Prüfung läuft mit
         der gespeicherten Wahl noch einmal (ursprünglicher Klick zählt für die Frist). Wird die Wahl nicht gespeichert,
@@ -5738,9 +5796,13 @@ class DraftCog(RankingMixin, HelpMixin, AllianceMixin, commands.GroupCog, group_
             slot = next((s for s in await db.draft_slots(draft_id) if s["rank"] == rank), None)
             data = _json_of(slot.get("submitted_json") if slot else None, {})
             if not data.get("picks"):
+                if slot is not None and slot.get("submitted_json"):     # kaputte Eingabe: nicht jede Minute neu
+                    await db.update_slot(draft_id, rank, submitted_at=None, submitted_json=None)
                 return
             notes: List[str] = []
             draft_now = await db.get_draft(draft_id)
+            if draft_now is None or draft_now["status"] != "running":
+                return                  # Nachprüfung 18: erst wenn es weitergeht (Minutentakt), Eingabe bleibt stehen
             if draft_now is not None and data.get("rev") is not None and draft_now["revision"] != data["rev"] \
                     and draft_now["status"] in ("running", "paused"):
                 # R18-14 [N]: das Brett hat sich seit dem Klick geändert - Wahl verwerfen, neu wählen lassen
@@ -6005,6 +6067,8 @@ class DraftCog(RankingMixin, HelpMixin, AllianceMixin, commands.GroupCog, group_
                     await self.heal_stalled(guild, draft, slot)
                 except Exception:  # noqa: BLE001 - nächste Minute erneut
                     log.exception("Hängenden Zug nicht fortgesetzt")
+            if guild and slot:
+                self.resume_if_due(guild, draft, slot)
             if guild and slot and slot["remind_at"] and slot["remind_at"] <= time.time():
                 try:
                     await self.remind_turn(guild, draft, slot)

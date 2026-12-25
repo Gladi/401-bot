@@ -404,7 +404,7 @@ T = {
     "draft_qoda_reopened": "🔄 The Qoda question for **[{tag}]** is open again (the admins took back the pass by deadline) - please answer until {when}.",
     "draft_qoda_restored": "🔄 **[{tag}]** is back (restored by the admins) and keeps its Qoda claim - please answer the Qoda question until {when}.",
     "draft_qoda_reasked": "🔀 The two Qoda holders merged ([{tag}] is gone). **[{a}]** stays Qoda A, **[{b}]** is now Qoda B. Both are asked again - please answer the new Qoda question.",
-    "draft_restore_turn_back": "↩️ **[{tag}]** is back on rank {rank} and picks first. [{other}] picks right after it with the time it had left.",
+    "draft_restore_turn_back": "↩️ **[{tag}]** is back on rank {rank} and picks first. [{other}] picks right after it with the time it had left (at least 1 hour).",
     "draft_merge_qoda_paused": "⏸️ Qoda holder **[{drop}]** merged into **[{keep}]** after both had picked. The territory selection pauses until [{keep}] decides which set to keep.",
     "draft_log_qoda_reasked": "Both Qoda holders merged ([{tag}] is gone): [{a}] stays Qoda A, next eligible Qoda B: [{b}]. Both are asked again with a new deadline.",
     "draft_log_restore_qoda_back": "Restore: [{tag}] gets its Qoda claim back (Qoda {side}) and is asked again.",
@@ -949,6 +949,7 @@ T = {
                             "own:\n• **Dissolve** - handled like a dissolved alliance (rule 4.1), everyone below "
                             "moves up.\n• **Keep** - it stays in the territory selection; no further card.",
     "draft_held_btn_dissolve": "Dissolve [{tag}]", "draft_held_btn_keep": "Keep [{tag}]",
+    "draft_held_back": "ℹ️ [{tag}] is visible on stfc.pro again - nothing was dissolved, the card is closed.",
     "draft_log_held_keep": "🧭 {user}: [{tag}] stays in the territory selection although stfc.pro does not show it.",
     "draft_log_held_dissolve": "🧭 {user}: [{tag}] is dissolved (admin decision) - handled like a detected "
                                "dissolution.",

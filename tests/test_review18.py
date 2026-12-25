@@ -276,6 +276,62 @@ class HeldAllianceMonitorTests(unittest.TestCase):
         self.assertEqual(db.open_cards_sync(18704, did, "held_gone"), [])
         c._on_dissolved_detected.assert_not_awaited()
 
+    def test_back_in_the_server_list_closes_the_card(self):
+        did, c = self.setup(18706, ("gone", None))
+        self.run_checks(18706, c)
+        [card] = db.open_cards_sync(18706, did, "held_gone")
+        rename = c.bot.get_cog("RenameCog")
+        rename.pro.alliances = AsyncMock(return_value={tag: _alliance(1000 + r, tag, tag) for r, tag, _c in SPEC})
+        with patch.object(draft, "HEALTH_PAUSE", 0):
+            asyncio.run(c.check_draft_health(MagicMock(id=18706), now=50000.0 + 30 * 3600))
+        self.assertEqual(db.get_card_sync(card["id"])["status"], "closed")
+        self.assertIsNone(db.draft_snapshot_sync(did)[4]["held_alerted_at"])
+
+    def test_after_the_card_no_more_page_calls(self):
+        did, c = self.setup(18707, ("gone", None))
+        self.run_checks(18707, c)
+        rename = c.bot.get_cog("RenameCog")
+        rename.pro.alliance_page.reset_mock()
+        c._fetch_rosters = AsyncMock(return_value={})
+        with patch.object(draft, "HEALTH_PAUSE", 0):
+            for k in range(2):
+                asyncio.run(c.check_draft_health(MagicMock(id=18707), now=50000.0 + (30 + 6 * k) * 3600))
+        rename.pro.alliance_page.assert_not_awaited()
+        c._fetch_rosters.assert_not_awaited()                                   # kein Fusions-Scan mehr
+
+    def test_dissolve_when_the_alliance_is_back_does_nothing(self):
+        did, c = self.setup(18708, ("gone", None))
+        self.run_checks(18708, c)
+        [card] = db.open_cards_sync(18708, did, "held_gone")
+        c.bot.get_cog("RenameCog").pro.alliance_page = AsyncMock(return_value=("ok", {1: MagicMock()}))
+        with patch.object(draft, "is_admin", return_value=True):
+            asyncio.run(c.held_gone_click(make_interaction(18708, 1, admin=True), card["id"], "dissolve"))
+        self.assertEqual(db.get_card_sync(card["id"])["status"], "closed")
+        self.assertIsNone(db.draft_snapshot_sync(did)[4]["dissolve_alerted_at"])
+        c._on_dissolved_detected.assert_not_awaited()
+
+    def test_a_page_that_never_answers_still_ends_in_the_card(self):
+        did, c = self.setup(18709, ("unreachable", None))
+        self.run_checks(18709, c)
+        self.assertEqual(len(db.open_cards_sync(18709, did, "held_gone")), 1)
+        c._on_dissolved_detected.assert_not_awaited()
+
+    def test_a_restart_with_taken_over_places_keeps_the_mark(self):
+        db.init()
+        c = cog(live(skip={1}))
+        rid = frozen_ranking(18710, c)
+        old = db.create_draft_sync(18710, "15", "202701212000", [(1, "A0", 5), (2, "A1", 5)], ranking_id=rid)
+        db.save_draft_snapshot_sync(old, [(1, "A0", 600, None, [1]), (2, "A1", 601, None, [2])])
+        db.update_slot_identity_sync(old, 2, held=1)
+        did = db.create_draft_sync(18710, "15", "202701212000", [(1, "A0", 5), (2, "A1", 5)], ranking_id=rid)
+        db.update_draft_sync(did, status="running", initial_ranking=json.dumps(
+            [{"rank": 1, "tag": "A0", "stfc_id": 600}, {"rank": 2, "tag": "A1", "stfc_id": 601}]))
+        c.bot.get_cog("RenameCog").pro.players = AsyncMock(return_value={5: MagicMock(rank="Member", player_id=5)})
+        with patch.object(draft, "SNAPSHOT_PAUSE", 0), \
+                patch.object(db, "restart_origin", AsyncMock(return_value={"id": old})):
+            asyncio.run(c.capture_snapshot(MagicMock(id=18710), did))
+        self.assertEqual(db.draft_snapshot_sync(did)[2]["held"], 1)
+
     def test_the_start_snapshot_marks_kept_alliances(self):
         db.init()
         c = cog(live(skip={1}))
@@ -289,6 +345,35 @@ class HeldAllianceMonitorTests(unittest.TestCase):
             asyncio.run(c.capture_snapshot(MagicMock(id=18705), did))
         snaps = db.draft_snapshot_sync(did)
         self.assertEqual((snaps[1]["held"], snaps[2]["held"]), (0, 1))
+
+
+class PausedResumeTests(unittest.TestCase):
+    def test_a_paused_draft_keeps_the_submission_until_it_runs_again(self):
+        did = setup_running_draft(18321, SPEC)
+        db.update_slot_sync(did, 1, status="active", deadline=time.time() + 3600)
+        rev = db.get_draft_sync(did)["revision"]
+        db.update_slot_sync(did, 1, submitted_at=time.time() - 600, submitted_json=json.dumps(
+            {"picks": [I["A"]], "by": 7, "clicked": time.time() - 600, "rev": rev}))
+        db.pause_draft_sync(did, "manual")
+        c = cog_for()
+        c.say = AsyncMock()
+        c.confirm_pick = AsyncMock(return_value="saved")
+        asyncio.run(c.resume_submitted(MagicMock(id=18321), did, 1))
+        c.confirm_pick.assert_not_awaited()
+        c.say.assert_not_awaited()
+        self.assertIsNotNone(db.draft_slots_sync(did)[0]["submitted_json"])
+
+    def test_the_minute_tick_resumes_it_when_running(self):
+        did = setup_running_draft(18322, SPEC)
+        db.update_slot_sync(did, 1, status="active", deadline=time.time() + 3600, submitted_at=time.time() - 600,
+                            submitted_json=json.dumps({"picks": [I["A"]], "by": 7, "clicked": time.time() - 600}))
+        c = cog_for()
+        c._spawn = MagicMock()
+        c.resume_submitted = MagicMock()
+        self.assertTrue(c.resume_if_due(MagicMock(id=18322), db.get_draft_sync(did), db.draft_slots_sync(did)[0]))
+        c.resume_submitted.assert_called_with(unittest.mock.ANY, did, 1)
+        c._checking = {(did, 1)}                                                # läuft hier noch: nicht doppelt
+        self.assertFalse(c.resume_if_due(MagicMock(id=18322), db.get_draft_sync(did), db.draft_slots_sync(did)[0]))
 
 
 class AlliancePageTests(unittest.TestCase):
@@ -444,6 +529,12 @@ class StartMissingTests(unittest.TestCase):
         view = c._start_missing_view(db.get_card_sync(cid), {x: "drop" for x in tags[:12]})
         self.assertIn(f"b401:card:startmiss:keep:{cid}:13", [x.custom_id for x in view.children])
 
+    def test_a_cancel_clears_the_decisions_before_any_new_plan(self):
+        c, rid, did = self.scheduled(18414)
+        db.set_start_missing_choice_sync(rid, "A3", "keep")
+        db.update_draft_sync(did, status="cancelled")                          # vor Vorschau/Neustart schon leer
+        self.assertEqual(json.loads(db.get_ranking_sync(rid)["start_keep"]), [])
+
     def test_a_new_draft_on_the_same_ranking_decides_again(self):
         c, rid, did = self.scheduled(18412)
         db.set_start_missing_choice_sync(rid, "A3", "keep")
@@ -556,6 +647,14 @@ class ShrinkTests(unittest.TestCase):
         self.assertEqual(self.confirmed(18606, did, c, live_by_id, rosters), (0, 0))
         self.assertEqual(db.open_cards_sync(18606, did, "shrink"), [])
         self.assertIn("wrong player counts", c._admin.await_args.args[1])
+
+    def test_a_recovered_alliance_closes_its_card(self):
+        did, c, live_by_id, rosters = self.setup(18608)
+        self.confirmed(18608, did, c, live_by_id, rosters)
+        [card] = db.open_cards_sync(18608, did, "shrink")
+        live_by_id[1002].players = 19
+        self.run_check(18608, did, c, live_by_id, rosters)
+        self.assertEqual(db.get_card_sync(card["id"])["status"], "closed")
 
     def test_a_click_after_the_alliance_was_handled_changes_nothing(self):
         did, c, live_by_id, rosters = self.setup(18607)
