@@ -64,6 +64,9 @@ MERGE_THRESHOLD = 0.60           # 60 % der Start-Mitglieder in anderer Allianz 
 MERGE_SHRINK_MAX = 5             # fehlend oder <= 5 Spieler -> Fusionskandidat
 SHRINK_ALERT = 0.30              # R18-10 [N]: mehr als 30 % weniger Spieler als beim Start ohne Fusion -> Admin-Karte
 SHRINK_CANDIDATES = 3            # R18-10: höchstens so viele „Merged into [X]“-Knöpfe
+SHRINK_MIN_RATIO = 0.10          # Prüfrunde 18: Kandidat nur mit mindestens 10 % der Start-Mitglieder
+SHRINK_CONFIRM = 1800            # Prüfrunde 18: zweite Beobachtung frühestens 30 Min nach der ersten
+SHRINK_MASS = 1 / 3              # Prüfrunde 18: „schrumpft“ mehr als ein Drittel auf einmal -> Datenfehler, keine Karten
 # Schalter 1 (b3/b4): aus = Auflösungen und Fusionen nur erkennen und melden, nie automatisch ausführen (auch nicht
 # über Flush oder /draft resume). Seit Paket 4 an; aufgestaute Ereignisse werden vor der Ausführung frisch geprüft.
 AUTO_HEALTH_ACTIONS = True
@@ -642,14 +645,15 @@ class ShrinkButton(discord.ui.DynamicItem[discord.ui.Button],
 
 
 class StartMissingButton(discord.ui.DynamicItem[discord.ui.Button],
-                         template=r"b401:card:startmiss:(?P<act>drop|keep):(?P<cid>\d+):(?P<i>\d+)"):
+                         template=r"b401:card:startmiss:(?P<act>drop|keep|dropall):(?P<cid>\d+):(?P<i>\d+)"):
     """R18-9 [N]: beim Start fehlt eine Allianz (eigene Seite zweimal leer bzw. 404) - Admins bestätigen den Wegfall
     oder lassen sie im Ranking."""
 
     def __init__(self, act: str, card_id: int, index: int, tag: str = "?"):
-        label = t("rank_btn_start_drop" if act == "drop" else "rank_btn_start_keep", tag=tag)
-        super().__init__(discord.ui.Button(label=label[:80], style=discord.ButtonStyle.danger if act == "drop"
-                                           else discord.ButtonStyle.success,
+        label = t({"drop": "rank_btn_start_drop", "keep": "rank_btn_start_keep",
+                   "dropall": "rank_btn_start_dropall"}[act], tag=tag)
+        super().__init__(discord.ui.Button(label=label[:80], style=discord.ButtonStyle.success if act == "keep"
+                                           else discord.ButtonStyle.danger,
                                            custom_id=f"b401:card:startmiss:{act}:{card_id}:{index}"))
         self.act, self.card_id, self.index = act, card_id, index
 
@@ -3485,18 +3489,38 @@ class DraftCog(RankingMixin, HelpMixin, AllianceMixin, commands.GroupCog, group_
         dass eine Fusion erkannt wurde (z. B. nur ein Teil ist gewechselt) - einmal je Allianz eine Admin-Karte mit
         Ping: „Merged into [X]“ (beste Treffer unter den Draft-Allianzen) oder „No merge - keep [Y]“. Der Bot ändert
         selbst nichts. -> Zahl der neuen Karten."""
-        found = []
+        seen_now, listed = [], 0
         for rank, s in sorted(known.items()):
-            if rank in merged_ranks or s.get("merge_alerted_tag") or s.get("dissolve_alerted_at") is not None \
-                    or s.get("shrink_alerted_at") is not None or s.get("action_applied_at") is not None:
-                continue
             info = live_by_id.get(s["stfc_id"])
             base = len(set(s.get("members") or ()))
             if info is None or not base:
                 continue                                    # ganz weg: Auflösung nach 24 h (eigener Weg)
+            listed += 1
             players_now = int(getattr(info, "players", 0) or 0)
             if players_now < base * (1 - SHRINK_ALERT):
-                found.append((rank, s, players_now, base))
+                seen_now.append((rank, s, players_now, base))
+            elif s.get("shrink_seen_at") is not None and s.get("shrink_alerted_at") is None:
+                await db.update_slot_identity(draft["id"], rank, shrink_seen_at=None)    # wieder normal
+                s["shrink_seen_at"] = None
+        if listed and len(seen_now) > max(1, listed * SHRINK_MASS):
+            # Prüfrunde 18: so viele auf einmal sind eher ein Fehler der Serverliste (z. B. Spielerzahl fehlt)
+            key = (draft["id"], len(seen_now))
+            if self.__dict__.get("_shrink_mass") != key:
+                self._shrink_mass = key
+                await self._admin(guild, t("draft_log_shrink_mass", n=len(seen_now), total=listed))
+            return 0
+        found = []
+        for rank, s, players_now, base in seen_now:
+            if rank in merged_ranks or s.get("merge_alerted_tag") or s.get("dissolve_alerted_at") is not None \
+                    or s.get("shrink_alerted_at") is not None or s.get("action_applied_at") is not None:
+                continue
+            if s.get("shrink_seen_at") is None:             # erste Beobachtung: merken, noch keine Karte
+                await db.update_slot_identity(draft["id"], rank, shrink_seen_at=now)
+                s["shrink_seen_at"] = now
+                continue
+            if now - s["shrink_seen_at"] < SHRINK_CONFIRM:
+                continue
+            found.append((rank, s, players_now, base))
         if not found:
             return 0
         targets = [x["stfc_id"] for x in known.values() if x["stfc_id"] in live_by_id and x["stfc_id"] not in
@@ -3512,7 +3536,7 @@ class DraftCog(RankingMixin, HelpMixin, AllianceMixin, commands.GroupCog, group_
                 if not roster or dst.get("action_applied_at") is not None:
                     continue
                 ratio = len(members & roster) / len(members)
-                if ratio > 0:
+                if ratio >= SHRINK_MIN_RATIO:
                     dst_info = live_by_id.get(dst["stfc_id"])
                     cands.append([dst_rank, dst_info.tag if dst_info else dst["tag"], round(ratio, 3)])
             cands.sort(key=lambda c: (-c[2], c[0]))
@@ -3566,10 +3590,23 @@ class DraftCog(RankingMixin, HelpMixin, AllianceMixin, commands.GroupCog, group_
         cands = data.get("cands") or []
         if not reason and act == "merge" and not 0 <= index < len(cands):
             reason = "card_state_changed"
-        if reason or not await db.close_card(card_id, act):
-            await interaction.response.send_message(t(reason or "card_closed"), ephemeral=True)
+        if reason:
+            await interaction.response.send_message(t(reason), ephemeral=True)
+            return
+        # Prüfrunde 18: erst den Stand prüfen - schon fusioniert/aufgelöst/weggefallen -> Karte zu, nichts tun
+        snaps = await db.draft_snapshot(card["draft_id"])
+        src = snaps.get(data["rank"])
+        dst = snaps.get(cands[index][0]) if act == "merge" else None
+        stale = src is None or src.get("merge_alerted_tag") or src.get("dissolve_alerted_at") is not None \
+            or src.get("action_applied_at") is not None or \
+            (act == "merge" and (dst is None or dst.get("action_applied_at") is not None))
+        if not await db.close_card(card_id, "stale" if stale else act):
+            await interaction.response.send_message(t("card_closed"), ephemeral=True)
             return
         await interaction.response.edit_message(view=None)
+        if stale:
+            await interaction.followup.send(t("draft_shrink_stale", tag=data.get("tag", "?")), ephemeral=True)
+            return
         draft = await db.get_draft(card["draft_id"])
         if act == "keep":
             await self._admin(interaction.guild, t("draft_log_shrink_keep", tag=data.get("tag", "?"),
@@ -3578,12 +3615,6 @@ class DraftCog(RankingMixin, HelpMixin, AllianceMixin, commands.GroupCog, group_
         dst_rank, dst_tag, ratio = cands[index]
         ev = {"kind": "into_draft", "src_rank": data["rank"], "src_tag": data["tag"], "dst_rank": dst_rank,
               "dst_tag": dst_tag, "ratio": ratio, "src_id": data.get("stfc_id"), "src_listed": True, "by_admin": True}
-        snaps = await db.draft_snapshot(card["draft_id"])
-        src, dst = snaps.get(data["rank"]), snaps.get(dst_rank)
-        if src is None or dst is None or src.get("merge_alerted_tag") or src.get("action_applied_at") is not None \
-                or dst.get("action_applied_at") is not None:
-            await interaction.followup.send(t("card_state_changed"), ephemeral=True)
-            return
         await db.update_slot_identity(card["draft_id"], data["rank"], merge_alerted_tag=dst_tag,
                                       merge_event_json=json.dumps(ev))
         await self._admin(interaction.guild, t("draft_log_shrink_merge", src=data["tag"], dst=dst_tag,
@@ -4093,6 +4124,7 @@ class DraftCog(RankingMixin, HelpMixin, AllianceMixin, commands.GroupCog, group_
                             return
                         if await self.hold_for_missing(guild, draft, ranking, plan):
                             return
+                    await self.close_start_missing_cards(guild, draft["id"], "started")
                     if not plan["slots"] or not await db.fill_draft_slots(
                             draft["id"], plan["slots"], plan["a"], plan["b"], plan["initial_ranking"]):
                         raise RuntimeError("ranking could not be applied")
@@ -4475,24 +4507,36 @@ class DraftCog(RankingMixin, HelpMixin, AllianceMixin, commands.GroupCog, group_
         Ping („Drop [TAG]“ / „Keep [TAG]“ je Allianz). Der Start wartet bis zur Frist (merge_card_deadline); ohne
         Antwort fällt sie dann weg wie bisher (R14) [A]. True = Start angehalten."""
         now = time.time() if now is None else now
-        decided = _json_of(ranking.get("start_missing"), {})
+        fresh_ranking = await db.get_ranking(ranking["id"]) or ranking      # Prüfrunde 18: Klick während des Starts
+        decided = _json_of(fresh_ranking.get("start_missing"), {})
+        if any(decided.get(tag) == "keep" for tag in plan["dropped"]):
+            # ein „Keep“ kam nach der Planung an - Plan neu rechnen (Start gleich noch einmal)
+            await db.update_draft(draft["id"], only_if={"status": "launching"}, status="scheduled", begin_at=now)
+            return True
         pending = [tag for tag in plan["dropped"] if decided.get(tag) != "drop"]
-        if not pending:
-            return False
         cards = await db.open_cards(guild.id, draft["id"], "start_missing")
         card = cards[0] if cards else None
         data = _json_of(card["data"], {}) if card is not None else {}
+        if not pending:
+            await self.close_start_missing_cards(guild, draft["id"], "resolved")
+            return False
         if card is not None and set(pending) <= set(data.get("tags") or ()):
             if now < float(data.get("until") or 0):
                 await db.update_draft(draft["id"], only_if={"status": "launching"}, status="scheduled",
                                       begin_at=float(data["until"]))
+                await self.post_qoda_card(guild, fresh_ranking)     # Prüfrunde 18: Qoda bleibt änderbar
                 return True
             if await db.close_card(card["id"], "timeout"):
                 await self._strip_card(guild, card)
-                for tag in pending:
-                    await db.set_start_missing_choice(ranking["id"], tag, "drop", only_unset=True)
+                dropped = [tag for tag in pending
+                           if await db.set_start_missing_choice(ranking["id"], tag, "drop", only_unset=True)]
+                after = _json_of((await db.get_ranking(ranking["id"]) or {}).get("start_missing"), {})
+                if any(after.get(tag) == "keep" for tag in pending):    # gerade noch geklickt: neu planen
+                    await db.update_draft(draft["id"], only_if={"status": "launching"}, status="scheduled",
+                                          begin_at=now)
+                    return True
                 await self._admin(guild, t("rank_log_start_missing_timeout", season=draft["season"],
-                                           tags=", ".join(f"[{x}]" for x in pending)))
+                                           tags=", ".join(f"[{x}]" for x in dropped or pending)))
             return False
         if card is not None and await db.close_card(card["id"], "superseded"):
             await self._strip_card(guild, card)
@@ -4514,14 +4558,26 @@ class DraftCog(RankingMixin, HelpMixin, AllianceMixin, commands.GroupCog, group_
             await self.post_qoda_card(guild, fresh)
         return True
 
+    async def close_start_missing_cards(self, guild: discord.Guild, draft_id: int, reason: str):
+        """R18-9 (Prüfrunde 18): offene Karten „Drop/Keep“ schließen (alle entschieden, Allianz wieder da, Start)."""
+        for card in await db.open_cards(guild.id, draft_id, "start_missing"):
+            if await db.close_card(card["id"], reason):
+                await self._strip_card(guild, card)
+
     def _start_missing_view(self, card: dict, decided: dict) -> discord.ui.View:
         data = _json_of(card["data"], {}) if not isinstance(card["data"], dict) else card["data"]
         view = discord.ui.View(timeout=None)
+        shown = 0
         for i, tag in enumerate(data.get("tags") or ()):
-            if tag in decided or i >= 12:                  # höchstens 24 Knöpfe je Karte
+            if tag in decided:
                 continue
+            if shown >= 12:                                 # höchstens 24 Knöpfe + „Drop all open“ je Karte
+                break
             view.add_item(StartMissingButton("drop", card["id"], i, tag))
             view.add_item(StartMissingButton("keep", card["id"], i, tag))
+            shown += 1
+        if [x for x in data.get("tags") or () if x not in decided]:
+            view.add_item(StartMissingButton("dropall", card["id"], 0))
         return view
 
     def _start_missing_text(self, data: dict, decided: dict) -> str:
@@ -4552,19 +4608,34 @@ class DraftCog(RankingMixin, HelpMixin, AllianceMixin, commands.GroupCog, group_
             await interaction.response.send_message(t("admin_only"), ephemeral=True)
             return
         card = await db.get_card(card_id)
+        busy = card is not None and card["status"] == "open" and card.get("draft_id") and \
+            ((await db.get_draft(card["draft_id"])) or {}).get("status") == "launching"
+        if busy:                                            # Prüfrunde 18: der Start läuft gerade
+            await interaction.response.send_message(t("card_try_again"), ephemeral=True)
+            return
         reason = await self.card_still_valid(card_id, card and card["draft_id"], statuses=("scheduled",))
         if reason:
             await interaction.response.send_message(t(reason), ephemeral=True)
             return
         data = _json_of(card["data"], {})
         tags = data.get("tags") or []
-        if not 0 <= index < len(tags):
+        if act == "dropall":
+            ranking = await db.get_ranking(data["ranking_id"])
+            already = _json_of(ranking.get("start_missing"), {}) if ranking else {}
+            chosen = [x for x in tags if x not in already
+                      and await db.set_start_missing_choice(data["ranking_id"], x, "drop", only_unset=True)]
+            if not chosen:
+                await interaction.response.send_message(t("card_state_changed"), ephemeral=True)
+                return
+            tag, act = ", ".join(chosen), "drop"
+        elif not 0 <= index < len(tags):
             await interaction.response.send_message(t("card_state_changed"), ephemeral=True)
             return
-        tag = tags[index]
-        if not await db.set_start_missing_choice(data["ranking_id"], tag, act, only_unset=True):
-            await interaction.response.send_message(t("card_state_changed"), ephemeral=True)
-            return
+        else:
+            tag = tags[index]
+            if not await db.set_start_missing_choice(data["ranking_id"], tag, act, only_unset=True):
+                await interaction.response.send_message(t("card_state_changed"), ephemeral=True)
+                return
         ranking = await db.get_ranking(data["ranking_id"])
         decided = _json_of(ranking.get("start_missing"), {}) if ranking else {}
         left = [x for x in tags if x not in decided]
@@ -5477,6 +5548,9 @@ class DraftCog(RankingMixin, HelpMixin, AllianceMixin, commands.GroupCog, group_
             await reply("draft_too_late")
             return "inactive"
         stage1 = await self.stage1(draft)
+        checking = self.__dict__.setdefault("_checking", set())   # Prüfrunde 18: läuft in diesem Prozess
+        checking.add((draft_id, rank))
+        cancelled = False
         await db.update_slot(draft_id, rank, submitted_at=time.time(), submitted_json=json.dumps(
             {"picks": list(picks), "by": by, "isolates": list(isolates or ()), "short_ok": bool(short_ok),
              "clicked": clicked}))
@@ -5532,8 +5606,13 @@ class DraftCog(RankingMixin, HelpMixin, AllianceMixin, commands.GroupCog, group_
                 await db.update_slot(draft_id, rank, status="done", picks=json.dumps(picks), picked_at=time.time(),
                                      picked_by=by, deadline=None, submitted_at=None, submitted_json=None,
                                      allowed=band_count(bands, pos(slot)))
+        except asyncio.CancelledError:
+            cancelled = True                        # Prozessende: die Wahl bleibt für die Fortsetzung stehen (R18-8)
+            raise
         finally:
-            await db.update_slot(draft_id, rank, submitted_at=None, submitted_json=None)
+            checking.discard((draft_id, rank))
+            if not cancelled:
+                await db.update_slot(draft_id, rank, submitted_at=None, submitted_json=None)
         if reserve:                                   # 2.6 T5: unklar nach 3 Minuten - Annahme unter Vorbehalt
             left = max(0.0, (slot["deadline"] or clicked) - clicked)
             await self.reserve_pick(guild, draft_id, slot, picks, by, left)
@@ -5572,9 +5651,13 @@ class DraftCog(RankingMixin, HelpMixin, AllianceMixin, commands.GroupCog, group_
                                        detail=" · ".join(n.replace("\n", " ") for n in notes)[:900] or "-"))
             if result in ("saved", "reserved"):
                 return
+            now_draft = await db.get_draft(draft_id)
+            if now_draft is None or now_draft["status"] not in ("running", "paused"):
+                return                                      # Draft zu Ende/abgebrochen: niemand muss neu wählen
             fresh = next((s for s in await db.draft_slots(draft_id) if s["rank"] == rank), None)
-            if fresh is not None and fresh["status"] == "active" and fresh["deadline"] \
-                    and fresh["deadline"] < time.time() + db.MIN_RESUME_LEFT:
+            # Prüfrunde 18: in einer Pause gilt beim Fortsetzen ohnehin mindestens 1 h (paused_left, R18-6)
+            if fresh is not None and fresh["status"] == "active" and now_draft["status"] == "running" \
+                    and fresh["deadline"] and fresh["deadline"] < time.time() + db.MIN_RESUME_LEFT:
                 await db.update_slot(draft_id, rank, deadline=time.time() + db.MIN_RESUME_LEFT)
             if fresh is not None and fresh["status"] == "active":
                 await self.say(guild, "draft_resume_check_failed", notify=[int(data["by"])], tag=slot["tag"],
@@ -6001,7 +6084,8 @@ class DraftCog(RankingMixin, HelpMixin, AllianceMixin, commands.GroupCog, group_
             if slot.get("submitted_at") and time.time() - slot["submitted_at"] < CHECK_CONFIRM + 60:
                 return                                      # 2.6: „Confirm“ vor der Frist, Prüfung läuft noch
             if slot.get("submitted_json"):                  # R18-8: Prüfung durch einen Neustart abgebrochen
-                self._spawn(self.resume_submitted(guild, draft["id"], slot["rank"]))
+                if (draft["id"], slot["rank"]) not in self.__dict__.get("_checking", ()):   # sonst läuft sie noch
+                    self._spawn(self.resume_submitted(guild, draft["id"], slot["rank"]))
                 return
             await self._close_turn_message(guild, slot)
             role = qoda_role(draft, slot["tag"])

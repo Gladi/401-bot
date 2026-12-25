@@ -287,7 +287,8 @@ MIGRATIONS = {                                           # neue Spalten in vorha
                               "restore_hint_at": "REAL",                    # Hinweis /draft restore schon gegeben
                               "prev_position": "INTEGER",                   # Paket 4: Position vor dem Wegfall (restore)
                               "prev_ahead": "TEXT",         # 4.1: feste Zeilen davor beim Wegfall (JSON, restore)
-                              "shrink_alerted_at": "REAL"},  # R18-10: Schwund > 30 % ohne Fusion gemeldet (Karte)
+                              "shrink_alerted_at": "REAL",   # R18-10: Schwund > 30 % ohne Fusion gemeldet (Karte)
+                              "shrink_seen_at": "REAL"},     # R18-10: erste Beobachtung des Schwunds (2. bestätigt)
     "draft_merge_choices": {"paused_left": "REAL",      # Paket 4.3: Restzeit der 24-h-Karte während einer Pause
                             "qoda": "INTEGER NOT NULL DEFAULT 0"},   # R17-1b: A geht in B auf, beide gewählt
     "alliance_identities": {"applied_tag": "TEXT",                          # zuletzt im Bot/Sheet umgesetztes Kürzel (R50 2a)
@@ -809,7 +810,7 @@ SLOT_FIELDS = {"tag", "count", "status", "picks", "qoda", "deadline", "picked_at
 SLOT_ID_FIELDS = {"missing_since", "missing_obs", "dissolve_alerted_at", "merge_alerted_tag",
                   "prev_status", "prev_picks", "action_applied_at", "merge_event_json", "tag", "stfc_id",
                   "present_since", "present_obs", "restore_hint_at", "prev_position", "prev_ahead",
-                  "shrink_alerted_at"}
+                  "shrink_alerted_at", "shrink_seen_at"}
 MERGE_CHOICE_FIELDS = {"message_id", "status", "decided_by", "decided_at", "paused_left", "qoda"}
 
 
@@ -1314,6 +1315,9 @@ def create_draft_sync(guild_id: int, season: str, start_date: str, slots: List[T
         did = cur.lastrowid
         conn.executemany("INSERT INTO draft_slots (draft_id, rank, tag, count) VALUES (?, ?, ?, ?)",
                          [(did, r, t, c) for r, t, c in slots])
+        if ranking_id is not None:          # R18-9 (Prüfrunde 18): Start-Entscheidungen gelten nur für einen Draft
+            conn.execute("UPDATE rankings SET start_keep = '[]', start_missing = '{}', start_unreach_at = NULL "
+                         "WHERE id = ?", (ranking_id,))
         if status != "scheduled":
             _copy_values_in(conn, did)
         return did

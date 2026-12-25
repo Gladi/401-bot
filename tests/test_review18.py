@@ -134,6 +134,41 @@ class SubmittedResumeTests(unittest.TestCase):
         self.assertAlmostEqual(c.confirm_pick.await_args.kwargs["clicked"], clicked)   # ursprünglicher Klick
 
 
+class SubmittedResumeRaceTests(unittest.TestCase):
+    def test_missed_does_not_start_a_second_check_while_one_runs_here(self):
+        did = setup_running_draft(18304, SPEC)
+        db.update_slot_sync(did, 1, status="active", deadline=time.time() - 5, submitted_at=time.time() - 600,
+                            submitted_json=json.dumps({"picks": [I["A"]], "by": 7, "clicked": time.time() - 600}))
+        c = cog_for()
+        c._checking = {(did, 1)}                                                # Prüfung läuft noch (langsam)
+        c._spawn = MagicMock()
+        asyncio.run(c.missed(MagicMock(id=18304), db.get_draft_sync(did), db.draft_slots_sync(did)[0]))
+        c._spawn.assert_not_called()
+        self.assertEqual(db.draft_slots_sync(did)[0]["status"], "active")
+
+    def test_a_cancelled_check_keeps_the_submission_for_the_restart(self):
+        did = setup_running_draft(18305, SPEC)
+        db.update_slot_sync(did, 1, status="active", deadline=time.time() + 3600)
+        c = cog_for()
+        c.stage1 = AsyncMock(return_value=False)
+        c.shortfall = AsyncMock(side_effect=asyncio.CancelledError())
+        with self.assertRaises(asyncio.CancelledError):
+            asyncio.run(c.confirm_pick(MagicMock(id=18305), did, 1, [I["A"]], 7, reply=AsyncMock()))
+        self.assertIsNotNone(db.draft_slots_sync(did)[0]["submitted_json"])
+        self.assertNotIn((did, 1), c._checking)
+
+    def test_no_public_notice_when_the_draft_has_ended(self):
+        did = setup_running_draft(18306, SPEC)
+        db.update_slot_sync(did, 1, status="active", deadline=time.time() - 5,
+                            submitted_json=json.dumps({"picks": [I["A"]], "by": 7, "clicked": time.time() - 600}))
+        db.update_draft_sync(did, status="cancelled")
+        c = cog_for()
+        c.say = AsyncMock()
+        c.confirm_pick = AsyncMock(return_value="inactive")
+        asyncio.run(c.resume_submitted(MagicMock(id=18306), did, 1))
+        c.say.assert_not_awaited()
+
+
 class AlliancePageTests(unittest.TestCase):
     def page(self, status=200, text="", exc=None):
         pro = stfc.StfcPro()
@@ -241,6 +276,74 @@ class StartMissingTests(unittest.TestCase):
         self.assertEqual(json.loads(db.get_ranking_sync(rid)["start_missing"]), {"A3": "drop"})
         c.kickoff.assert_awaited_once()
 
+    def test_the_card_closes_when_the_alliance_is_back(self):
+        c, rid, did = self.scheduled(18408)
+        db.update_ranking_sync(rid, monitor_seen=json.dumps(["gone:A3"]))
+        asyncio.run(c.launch(MagicMock(id=18408), db.get_draft_sync(did)))
+        [card] = db.open_cards_sync(18408, did, "start_missing")
+        c.bot.get_cog("RenameCog").pro.alliances = AsyncMock(return_value=live())     # A3 wieder in der Liste
+        db.update_draft_sync(did, begin_at=time.time() - 1)
+        asyncio.run(c.launch(MagicMock(id=18408), db.get_draft_sync(did)))
+        c.kickoff.assert_awaited_once()
+        self.assertEqual(db.get_card_sync(card["id"])["status"], "closed")
+
+    def test_a_keep_that_arrives_during_the_start_is_not_lost(self):
+        c, rid, did = self.scheduled(18409)
+        db.update_ranking_sync(rid, monitor_seen=json.dumps(["gone:A3"]))
+        asyncio.run(c.launch(MagicMock(id=18409), db.get_draft_sync(did)))
+        db.update_draft_sync(did, status="launching")
+        db.set_start_missing_choice_sync(rid, "A3", "keep")                     # Klick nach der Planung
+        plan = {"dropped": ["A3"]}
+        held = asyncio.run(c.hold_for_missing(MagicMock(id=18409), db.get_draft_sync(did),
+                                              db.get_ranking_sync(rid), plan))
+        self.assertTrue(held)                                                   # neu planen statt weglassen
+        d = db.get_draft_sync(did)
+        self.assertEqual(d["status"], "scheduled")
+        self.assertLessEqual(d["begin_at"], time.time())
+
+    def test_drop_all_open_decides_the_rest(self):
+        c, rid, did = self.scheduled(18410)
+        db.update_ranking_sync(rid, monitor_seen=json.dumps(["gone:A3"]))
+        asyncio.run(c.launch(MagicMock(id=18410), db.get_draft_sync(did)))
+        [card] = db.open_cards_sync(18410, did, "start_missing")
+        with patch.object(draft, "is_admin", return_value=True):
+            asyncio.run(c.start_missing_click(make_interaction(18410, 1, admin=True), card["id"], "dropall", 0))
+        self.assertEqual(json.loads(db.get_ranking_sync(rid)["start_missing"]), {"A3": "drop"})
+        c.kickoff.assert_awaited_once()
+
+    def test_more_than_twelve_open_still_have_a_way_to_decide(self):
+        c, rid, did = self.scheduled(18411)
+        tags = [f"Q{i}" for i in range(14)]
+        cid = db.open_card_sync(18411, did, "start_missing", ref=str(rid), data={"season": "15", "ranking_id": rid,
+                                                                              "tags": tags, "until": time.time()})
+        view = c._start_missing_view(db.get_card_sync(cid), {})
+        self.assertLessEqual(len(view.children), 25)
+        self.assertTrue(any(":dropall:" in x.custom_id for x in view.children))
+        view = c._start_missing_view(db.get_card_sync(cid), {x: "drop" for x in tags[:12]})
+        self.assertIn(f"b401:card:startmiss:keep:{cid}:13", [x.custom_id for x in view.children])
+
+    def test_a_new_draft_on_the_same_ranking_decides_again(self):
+        c, rid, did = self.scheduled(18412)
+        db.set_start_missing_choice_sync(rid, "A3", "keep")
+        db.update_ranking_sync(rid, start_unreach_at=time.time() - 99999)
+        db.update_draft_sync(did, status="cancelled")
+        db.create_draft_sync(18412, "15", "202701212000", [], begin_at=time.time() + 60, ranking_id=rid)
+        r = db.get_ranking_sync(rid)
+        self.assertEqual((json.loads(r["start_keep"]), json.loads(r["start_missing"]), r["start_unreach_at"]),
+                         ([], {}, None))
+
+    def test_a_click_while_the_start_runs_asks_to_try_again(self):
+        c, rid, did = self.scheduled(18413)
+        db.update_ranking_sync(rid, monitor_seen=json.dumps(["gone:A3"]))
+        asyncio.run(c.launch(MagicMock(id=18413), db.get_draft_sync(did)))
+        [card] = db.open_cards_sync(18413, did, "start_missing")
+        db.update_draft_sync(did, status="launching")
+        inter = make_interaction(18413, 1, admin=True)
+        with patch.object(draft, "is_admin", return_value=True):
+            asyncio.run(c.start_missing_click(inter, card["id"], "keep", 0))
+        self.assertIn("try again", inter.response.send_message.await_args.args[0])
+        self.assertEqual(json.loads(db.get_ranking_sync(rid)["start_missing"]), {})
+
     def test_non_admin_cannot_decide(self):
         c, rid, did = self.scheduled(18407)
         db.update_ranking_sync(rid, monitor_seen=json.dumps(["gone:A3"]))
@@ -296,26 +399,57 @@ class ShrinkTests(unittest.TestCase):
         c = cog_for()
         return did, c, live_by_id, rosters
 
-    def run_check(self, gid, did, c, live_by_id, rosters):
+    def run_check(self, gid, did, c, live_by_id, rosters, now=None):
         return asyncio.run(c._check_shrink(MagicMock(id=gid), db.get_draft_sync(did), db.draft_snapshot_sync(did),
-                                           live_by_id, rosters, set(), None, time.time()))
+                                           live_by_id, rosters, set(), None, time.time() if now is None else now))
+
+    def confirmed(self, gid, did, c, live_by_id, rosters):
+        """Prüfrunde 18: erste Beobachtung merkt nur, die zweite (>= 30 Min später) bringt die Karte."""
+        first = self.run_check(gid, did, c, live_by_id, rosters, now=time.time() - draft.SHRINK_CONFIRM - 60)
+        return first, self.run_check(gid, did, c, live_by_id, rosters)
 
     def test_shrink_over_30_percent_opens_one_card_with_the_best_targets(self):
         did, c, live_by_id, rosters = self.setup(18601)
-        self.assertEqual(self.run_check(18601, did, c, live_by_id, rosters), 1)
+        self.assertEqual(self.confirmed(18601, did, c, live_by_id, rosters), (0, 1))
         [card] = db.open_cards_sync(18601, did, "shrink")
         data = json.loads(card["data"])
         self.assertEqual((data["tag"], data["base"], data["now"]), ("BRV", 20, 12))
-        self.assertEqual([x[1] for x in data["cands"]], ["ALP", "CRN"])
+        self.assertEqual([x[1] for x in data["cands"]], ["ALP"])                 # CRN nur 5 % -> kein Knopf
         self.assertEqual(self.run_check(18601, did, c, live_by_id, rosters), 0)   # nur einmal je Allianz
 
     def test_a_small_loss_stays_silent(self):
         did, c, live_by_id, rosters = self.setup(18602, players_now=15)          # 25 % weniger
-        self.assertEqual(self.run_check(18602, did, c, live_by_id, rosters), 0)
+        self.assertEqual(self.confirmed(18602, did, c, live_by_id, rosters), (0, 0))
+
+    def test_the_first_observation_alone_posts_no_card(self):
+        did, c, live_by_id, rosters = self.setup(18605)
+        self.assertEqual(self.run_check(18605, did, c, live_by_id, rosters), 0)
+        self.assertEqual(self.run_check(18605, did, c, live_by_id, rosters), 0)    # noch keine 30 Min
+        self.assertEqual(db.open_cards_sync(18605, did, "shrink"), [])
+
+    def test_many_shrinking_at_once_is_treated_as_a_data_error(self):
+        did, c, live_by_id, rosters = self.setup(18606)
+        for aid in live_by_id:
+            live_by_id[aid].players = 0                                          # Spielerzahl fehlt in der Liste
+        self.assertEqual(self.confirmed(18606, did, c, live_by_id, rosters), (0, 0))
+        self.assertEqual(db.open_cards_sync(18606, did, "shrink"), [])
+        self.assertIn("wrong player counts", c._admin.await_args.args[1])
+
+    def test_a_click_after_the_alliance_was_handled_changes_nothing(self):
+        did, c, live_by_id, rosters = self.setup(18607)
+        self.confirmed(18607, did, c, live_by_id, rosters)
+        [card] = db.open_cards_sync(18607, did, "shrink")
+        db.update_slot_identity_sync(did, 2, dissolve_alerted_at=time.time())
+        c._on_merge_detected = AsyncMock()
+        c._admin.reset_mock()
+        with patch.object(draft, "is_admin", return_value=True):
+            asyncio.run(c.shrink_click(make_interaction(18607, 1, admin=True), card["id"], "keep", 0))
+        self.assertEqual(db.get_card_sync(card["id"])["status"], "closed")
+        c._admin.assert_not_awaited()                                            # kein „keeps its place“
 
     def test_merged_into_handles_it_like_a_detected_merge(self):
         did, c, live_by_id, rosters = self.setup(18603)
-        self.run_check(18603, did, c, live_by_id, rosters)
+        self.confirmed(18603, did, c, live_by_id, rosters)
         [card] = db.open_cards_sync(18603, did, "shrink")
         c._on_merge_detected = AsyncMock()
         with patch.object(draft, "is_admin", return_value=True):
@@ -329,7 +463,7 @@ class ShrinkTests(unittest.TestCase):
 
     def test_no_merge_changes_nothing(self):
         did, c, live_by_id, rosters = self.setup(18604)
-        self.run_check(18604, did, c, live_by_id, rosters)
+        self.confirmed(18604, did, c, live_by_id, rosters)
         [card] = db.open_cards_sync(18604, did, "shrink")
         c._on_merge_detected = AsyncMock()
         with patch.object(draft, "is_admin", return_value=True):

@@ -8,17 +8,18 @@ everything works: <a href="{prefix}/guide">the guide</a>.</p>
 <ul>
 <li>On a <strong>Call for help</strong> the admins can now also let you <strong>pick again</strong> - your turn comes
 back and you submit a new pick.</li>
-<li>After a pause your turn always has at least 1 hour left.</li>
-<li>If the bot restarts while it checks your submitted pick, it finishes the check afterwards instead of dropping it.
-If the pick cannot be saved, the bot tells you in the channel and you have at least 1 hour for a new one.</li>
+<li>After a pause your turn has at least 1 hour left (if its time had not run out yet).</li>
+<li>If the bot restarts while it checks your submitted pick, it finishes the check afterwards. If the pick cannot be
+saved then, the bot tells you in the channel and you have at least 1 hour for a new one.</li>
 <li>More private bot answers during the selection are now translated into French, Spanish, Italian and Russian.</li>
 </ul>
 <h3>🛡️ Admins</h3>
 <ul>
 <li>At the start, an alliance missing on stfc.pro is checked on its own alliance page. If it is still missing, the admins
-decide on a card whether it drops out or keeps its place - it no longer drops out on its own.</li>
-<li>If a draft alliance loses more than 30% of its players without a detected merge, the admins get a card: merged
-into another alliance, or no merge.</li>
+decide on a card whether it drops out or keeps its place. Without an answer by the deadline it drops out as
+before.</li>
+<li>If a draft alliance loses more than 30% of its players without a detected merge (seen twice), the admins get a
+card: merged into another draft alliance, or no merge.</li>
 </ul>
 </section>
 

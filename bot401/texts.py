@@ -944,11 +944,14 @@ T = {
     "rank_log_merge_new_choice": "🔀 {user} decided for season **{season}**: {what}.",
     "draft_shrink_t": "Alliance [{tag}] Shrank - Merge?",
     "draft_shrink_card": "⚠️ Draft monitor: **[{tag}]** (start rank {rank}) has only **{now}** players now, {pct}% less "
-                         "than its start base of {base}. No merge was detected (less than 60% of its start members in "
-                         "one other alliance). Nothing was changed. If it merged, choose the alliance it merged into - "
+                         "than its start base of {base} (seen twice, at least 30 minutes apart). No merge was detected "
+                         "(less than 60% of its start members in one other draft alliance). Nothing was changed. If it merged, choose the alliance it merged into - "
                          "the bot then handles it like a detected merge.",
-    "draft_shrink_cands": "Start members now in: {cands}.",
-    "draft_shrink_no_cands": "None of its start members are in another draft alliance.",
+    "draft_shrink_cands": "Start members now in (10% or more): {cands}.",
+    "draft_shrink_no_cands": "No other draft alliance has 10% or more of its start members.",
+    "draft_shrink_stale": "ℹ️ [{tag}] was already handled meanwhile (merge, dissolution or drop) - nothing changed.",
+    "draft_log_shrink_mass": "⚠️ Draft monitor: {n} of {total} draft alliances look shrunk by more than 30% at the "
+                             "same time - this looks like wrong player counts on stfc.pro, so no cards were posted.",
     "draft_shrink_btn_merge": "Merged into [{tag}]", "draft_shrink_btn_keep": "No merge - keep [{tag}]",
     "draft_log_shrink_keep": "🧭 {user}: no merge for [{tag}] - it keeps its place.",
     "draft_log_shrink_merge": "🔀 {user}: [{src}] merged into [{dst}] (admin decision) - handled like a detected merge.",
@@ -960,6 +963,8 @@ T = {
                                "selection starts as soon as all are decided. Without an answer by {until} the "
                                "undecided ones are dropped.",
     "rank_btn_start_drop": "Drop [{tag}]", "rank_btn_start_keep": "Keep [{tag}]",
+    "rank_btn_start_dropall": "Drop all open",
+    "card_try_again": "⏳ The bot is working on this right now - please try again in a minute.",
     "rank_start_what_drop": "drop it", "rank_start_what_keep": "keep it in the ranking",
     "rank_log_start_missing_choice": "🧭 {user} decided for season **{season}**: [{tag}] - {what}.",
     "rank_log_start_missing_wait": "⏸️ The territory selection of season **{season}** waits for your decision on "
@@ -1047,7 +1052,7 @@ T = {
                                  "could not be saved. Please submit it again (at least 1 hour is left).",
     "draft_turn_full_again": "✅ Your full number of territories ({count}) is possible again - pick as usual.",
     "draft_turn_check_undone": "↩️ Your pick was taken back after the admin check - please pick again. Your remaining "
-                               "time continues.",
+                               "time continues (at least 1 hour).",
     "draft_check_reserved": "⏳ Your pick is saved **under reservation**: it is unclear whether later alliances are "
                             "affected, a manual check is pending. The selection is paused until the admins decide.",
     "draft_check_resumed": "▶️ The check of the last pick is finished - the selection continues.",
@@ -1057,11 +1062,11 @@ T = {
     "draft_help_kind_d": "full count only with a rule 4.2 violation",
     "draft_help_card_t": "🆘 Help request [{tag}]",
     "draft_help_card_s": "[{tag}] called for help: its pick would leave later alliances without their full number "
-                         "(shortfall). Submitted pick: {names}. The selection is paused (reason: help), the deadline "
-                         "stands.",
+                         "(shortfall). Submitted pick: {names}. The selection is paused (reason: help); afterwards the "
+                         "remaining time continues (at least 1 hour).",
     "draft_help_card_d": "[{tag}] called for help: its full number ({count}) is only possible with a rule 4.2 "
-                         "violation. Submitted pick: {names}. The selection is paused (reason: help), the deadline "
-                         "stands.",
+                         "violation. Submitted pick: {names}. The selection is paused (reason: help); afterwards the "
+                         "remaining time continues (at least 1 hour).",
     "draft_help_card_cause": "The pick that caused it: [{cause}] - \"Undo to [{cause}]\" takes back all picks up to "
                              "and including it.",
     "draft_help_card_nocause": "No causing pick can be found. Instead of an undo: restart the draft or fix it with "

@@ -1391,7 +1391,7 @@ TR_MIRROR = {
                                      "(mindestens 1 Stunde bleibt).",
         "draft_turn_full_again": "✅ Eure volle Gebietszahl ({count}) ist wieder möglich – wählt wie gewohnt.",
         "draft_turn_check_undone": "↩️ Eure Wahl wurde nach der Admin-Prüfung zurückgenommen - bitte neu wählen. Eure "
-                                   "Restzeit läuft weiter.",
+                                   "Restzeit läuft weiter (mindestens 1 Stunde).",
         "draft_check_reserved": "⏳ Eure Wahl ist **unter Vorbehalt** gespeichert: unklar, ob spätere Allianzen "
                                 "betroffen sind, eine manuelle Prüfung steht aus. Die Wahl pausiert, bis die Admins "
                                 "entscheiden.",
