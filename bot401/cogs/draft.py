@@ -253,7 +253,7 @@ def correction(m: tt.TerritoryMap, entries: Dict[str, List[str]], slots: List[di
         tids = new.get(slot["tag"], [])
         if not tids or set(tids) == set(picks_of(slot)):
             continue
-        limit = band_count(bands, pos(slot))
+        limit = amend_limit(bands, slot)
         if len(tids) > limit:
             errors.append(t("draft_correct_count", tag=slot["tag"], n=len(tids), rank=pos(slot), count=limit))
         others = set(seen) - set(tids)
@@ -302,6 +302,54 @@ def reach_of(slots: List[dict], exclude: Optional[int] = None) -> int:
 def band_count(bands: Optional[List[List[int]]], rank: int) -> int:
     """Gebietszahl eines Rangs nach den eingefrorenen Bändern (2.3); ohne Bänder die festen aus Regel 2.3."""
     return rv.count_for(bands, rank) if bands else tt.count_for_rank(rank)
+
+
+GONE = ("dissolved", "merged", "excluded")
+
+
+def ghost_aheads(slots: List[dict], snaps: Dict[int, dict]) -> Dict[int, set]:
+    """Weggefallene Plätze mit gemerkter Vorgänger-Menge: {feste Zeile: Zeilen, die beim Wegfall davor lagen}."""
+    dropped = {s["tag"].upper(): s["rank"] for s in slots if s["status"] in GONE}
+    out: Dict[int, set] = {}
+    for snap in snaps.values():
+        rank = dropped.get(str(snap.get("tag") or "").upper())
+        if rank is not None and snap.get("prev_ahead"):
+            try:
+                out[rank] = set(json.loads(snap["prev_ahead"]))
+            except (TypeError, ValueError):
+                continue
+    return out
+
+
+def ahead_set(slots: List[dict], slot: dict, position: int, ghosts: Dict[int, set]) -> List[int]:
+    """4.1 restore (Review R17 M3): feste Zeilen, die beim Wegfall vor `slot` liegen - alle verbliebenen auf einem
+    höheren Platz und die schon weggefallenen, deren eigene Vorgänger alle davor liegen. So kommt jeder Platz bei
+    mehreren Restores in beliebiger Reihenfolge an seine alte Stelle zurück."""
+    ahead = {s["rank"] for s in slots if s["rank"] != slot["rank"] and s["status"] not in GONE and pos(s) < position}
+    grew = True
+    while grew:
+        grew = False
+        for rank, before in ghosts.items():
+            if rank != slot["rank"] and rank not in ahead and before <= ahead:
+                ahead.add(rank)
+                grew = True
+    return sorted(ahead)
+
+
+def restore_position(slots: List[dict], slot: dict, ahead: Optional[List[int]], fallback: int) -> int:
+    """Platz beim Restore: direkt hinter der letzten noch vorhandenen Zeile, die beim Wegfall davor lag."""
+    if ahead is None:
+        return fallback
+    before = [pos(s) for s in slots if s["rank"] in set(ahead) and s["rank"] != slot["rank"] and s["status"] not in GONE]
+    return max(before, default=0) + 1
+
+
+def amend_limit(bands: Optional[List[List[int]]], slot: dict) -> int:
+    """4.1: Wer gewählt hat, behält seine Zahl (Spalte `allowed`, beim Wählen gesetzt) - auch als Amend-Grenze nach
+    Aufrücken oder Fusion und nach „Fewer territories“. Sonst (oder ohne gespeicherten Wert) die Zahl der Position."""
+    if slot.get("status") == "done" and slot.get("allowed"):
+        return int(slot["allowed"])
+    return band_count(bands, pos(slot))
 
 
 def upcoming(draft: dict, slots: List[dict], rank: int, bands: Optional[List[List[int]]] = None) -> List[int]:
@@ -2337,8 +2385,10 @@ class DraftCog(RankingMixin, HelpMixin, AllianceMixin, commands.GroupCog, group_
             choices = (fresh["a_choice"], fresh["b_choice"])
             if "pending" in choices:
                 return out
-            if "timeout" in choices:                    # W1: der andere hat per Frist gepasst - Fenster läuft weiter
-                if not fresh.get("qoda_start_at"):
+            other_undo = [c for c in await db.open_cards(draft["guild_id"], draft["id"], "qoda_undo")
+                          if c.get("ref") == other]
+            if "timeout" in choices and other_undo:     # W1: der andere hat per Frist gepasst - Fenster läuft weiter
+                if (fresh.get("qoda_start_at") or 0) <= time.time():
                     await db.update_draft(draft["id"], qoda_start_at=undo_window_start(time.time()))
                 return out
             if fresh["status"] == "qoda":
@@ -2529,8 +2579,10 @@ class DraftCog(RankingMixin, HelpMixin, AllianceMixin, commands.GroupCog, group_
         draft_id = draft["id"]
         prev_status, freed = slot["status"], (picks_of(slot) if slot["status"] == "done" else [])
         if init_rank is not None:
+            ahead = ahead_set(slots, slot, pos(slot), ghost_aheads(slots, await db.draft_snapshot(draft_id)))
             await db.update_slot_identity(draft_id, init_rank, prev_status=prev_status, prev_picks=slot["picks"] or "[]",
-                                          prev_position=pos(slot), action_applied_at=time.time())
+                                          prev_position=pos(slot), prev_ahead=json.dumps(ahead),
+                                          action_applied_at=time.time())
         await db.update_slot(draft_id, slot["rank"], status=status, picks="[]", deadline=None, remind_at=None)
         bands = (await self.draft_values(draft))["bands"]
         top = max((pos(s) for s in slots), default=0)
@@ -2608,6 +2660,11 @@ class DraftCog(RankingMixin, HelpMixin, AllianceMixin, commands.GroupCog, group_
             prev_status = (snap_entry[1].get("prev_status") if snap_entry else None) or "waiting"
             prev_picks = json.loads((snap_entry[1].get("prev_picks") if snap_entry else None) or "[]")
             prev_pos = (snap_entry[1].get("prev_position") if snap_entry else None) or pos(slot)
+            try:
+                ahead = json.loads(snap_entry[1]["prev_ahead"]) if snap_entry and snap_entry[1].get("prev_ahead") else None
+            except (TypeError, ValueError):
+                ahead = None
+            prev_pos = restore_position(slots, slot, ahead, prev_pos)       # Review R17 M3
             applied = (snap_entry[1].get("action_applied_at") if snap_entry else None) or 0
             # Paket 4.1 [N]: rückgängig nur, solange kein Aufgerückter gewählt hat - sonst Admin-Entscheidung
             moved_picked = [s["tag"] for s in slots if s["rank"] != slot["rank"] and pos(s) >= prev_pos
@@ -2636,7 +2693,8 @@ class DraftCog(RankingMixin, HelpMixin, AllianceMixin, commands.GroupCog, group_
                 await db.update_slot_identity(draft["id"], snap_entry[0], prev_status=None, prev_picks=None,
                                               missing_since=None, missing_obs=0, dissolve_alerted_at=None,
                                               merge_alerted_tag=None, merge_event_json=None, action_applied_at=None,
-                                              present_since=None, present_obs=0, restore_hint_at=None)
+                                              present_since=None, present_obs=0, restore_hint_at=None,
+                                              prev_ahead=None)
             restored_rank, restored_tag = prev_pos, slot["tag"]
         if was_excluded and draft.get("ranking_id"):          # W7: Ausschluss zurückgenommen
             await self._unset_excluded(await db.get_ranking(draft["ranking_id"]), restored_tag)
@@ -2923,9 +2981,11 @@ class DraftCog(RankingMixin, HelpMixin, AllianceMixin, commands.GroupCog, group_
                     time.time() + MERGE_CHOICE_AFTER)
                 if choice_id is None:
                     return "skipped"
+                cur_slots = await db.draft_slots(draft_id)
+                ahead = ahead_set(cur_slots, fresh_drop, lo, ghost_aheads(cur_slots, await db.draft_snapshot(draft_id)))
                 await db.update_slot_identity(draft_id, drop_init_rank, prev_status="done",
                                               prev_picks=drop_slot["picks"] or "[]", prev_position=lo,
-                                              action_applied_at=time.time())
+                                              prev_ahead=json.dumps(ahead), action_applied_at=time.time())
                 # Y's Platz entfällt sofort (Aufrücken); Y bleibt „done“, damit seine Gebiete bis zur Wahl belegt sind
                 await db.shift_up(draft_id, drop_slot["rank"],
                                   {p: band_count(bands, p) for p in range(1, max(pos(s) for s in slots) + 1)})
@@ -3024,7 +3084,10 @@ class DraftCog(RankingMixin, HelpMixin, AllianceMixin, commands.GroupCog, group_
                 if take_b:
                     kept_picks = picks_of(drop_slot)
                     freed_picks = picks_of(keep_slot)
-                    await db.update_slot(draft["id"], keep_slot["rank"], status="done", picks=json.dumps(kept_picks))
+                    kept_allowed = drop_slot.get("allowed") or band_count(
+                        (await self.draft_values(draft))["bands"], pos(drop_slot))
+                    await db.update_slot(draft["id"], keep_slot["rank"], status="done", picks=json.dumps(kept_picks),
+                                         count=drop_slot["count"], allowed=kept_allowed)
                 else:
                     kept_picks = picks_of(keep_slot)
                     freed_picks = picks_of(drop_slot)
@@ -4353,13 +4416,21 @@ class DraftCog(RankingMixin, HelpMixin, AllianceMixin, commands.GroupCog, group_
             hours = float((await self.draft_values(draft)).get("hours") or self.hours())
             now = time.time()
             if act == "undo":
+                # Y10: steht noch eine zweite Undo-Karte offen, bleibt der Fensterzeitpunkt
+                other_open = any(c["id"] != card_id for c in await db.open_cards(guild.id, draft["id"], "qoda_undo"))
                 if not await db.update_draft(draft["id"], only_if={"status": "qoda", f"{side}_choice": "timeout"},
-                                             **{f"{side}_choice": "pending"}, qoda_start_at=None,
+                                             **{f"{side}_choice": "pending"},
+                                             qoda_start_at=draft.get("qoda_start_at") if other_open else None,
                                              qoda_force_at=now + hours * HOUR):
                     await interaction.response.send_message(t("card_closed"), ephemeral=True)
                     return
                 deadline = now + hours * HOUR
             else:
+                if draft.get(f"{side}_choice") != "pending":   # Review R17 N4: Seite hat schon geantwortet
+                    if await db.close_card(card_id, "answered"):
+                        await self._strip_card(guild, card)
+                    await interaction.response.send_message(t("card_closed"), ephemeral=True)
+                    return
                 deadline = max(draft.get("qoda_force_at") or now, now) + 8 * HOUR
                 await db.update_draft(draft["id"], qoda_force_at=deadline)
             await db.close_card(card_id, act)
@@ -4387,19 +4458,47 @@ class DraftCog(RankingMixin, HelpMixin, AllianceMixin, commands.GroupCog, group_
                                               **{f"{side}_choice": "timeout"}):
                     timed.append((side, fresh[f"qoda_{side}"]))
             fresh = await db.get_draft(fresh["id"])
-            start_at = None
-            if timed and "pending" not in (fresh["a_choice"], fresh["b_choice"]):
-                start_at = undo_window_start(time.time())
-                await db.update_draft(fresh["id"], qoda_start_at=start_at)
-        if not timed:
-            return
+            if not timed:
+                return
+            # X2: „Undo timeout pass“ einmal je Allianz und Draft - wer schon zurückgenommen wurde, bekommt keine Karte
+            undone = {_json_of(c["data"], {}).get("tag") for c in await db.closed_cards(fresh["id"], "qoda_undo", "undo")}
+            with_card = [(side, tag) for side, tag in timed if tag not in undone]
+            again = [tag for _side, tag in timed if tag in undone]
+            window = bool(with_card) or bool(await db.open_cards(guild.id, fresh["id"], "qoda_undo"))
+            started = False
+            if "pending" not in (fresh["a_choice"], fresh["b_choice"]):
+                now = time.time()
+                if window:
+                    start_at = fresh.get("qoda_start_at")
+                    if not start_at or start_at <= now:
+                        # Y10: ab dem geplanten Fristende (Sekunden Verzug ändern das Fenster nicht)
+                        start_at = undo_window_start(fresh.get("qoda_force_at") or now)
+                        if start_at <= now:
+                            start_at = undo_window_start(now)
+                    await db.update_draft(fresh["id"], qoda_start_at=start_at)
+                else:                                   # keine Rücknahme mehr möglich: Gebietswahl beginnt
+                    started = await db.update_draft(fresh["id"], only_if={"status": "qoda"}, status="running",
+                                                    qoda_start_at=None)
         tags = ", ".join(f"[{x}]" for _s, x in timed)
         await self.say(guild, "draft_qoda_timeout_pass", tags=tags)
-        await self._admin(guild, t("draft_log_qoda_timeout", tags=tags, season=fresh["season"]))
-        for side, tag in timed:
+        for side, _tag in timed:                        # Review R17 N4: „Extend 8 h“ dieser Seite ist vorbei
+            await self._close_side_card(guild, fresh["id"], "qoda_nocontact", side, "timeout")
+        if with_card:
+            await self._admin(guild, t("draft_log_qoda_timeout", season=fresh["season"],
+                                       tags=", ".join(f"[{x}]" for _s, x in with_card)))
+        if again:
+            await self._admin(guild, t("draft_log_qoda_timeout_again", season=fresh["season"],
+                                       tags=", ".join(f"[{x}]" for x in again)))
+        for side, tag in with_card:
             await self.open_qoda_card(guild, fresh, "qoda_undo", side, tag)
-        if start_at is None and "pending" not in (fresh["a_choice"], fresh["b_choice"]):
-            await db.cancel_reminders(kind="qoda_answer", draft_id=fresh["id"])
+        if started:
+            await self.begin_after_qoda(guild, fresh["id"])
+
+    async def _close_side_card(self, guild: discord.Guild, draft_id: int, kind: str, side: str, reason: str):
+        """Offene Qoda-Karte einer Seite schließen und ihre Knöpfe entfernen."""
+        for card in await db.open_cards(guild.id, draft_id, kind):
+            if card.get("ref") == side and await db.close_card(card["id"], reason):
+                await self._strip_card(guild, card)
 
     async def qoda_window_over(self, guild: discord.Guild, draft: dict):
         """4.2 W1: Rücknahme-Fenster vorbei - Undo-Karten schließen, Gebietswahl beginnt."""
@@ -4433,7 +4532,9 @@ class DraftCog(RankingMixin, HelpMixin, AllianceMixin, commands.GroupCog, group_
             await interaction.response.send_message(tu(interaction, "draft_click_paused"), ephemeral=True)
             return
         if not draft or draft["status"] != "qoda" or draft[f"{side}_choice"] != "pending":
-            await interaction.response.send_message(tu(interaction, "draft_qoda_done"), ephemeral=True)
+            late = bool(draft) and draft["status"] == "qoda" and draft[f"{side}_choice"] == "timeout"   # X2
+            await interaction.response.send_message(tu(interaction, "draft_qoda_deadline_passed" if late
+                                                       else "draft_qoda_done"), ephemeral=True)
             return
         if not await self.may_act(interaction.user, tag):
             await interaction.response.send_message(tu(interaction, "draft_not_yours", tag=tag), ephemeral=True)
@@ -4450,11 +4551,14 @@ class DraftCog(RankingMixin, HelpMixin, AllianceMixin, commands.GroupCog, group_
                 return
             draft = await db.get_draft(draft_id)
             if "pending" not in (draft["a_choice"], draft["b_choice"]):
-                if "timeout" in (draft["a_choice"], draft["b_choice"]):     # W1: erst nach dem Rücknahme-Fenster
-                    if not draft.get("qoda_start_at"):
+                # W1/Y10: steht noch eine „Undo timeout pass“-Karte offen, erst nach dem Rücknahme-Fenster
+                if await db.open_cards(interaction.guild.id, draft_id, "qoda_undo"):
+                    if (draft.get("qoda_start_at") or 0) <= time.time():
                         await db.update_draft(draft_id, qoda_start_at=undo_window_start(time.time()))
-                elif await db.update_draft(draft_id, only_if={"status": "qoda"}, status="running"):
+                elif await db.update_draft(draft_id, only_if={"status": "qoda"}, status="running",
+                                           qoda_start_at=None):
                     started = True
+        await self._close_side_card(interaction.guild, draft_id, "qoda_nocontact", side, "answered")   # R17 N4
         key = "draft_qoda_answer_keep" if act == "keep" else "draft_qoda_answer_pass"
         try:                          # Review R15 M1 (Opus): ein Postfehler hält die Runde nicht an
             await interaction.channel.send(t(key, tag=tag, user=interaction.user.mention),
@@ -4592,7 +4696,8 @@ class DraftCog(RankingMixin, HelpMixin, AllianceMixin, commands.GroupCog, group_
             return False
         taken = taken_by(slots)
         qoda_taken = [tid for s in slots if s["qoda"] == "A" and s["status"] == "done" for tid in picks_of(s)]
-        min_tier = int((await self.draft_values(draft))["min_tier"])
+        values = await self.draft_values(draft)
+        min_tier = int(values["min_tier"])
         options = await asyncio.to_thread(suggest.candidates, self.map, count, taken, role, qoda_taken,
                                           strict=strict, reach=reach_of(slots, slot["rank"]), min_tier=min_tier)
         if len(options) != 1:
@@ -4606,7 +4711,7 @@ class DraftCog(RankingMixin, HelpMixin, AllianceMixin, commands.GroupCog, group_
                 return False
             if not await db.update_slot(draft["id"], slot["rank"], only_if={"status": "waiting"}, status="done",
                                         picks=json.dumps(picks), picked_at=time.time(), picked_by=None, deadline=None,
-                                        qoda=role, count=count):
+                                        qoda=role, count=count, allowed=band_count(values["bands"], pos(slot))):
                 return False
             slots = await db.draft_slots(draft["id"])
         names = self.map.names(picks)
@@ -4672,7 +4777,7 @@ class DraftCog(RankingMixin, HelpMixin, AllianceMixin, commands.GroupCog, group_
             if reduced:
                 lines.append(tl(lang, "draft_turn_reduced" + ("_one" if slot["count"] == 1 else ""), count=slot["count"], rank=pos(slot)))
             least = 2 if role in ("A", "B", "solo") else 1   # Qoda A/B: Qoda bzw. Nujord + eins (3.5); solo: Qoda + T1
-            if slot["count"] > least:
+            if slot["count"] > least and not (note and note[0] == "draft_turn_deadend"):   # R17 N10: steht schon da
                 lines.append(tl(lang, "draft_turn_fewer", min=least))
             if role == "A":
                 lines.append(tl(lang, "draft_turn_qoda_a"))
@@ -4911,8 +5016,10 @@ class DraftCog(RankingMixin, HelpMixin, AllianceMixin, commands.GroupCog, group_
                                                     ephemeral=True)
                     return
                 reserve = short is None and stage1 and not slot.get("full_ok")
+                bands = (await self.draft_values(fresh_draft))["bands"]
                 await db.update_slot(draft_id, rank, status="done", picks=json.dumps(picks), picked_at=time.time(),
-                                     picked_by=interaction.user.id, deadline=None, submitted_at=None)
+                                     picked_by=interaction.user.id, deadline=None, submitted_at=None,
+                                     allowed=band_count(bands, pos(slot)))
         finally:
             await db.update_slot(draft_id, rank, submitted_at=None)
         if reserve:                                   # 2.6 T5: unklar nach 3 Minuten - Annahme unter Vorbehalt
@@ -5411,7 +5518,8 @@ class DraftCog(RankingMixin, HelpMixin, AllianceMixin, commands.GroupCog, group_
             if picks:
                 await db.update_slot(draft["id"], slot["rank"], status="done", picks=json.dumps(picks),
                                      picked_at=time.time(), picked_by=None, deadline=None, qoda="B",
-                                     count=max(fresh["count"], len(picks)), misses=slot["misses"] + 1)
+                                     count=max(fresh["count"], len(picks)), misses=slot["misses"] + 1,
+                                     allowed=max(fresh["count"], len(picks)))
                 names = self.map.names(picks)
                 await self._say_moved(guild, "draft_missed_qoda_fixed", moved, tag=slot["tag"], names=names)
                 await self._admin(guild, t("draft_log_missed_qoda_fixed", tag=slot["tag"], names=names))

@@ -396,6 +396,8 @@ T = {
                            "first, then B). Pass = you give up the claim (rule 3.4.3). The other alliances follow by "
                            "rank.",
     "draft_qoda_done": "ℹ️ This was already answered.",
+    "draft_qoda_deadline_passed": "⏰ The deadline for this Qoda answer has passed - it counts as a pass.",
+    "draft_log_qoda_timeout_again": "⏳ Season **{season}**: {tags} missed the Qoda deadline again after the undo - counted as pass, no second undo (once per alliance).",
     "draft_qoda_answer_keep": "👑 **[{tag}]** keeps the Qoda claim ({user}).",
     "draft_qoda_timeout_pass": "⏳ No Qoda answer from **{tags}** within one turn - counted as pass (rule 3.4.3).",
     "draft_qoda_extended": "⏳ Qoda answer from **{tags}**: more time until {when} ({user}).",
@@ -1002,6 +1004,7 @@ T = {
     "draft_turn_full_ok": "✅ The admins allow your full number of territories for this turn (rule 4.2 hint and "
                           "shortfall accepted). Submit and confirm your pick.",
     "draft_turn_fewer_set": "ℹ️ The admins set your number of territories for this turn to {count}.",
+    "draft_turn_full_again": "✅ Your full number of territories ({count}) is possible again - pick as usual.",
     "draft_turn_check_undone": "↩️ Your pick was taken back after the admin check - please pick again. Your remaining "
                                "time continues.",
     "draft_check_reserved": "⏳ Your pick is saved **under reservation**: it is unclear whether later alliances are "
@@ -1031,6 +1034,7 @@ T = {
     "draft_help_no_fewer": "There is no smaller set without a rule 4.2 violation - use one of the other options.",
     "draft_help_act_full": "full count accepted",
     "draft_help_act_fewer": "fewer territories ({count})",
+    "draft_help_act_full_again": "full count possible again ({count}), nothing changed",
     "draft_help_act_undo": "undo to [{tag}]",
     "draft_help_act_restart": "restart",
     "draft_log_help_called": "🆘 [{tag}] called for help ({kind}) - {user}. The selection is paused.",

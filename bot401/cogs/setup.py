@@ -262,16 +262,22 @@ class SetupCog(commands.GroupCog, group_name="setup", group_description="Set up 
         if "admin_cards" in changes and draft_cog is not None:              # Z31: Register-, Qoda-, Cache-Karte
             moved += await draft_cog.move_admin_cards(guild, *changes["admin_cards"])
         config = await db.get_config(guild.id)
-        repost = False
-        for kind, (channel_key, *_rest) in panels.PANELS.items():
-            if channel_key in changes and config.get(f"panel_{kind}"):
-                old_id = changes[channel_key][0]
-                if old_id:
-                    await db.add_cleanup(guild.id, old_id, int(config[f"panel_{kind}"]), "panel")
-                repost = True
-        if repost:
-            posted, _missing = await panels.post_panels(guild)
-            moved += len([k for k, (ck, *_r) in panels.PANELS.items() if ck in changes])
+        old_panels = {kind: (changes[channel_key][0], config[f"panel_{kind}"])
+                      for kind, (channel_key, *_rest) in panels.PANELS.items()
+                      if channel_key in changes and config.get(f"panel_{kind}")}
+        if old_panels:
+            # Review R17 M7: erst posten und speichern, dann das alte Panel in die Aufräumliste - nur, wenn es das
+            # neue wirklich gibt (sonst bleibt das alte stehen)
+            try:
+                await panels.post_panels(guild)
+            except Exception:  # noqa: BLE001
+                log.exception("Panels nach Kanalwechsel nicht gepostet")
+            config = await db.get_config(guild.id)
+            for kind, (old_channel, old_message) in old_panels.items():
+                if config.get(f"panel_{kind}") and str(config[f"panel_{kind}"]) != str(old_message):
+                    moved += 1
+                    if old_channel:
+                        await db.add_cleanup(guild.id, old_channel, int(old_message), "panel")
         await sweep_cleanup(guild)
         return moved
 

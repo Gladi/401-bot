@@ -269,14 +269,16 @@ MIGRATIONS = {                                           # neue Spalten in vorha
                     "rejected_json": "TEXT",      # 2.6 W11: zuletzt abgelehnte Wahl (Picks, wer, Revision)
                     "help_json": "TEXT",          # 2.6/2.7: gespeicherte Hilfe-Anfrage dieses Zugs
                     "full_ok": "INTEGER NOT NULL DEFAULT 0",   # 2.7 W12: Admin hat die Sperre für diesen Zug aufgehoben
-                    "deadend": "INTEGER NOT NULL DEFAULT 0"},  # 2.7: volle Zahl nur mit 4.2-Verstoß (Zug-Hinweis)
+                    "deadend": "INTEGER NOT NULL DEFAULT 0",   # 2.7: volle Zahl nur mit 4.2-Verstoß (Zug-Hinweis)
+                    "allowed": "INTEGER"},        # 4.1: Gebietszahl beim Wählen, bleibt Amend-Grenze (leer = Position)
     "draft_slot_identities": {"prev_status": "TEXT", "prev_picks": "TEXT",  # Sicherung für /draft restore (b3)
                               "action_applied_at": "REAL",                  # Trennung Erkennung vs. Ausführung (2a)
                               "merge_event_json": "TEXT",                   # gemerktes Fusions-Event bei paused (2a)
                               "present_since": "REAL",                      # „wieder da“: erste Beobachtung
                               "present_obs": "INTEGER NOT NULL DEFAULT 0",  # „wieder da“: Zahl der Beobachtungen
                               "restore_hint_at": "REAL",                    # Hinweis /draft restore schon gegeben
-                              "prev_position": "INTEGER"},                  # Paket 4: Position vor dem Wegfall (restore)
+                              "prev_position": "INTEGER",                   # Paket 4: Position vor dem Wegfall (restore)
+                              "prev_ahead": "TEXT"},        # 4.1: feste Zeilen davor beim Wegfall (JSON, restore)
     "draft_merge_choices": {"paused_left": "REAL"},     # Paket 4.3: Restzeit der 24-h-Karte während einer Pause
     "alliance_identities": {"applied_tag": "TEXT",                          # zuletzt im Bot/Sheet umgesetztes Kürzel (R50 2a)
                             "applied_name": "TEXT",                         # zuletzt im Bot/Sheet umgesetzter Name (R50 2a/2d)
@@ -776,10 +778,10 @@ SLOT_REV_FIELDS = {"tag", "count", "status", "picks", "qoda", "position"}
 PAUSE_REASONS = ("manual", "help", "unknown_check")   # bekannte Gründe; weitere kommen mit ihren Karten
 SLOT_FIELDS = {"tag", "count", "status", "picks", "qoda", "deadline", "picked_at", "picked_by", "misses",
                "turn_message_id", "remind_at", "position", "contacts", "submitted_at", "rejected_json",
-               "help_json", "full_ok", "deadend"}
+               "help_json", "full_ok", "deadend", "allowed"}
 SLOT_ID_FIELDS = {"missing_since", "missing_obs", "dissolve_alerted_at", "merge_alerted_tag",
                   "prev_status", "prev_picks", "action_applied_at", "merge_event_json", "tag", "stfc_id",
-                  "present_since", "present_obs", "restore_hint_at", "prev_position"}
+                  "present_since", "present_obs", "restore_hint_at", "prev_position", "prev_ahead"}
 MERGE_CHOICE_FIELDS = {"message_id", "status", "decided_by", "decided_at", "paused_left"}
 
 
@@ -1569,7 +1571,8 @@ def unpause_draft_sync(draft_id: int, reasons: Optional[List[str]] = None,
         else:
             qoda_remind = None if row["paused_remind"] is None else now + row["paused_remind"]
             force_at = row["qoda_force_at"] if row["paused_force"] is None else now + row["paused_force"]  # Z39
-            if row["qoda_start_at"] is not None:        # 4.2 W1 [A]: Startzeitpunkt nach der Pause neu (2-h-Regel)
+            if row["qoda_start_at"] is not None and row["qoda_start_at"] <= now:
+                # 4.2 W1/X2: der Zeitpunkt bleibt, solange er in der Zukunft liegt, sonst neu (2-h-Regel)
                 conn.execute("UPDATE drafts SET qoda_start_at = ? WHERE id = ?", (undo_window_start(now), draft_id))
         conn.execute("UPDATE drafts SET status = ?, paused_from = NULL, pause_reasons = '[]', paused_left = NULL, "
                      "paused_remind = NULL, qoda_remind_at = ?, paused_force = NULL, qoda_force_at = ? WHERE id = ?",

@@ -863,6 +863,7 @@ TR_FLOWS = {
         "draft_preview_text": "**{names}**",
         "draft_preview_title": "[{tag}] – bitte prüfen und bestätigen",
         "draft_qoda_done": "ℹ️ Das wurde schon beantwortet.",
+        "draft_qoda_deadline_passed": "⏰ Die Frist für diese Qoda-Antwort ist abgelaufen – sie zählt als Pass.",
         "draft_recheck": "⚠️ Die Lage hat sich geändert – bitte reiche erneut ein.",
         "draft_short_title": "⚠️ Nicht alle bekommen ihre volle Anzahl",
         "draft_short_warning": "Mit dieser Wahl können nicht mehr alle Allianzen nach dir ihre volle Zahl an Gebieten bekommen – mindestens eine bekommt weniger. Du kannst sie trotzdem nehmen, musst aber zweimal bestätigen.",
@@ -946,6 +947,7 @@ TR_FLOWS = {
         "draft_preview_text": "**{names}**",
         "draft_preview_title": "[{tag}] - vérifie et confirme",
         "draft_qoda_done": "ℹ️ Une réponse a déjà été donnée.",
+        "draft_qoda_deadline_passed": "⏰ Le délai pour cette réponse Qoda est dépassé - elle compte comme « pass ».",
         "draft_recheck": "⚠️ La situation a changé - merci de renvoyer.",
         "draft_short_title": "⚠️ Tout le monde n'aura pas son quota",
         "draft_short_warning": "Avec ce choix, les alliances après toi ne pourront plus toutes avoir leur quota de territoires — au moins l'une d'elles en aura moins. Tu peux quand même le prendre, mais tu dois confirmer deux fois.",
@@ -1029,6 +1031,7 @@ TR_FLOWS = {
         "draft_preview_text": "**{names}**",
         "draft_preview_title": "[{tag}] - revisa y confirma",
         "draft_qoda_done": "ℹ️ Esto ya fue respondido.",
+        "draft_qoda_deadline_passed": "⏰ El plazo para esta respuesta de Qoda ha expirado; cuenta como «pass».",
         "draft_recheck": "⚠️ La situación ha cambiado; vuelve a enviarlo.",
         "draft_short_title": "⚠️ No todos consiguen su número total",
         "draft_short_warning": "Con esta elección, las alianzas después de ti ya no podrán conseguir su número total de territorios; al menos una obtendrá menos. Aún puedes elegirlo, pero debes confirmar dos veces.",
@@ -1112,6 +1115,7 @@ TR_FLOWS = {
         "draft_preview_text": "**{names}**",
         "draft_preview_title": "[{tag}] - controlla e conferma",
         "draft_qoda_done": "ℹ️ È già stata data una risposta.",
+        "draft_qoda_deadline_passed": "⏰ Il tempo per questa risposta Qoda è scaduto: conta come «pass».",
         "draft_recheck": "⚠️ La situazione è cambiata: invia di nuovo.",
         "draft_short_title": "⚠️ Non tutti riceveranno la quota piena",
         "draft_short_warning": "Con questa scelta le alleanze dopo di te non potranno più ottenere tutte le loro territori previsti: almeno una ne riceverà meno. Puoi comunque sceglierla, ma devi confermare due volte.",
@@ -1195,6 +1199,7 @@ TR_FLOWS = {
         "draft_preview_text": "**{names}**",
         "draft_preview_title": "[{tag}] — проверь и подтверди",
         "draft_qoda_done": "ℹ️ На это уже ответили.",
+        "draft_qoda_deadline_passed": "⏰ Срок ответа по Qoda истёк — это считается как «pass».",
         "draft_recheck": "⚠️ Ситуация изменилась — пожалуйста, отправь снова.",
         "draft_short_title": "⚠️ Не все получат полное число",
         "draft_short_warning": "С этим выбором следующие альянсы уже не смогут получить своё полное число территорий — как минимум одному достанется меньше. Ты всё равно можешь взять его, но придётся подтвердить дважды.",
@@ -1377,6 +1382,7 @@ TR_MIRROR = {
         "draft_turn_full_ok": "✅ Die Admins erlauben euch für diesen Zug die volle Gebietszahl (4.2-Hinweis und "
                               "Fehlbestand angenommen). Reicht eure Wahl ein und bestätigt sie.",
         "draft_turn_fewer_set": "ℹ️ Die Admins haben eure Gebietszahl für diesen Zug auf {count} gesetzt.",
+        "draft_turn_full_again": "✅ Eure volle Gebietszahl ({count}) ist wieder möglich – wählt wie gewohnt.",
         "draft_turn_check_undone": "↩️ Eure Wahl wurde nach der Admin-Prüfung zurückgenommen - bitte neu wählen. Eure "
                                    "Restzeit läuft weiter.",
         "draft_check_reserved": "⏳ Eure Wahl ist **unter Vorbehalt** gespeichert: unklar, ob spätere Allianzen "

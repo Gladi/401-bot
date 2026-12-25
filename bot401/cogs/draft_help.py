@@ -363,8 +363,10 @@ class HelpMixin:
             return
         await interaction.response.edit_message(view=None)
         user = interaction.user.mention
+        full_again = act == "fewer" and count >= slot["count"]     # Review R17 N5: Sackgasse inzwischen überholt
         await self._admin(guild, t("draft_log_help_decided", user=user, tag=slot["tag"],
-                                   act=t(f"draft_help_act_{act}", count=count, tag=data.get("cause_tag") or "?")))
+                                   act=t("draft_help_act_full_again" if full_again else f"draft_help_act_{act}",
+                                         count=count, tag=data.get("cause_tag") or "?")))
         if act == "restart":
             await self.restart_by_admin(guild, draft)
             return
@@ -377,6 +379,9 @@ class HelpMixin:
         if act == "full":                                   # 2.7 W12 ohne passende Wahl: Sperre für diesen Zug auf
             await db.update_slot(draft["id"], slot["rank"], full_ok=1)
             note = ("draft_turn_full_ok", {})
+        elif full_again:
+            await db.update_slot(draft["id"], slot["rank"], deadend=0)
+            note = ("draft_turn_full_again", {"count": slot["count"]})
         else:
             await db.update_slot(draft["id"], slot["rank"], count=count, deadend=0)
             note = ("draft_turn_fewer_set", {"count": count})
@@ -397,8 +402,10 @@ class HelpMixin:
             if fresh is None or fresh["status"] != "active" or set(picks) & _d().taken_by(await db.draft_slots(draft_id)):
                 await self._admin(guild, t("draft_log_help_pick_gone", tag=slot["tag"]), ping=True)
                 return
+            bands = (await self.draft_values(await db.get_draft(draft_id)))["bands"]
             await db.update_slot(draft_id, slot["rank"], status="done", picks=json.dumps(picks), picked_at=time.time(),
-                                 picked_by=help_data.get("by"), deadline=None, help_json=None)
+                                 picked_by=help_data.get("by"), deadline=None, help_json=None,
+                                 allowed=_d().band_count(bands, _d().pos(fresh)))
         await db.unpause_draft(draft_id, ["help"])
         user = f"<@{help_data['by']}>" if help_data.get("by") else "–"
         await self.after_pick(guild, draft_id, fresh, picks, user, (), True)
@@ -481,14 +488,17 @@ class HelpMixin:
         data = d._json_of(card["data"], {})
         draft = await db.get_draft(card["draft_id"])
         slots = await db.draft_slots(card["draft_id"])
-        values = await self.draft_values(draft)
-        later = upcoming_turns(draft, slots, None, values.get("bands"))
-        try:
-            result = await asyncio.to_thread(self.map.can_fill_ordered, later, d.taken_by(slots),
-                                             int(values.get("min_tier", 2)), a_picks(slots), time.time() + max(0, limit))
-        except Exception:  # noqa: BLE001
-            log.exception("Hintergrundprüfung (2.6) fehlgeschlagen")
-            result = None
+        picks = list(data.get("picks") or [])
+        slot = next((s for s in slots if s["rank"] == data.get("rank")), None)
+        result: Optional[bool] = None
+        if draft is not None and slot is not None and slot["status"] == "done" and set(d.picks_of(slot)) == set(picks):
+            # Review R17 M6: wie beim Bestätigen mit Ausnahmetest - Zustand vor der Wahl, dann shortfall
+            before = [dict(s, status="active", picks="[]") if s["rank"] == slot["rank"] else s for s in slots]
+            try:
+                short = await self.shortfall(draft, before, slot["rank"], picks, max(0.0, limit))
+                result = None if short is None else not short
+            except Exception:  # noqa: BLE001
+                log.exception("Hintergrundprüfung (2.6) fehlgeschlagen")
         await self.finish_background_check(guild, card_id, result)
 
     async def finish_background_check(self, guild: discord.Guild, card_id: int, result: Optional[bool]):

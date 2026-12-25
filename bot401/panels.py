@@ -4,12 +4,15 @@
 Jeder Button hat eine feste custom_id "b401:panel:<art>"; als DynamicItem registriert findet discord.py nach einem
 Neustart den passenden Code allein über die custom_id. Die Module tragen ihre Funktion in HANDLERS ein.
 """
+import logging
+
 import discord
 
 from bot401 import db, settings as st
 from bot401.texts import multi, t
 from bot401.util import guarded
 
+log = logging.getLogger("bot401.panels")
 HANDLERS = {}
 PANELS = {
     # Art: (Kanal-Schlüssel, Titel, Text, Button, Emoji, Farbe)
@@ -101,15 +104,19 @@ async def post_panels(guild: discord.Guild):
             continue
         embed, view = panel_message(kind)
         message = None
-        if config.get(f"panel_{kind}"):
-            try:
-                message = await channel.fetch_message(int(config[f"panel_{kind}"]))
-                await message.edit(embed=embed, view=view)
-            except discord.NotFound:
-                message = None
-        if message is None:
-            message = await channel.send(embed=embed, view=view)
-            updates[f"panel_{kind}"] = str(message.id)
+        try:                                    # Review R17 M7: ein Fehler stoppt nicht die übrigen Panels
+            if config.get(f"panel_{kind}"):
+                try:
+                    message = await channel.fetch_message(int(config[f"panel_{kind}"]))
+                    await message.edit(embed=embed, view=view)
+                except discord.NotFound:
+                    message = None
+            if message is None:
+                message = await channel.send(embed=embed, view=view)
+                updates[f"panel_{kind}"] = str(message.id)
+        except discord.HTTPException:
+            log.warning("Panel %s in #%s nicht gepostet", kind, channel.name, exc_info=True)
+            continue
         posted.append(f"#{channel.name}")
     if updates:
         await db.set_config(guild.id, updates)
