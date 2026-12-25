@@ -102,7 +102,7 @@ class EmbedFitV2Tests(unittest.TestCase):
             e, _v = await vcog.card(guild, p)
             self.assertLessEqual(len(e), 5900, f"VotesCog.card len={len(e)}")
             assert_no_broken_mentions(self, e)
-            self.assertEqual(e.title, "📝 Proposal Title 401")
+            self.assertEqual(e.title, "📝 Proposal: Proposal Title 401")
             by_name = {f.name: f.value for f in e.fields}
             for opt in OPTS_5:
                 self.assertIn(opt, by_name[t("vote_f_options")])
@@ -137,7 +137,7 @@ class EmbedFitV2Tests(unittest.TestCase):
             e, _ = await vcog.vote_message(guild, v, p, result=res)
             self.assertLessEqual(len(e), 5900, f"VotesCog.vote_message(open) len={len(e)}")
             assert_no_broken_mentions(self, e)
-            self.assertEqual(e.title, "🗳️ Open Admin Poll 401")
+            self.assertEqual(e.title, "🗳️ Vote: Open Admin Poll 401")
             by_name = {f.name: f.value for f in e.fields}
             for opt in OPTS_5:
                 self.assertIn(opt, by_name[t("vote_f_result")])

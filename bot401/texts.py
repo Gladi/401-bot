@@ -1389,6 +1389,7 @@ T = {
     "vote_open_cast": "🔓 This vote is open: your choice will be shown with your name when it ends.",
     "vote_f_open_choice": "🔓 {option}",
     "vote_runoff_suffix": " (run-off)",
+    "prop_card_title": "📝 Proposal: {title}", "vote_card_title": "🗳️ Vote: {title}",
     "vote_closed": "🔒 This vote is closed.",
     "vote_key_problem": "⚠️ Votes cannot be stored right now - the admins have been told.",
     "vote_key_missing": "The vote key is missing - no vote can start or be counted. Set it up as described in the "

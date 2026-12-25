@@ -943,7 +943,7 @@ class VotesCog(commands.GroupCog, group_name="votes", group_description="Senate 
         contra = [s for s in support if s["side"] == "against" and s.get("valid", 1)]
         dropped = [s for s in support if not s.get("valid", 1)]
         options = json.loads(p["options"])
-        e = discord.Embed(title=f"📝 {plain(p['title'])}"[:256], description=self.describe(p),
+        e = discord.Embed(title=t("prop_card_title", title=plain(p["title"]))[:256], description=self.describe(p),
                           color=discord.Color.gold() if p["status"] == "discussion" else discord.Color.dark_grey())
         self.rule_fields(e, p)
         self.review_fields(e, p)
@@ -1551,7 +1551,7 @@ class VotesCog(commands.GroupCog, group_name="votes", group_description="Senate 
 
     async def vote_message(self, guild: discord.Guild, v: dict, p: dict, result: Optional[dict] = None):
         options = json.loads(v["options"])
-        title = f"🗳️ {plain(v['title'])}" + (t("vote_runoff_suffix") if v["runoff_of"] else "")
+        title = t("vote_card_title", title=plain(v["title"])) + (t("vote_runoff_suffix") if v["runoff_of"] else "")
         e = discord.Embed(title=title[:256], description=self.describe(p, 3500),
                           color=discord.Color.blurple() if result is None else discord.Color.dark_grey())
         o = self.opts(v)
@@ -2441,7 +2441,7 @@ class VotesCog(commands.GroupCog, group_name="votes", group_description="Senate 
             cancelled_v = v
             channel = self.vote_channel(guild, v, await db.get_config(guild.id))
             if channel and v["message_id"]:
-                e = discord.Embed(title=f"🗳️ {plain(v['title'])}"[:256], color=discord.Color.dark_grey(),
+                e = discord.Embed(title=t("vote_card_title", title=plain(v["title"]))[:256], color=discord.Color.dark_grey(),
                                   description=t("vote_cancelled_message", user=interaction.user.mention))
                 try:
                     await channel.get_partial_message(v["message_id"]).edit(embed=e, view=None)
