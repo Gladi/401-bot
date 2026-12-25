@@ -162,13 +162,16 @@ de stfc.pro dans {ch_territory_draft} ; la sélection commence 10 jours avant
 <ol>
 <li>Le bot mentionne ton responsable Territory. S'il n'y en a pas : l'Admiral, puis le Vice Admiral.</li>
 <li>Tu as <strong>16 heures</strong>. Au bout de 8 heures, un rappel est envoyé au responsable Territory, Admiral et Vice
-Admiral. Dépasser le délai fait descendre ton alliance d'un rang et monter l'alliance suivante.</li>
+Admiral. Dépasser le délai fait descendre ton alliance d'un rang et monter l'alliance suivante (alliances Qoda A et
+B : voir « Rotation de Qoda » plus bas).</li>
 <li>Clique sur <strong>Submit territories</strong> et saisis les noms (les petites fautes de frappe sont acceptées) ou un lien territory.lol (seule
 ta propre alliance est lue depuis le lien) - ou clique sur <strong>Suggest: community</strong> ou <strong>Suggest:
 isogenite</strong>.</li>
 <li>Le bot vérifie : le nombre, les territoires libres, tous connectés, au moins un T1, les règles de Qoda et la règle 4.2 (aucun
 territoire libre du niveau indiqué dans cette règle ou supérieur laissé isolé). Tu vois un aperçu avec la carte avant de confirmer. Si ton choix implique
-que les alliances suivantes ne peuvent plus obtenir leur quota complet, un avertissement s'affiche et tu dois confirmer deux fois.</li>
+que les alliances suivantes ne peuvent plus obtenir leur quota complet, le bot le refuse tant que la règle 4.2 indique
+1* (sauf si tous les choix possibles ont cet effet) ; avec 2*, un avertissement s'affiche et tu dois confirmer deux fois.
+Bloqué ? Clique sur <strong>Call for help</strong> - la sélection est mise en pause et les admins décident.</li>
 </ol>
 <p>S'il ne reste aucun territoire T1 libre, les alliances restantes sont automatiquement ignorées (les admins peuvent rouvrir la sélection
 avec <code>/draft undo</code> même après la fin ; <code>/draft extend</code> ne fonctionne que pendant le déroulement, pas en
@@ -198,8 +201,9 @@ les admins et le bot les appliquent. Les règles elles-mêmes : {ch_territory_ru
 <li>Le nombre de territoires par rang (2.3), le niveau de la règle 4.2 et les heures par tour (4.3) viennent des règles
 valables pour la saison et sont fixés avec le classement.</li>
 <li>Le bot vérifie chaque sélection selon les règles 2.3, 3.5 et 4.2 : au moins un T1, tous les territoires connectés.
-Si une sélection ne peut pas éviter d'isoler un territoire, elle doit être confirmée volontairement et est affichée
-publiquement.</li>
+Si le quota complet n'est possible qu'en laissant un territoire isolé, l'alliance ne peut pas le confirmer elle-même :
+elle clique sur <strong>Call for help</strong>, la sélection est mise en pause et un admin décide. Un choix accepté
+ainsi par les admins est affiché publiquement comme accepté par les admins.</li>
 <li>Si moins de territoires que le rang ne le permet sont encore possibles, le plus grand nombre possible s'applique.
 Une alliance peut en prendre moins volontairement (au moins un) après une double confirmation.</li>
 <li>Chaque sélection confirmée est affichée tout de suite. Après le dernier tour, le résultat complet avec la carte
@@ -216,6 +220,11 @@ Qoda ou passé (3.4.3). Manquer le premier choix de Qoda compte comme passer.</l
 saisons) sont sautées. Passer n'est pas détenir.</li>
 <li>Avant que les autres ne choisissent, A et B décident si elles gardent leur droit sur Qoda ou passent (3.4). Les
 admins vérifient la proposition avant le début et peuvent la modifier. État actuel et historique : {ch_qoda}.</li>
+<li><strong>A ou B manque son tour (4.4) :</strong> si A le manque, A et B échangent leurs rôles et l'ancien A descend
+d'une place - le nouvel A choisit en premier, puis l'ancien A en tant que B. Si B le manque, B descend d'une place et
+reçoit 4 heures de plus (rappel au responsable Territory, à l'Admiral et au Vice Admiral) tant qu'il peut encore
+choisir 5 ou 4 territoires. À 3, le bot attribue un ensemble fixe pour que la rotation (3.5, 3.6) fonctionne toujours :
+Aylus, Duportas, Nujord si A a pris Framtid ; Nujord, Framtid, Hrojost si A a pris Duportas.</li>
 </ul>
 </section>
 

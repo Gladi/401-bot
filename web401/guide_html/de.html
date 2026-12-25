@@ -166,14 +166,17 @@ passen.</li>
 <ol>
 <li>Der Bot pingt deine Territory-Person. Ohne sie: den Admiral, dann den Vice Admiral.</li>
 <li>Du hast <strong>16 Stunden</strong>. Nach 8 Stunden geht eine Erinnerung an die Territory-Person, den Admiral und
-den Vice Admiral. Wer die Frist verpasst, rutscht einen Rang nach unten, die nächste Allianz rückt auf.</li>
+den Vice Admiral. Wer die Frist verpasst, rutscht einen Rang nach unten, die nächste Allianz rückt auf (Qoda-Allianzen
+A und B: siehe „Qoda-Rotation“ unten).</li>
 <li>Klicke auf <strong>Submit territories</strong> und gib die Namen ein (kleine Tippfehler sind in Ordnung) oder einen
 territory.lol-Link (aus dem Link wird nur deine eigene Allianz gelesen) - oder klicke auf <strong>Suggest:
 community</strong> oder <strong>Suggest: isogenite</strong>.</li>
 <li>Der Bot prüft: die Anzahl, freie Gebiete, alle zusammenhängend, mindestens ein T1, die Qoda-Regeln und Regel 4.2
 (kein freies Gebiet ab der dort genannten Stufe bleibt isoliert zurück). Vor dem Bestätigen siehst du eine Vorschau mit der Karte. Können
-nach deiner Wahl nicht mehr alle Allianzen nach dir ihre volle Anzahl bekommen, siehst du eine Warnung und musst
-zweimal bestätigen.</li>
+nach deiner Wahl nicht mehr alle Allianzen nach dir ihre volle Anzahl bekommen, lehnt der Bot die Wahl ab, solange
+Regel 4.2 1* nennt (außer jede mögliche Wahl hätte diese Folge); bei 2* siehst du eine Warnung und musst zweimal
+bestätigen. Kommst du nicht weiter? Klicke auf <strong>Call for help</strong> - die Wahl pausiert und die Admins
+entscheiden.</li>
 </ol>
 <p>Ist kein freies T1-Gebiet mehr übrig, werden die restlichen Allianzen automatisch übersprungen (Admins können die
 Wahl mit <code>/draft undo</code> auch nach dem Ende wieder öffnen; <code>/draft extend</code> geht nur, solange die
@@ -203,8 +206,10 @@ und der Bot sie anwenden. Die Regeln selbst: {ch_territory_rules}.</p>
 postet der Bot dort die Rangliste mit einem stfc.pro-Screenshot.</li>
 <li>Gebiete je Rang (2.3), die Stufe aus Regel 4.2 und die Stunden je Zug (4.3) kommen aus den Regeln, die für die
 Saison gelten, und werden mit dem Ranking festgehalten.</li>
-<li>Der Bot prüft jede Auswahl gegen die Regeln 2.3, 3.5 und 4.2: mindestens ein T1, alle Gebiete zusammenhängend. Lässt
-sich eine Isolation nicht vermeiden, muss die Auswahl ausdrücklich bestätigt werden und wird öffentlich angezeigt.</li>
+<li>Der Bot prüft jede Auswahl gegen die Regeln 2.3, 3.5 und 4.2: mindestens ein T1, alle Gebiete zusammenhängend. Geht
+die volle Anzahl nur, wenn ein Gebiet isoliert zurückbleibt, kann die Allianz das nicht selbst bestätigen: Sie klickt auf
+<strong>Call for help</strong>, die Wahl pausiert und ein Admin entscheidet. Eine so von den Admins angenommene Wahl wird
+öffentlich als von den Admins angenommen angezeigt.</li>
 <li>Sind weniger Gebiete möglich, als der Rang erlaubt, gilt die größte mögliche Anzahl. Eine Allianz kann bewusst
 weniger nehmen (mindestens eines), wenn sie zweimal bestätigt.</li>
 <li>Jede bestätigte Auswahl erscheint sofort. Nach dem letzten Zug wird das Gesamtergebnis mit der fertigen Karte in
@@ -221,6 +226,11 @@ der beiden ist Allianz A, die andere Allianz B.</li>
 übersprungen. Abgeben ist kein Halten.</li>
 <li>Bevor jemand anderes wählt, entscheiden A und B, ob sie ihren Qoda-Anspruch behalten oder abgeben (3.4). Die Admins
 prüfen den Vorschlag vor dem Start und können ihn ändern. Aktueller Stand und Verlauf: {ch_qoda}.</li>
+<li><strong>A oder B verpasst den Zug (4.4):</strong> Verpasst A, tauschen A und B die Rollen und der bisherige A rutscht
+einen Platz ab - der neue A wählt zuerst, danach der bisherige A als B. Verpasst B, rutscht B einen Platz ab und bekommt
+4 Stunden mehr (Erinnerung an Territory-Person, Admiral und Vice Admiral), solange B noch 5 oder 4 Gebiete wählen darf.
+Bei 3 teilt der Bot einen festen Satz zu, damit die Rotation (3.5, 3.6) weiter funktioniert: Aylus, Duportas, Nujord,
+wenn A Framtid genommen hat; Nujord, Framtid, Hrojost, wenn A Duportas genommen hat.</li>
 </ul>
 </section>
 

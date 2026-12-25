@@ -161,13 +161,16 @@ screenshot in {ch_territory_draft}; the selection starts 10 days before
 <ol>
 <li>The bot pings your Territory person. Without one: the Admiral, then the Vice Admiral.</li>
 <li>You have <strong>16 hours</strong>. After 8 hours a reminder goes to the Territory person, Admiral and Vice
-Admiral. Missing the deadline moves your alliance down one rank and the next alliance up.</li>
+Admiral. Missing the deadline moves your alliance down one rank and the next alliance up (Qoda alliances A and B:
+see "Qoda rotation" below).</li>
 <li>Click <strong>Submit territories</strong> and enter the names (small typos are fine) or a territory.lol link (only
 your own alliance is read from the link) - or click <strong>Suggest: community</strong> or <strong>Suggest:
 isogenite</strong>.</li>
 <li>The bot checks: the number, free territories, all connected, at least one T1, the Qoda rules and rule 4.2 (no
 free territory of the tier named there or higher left isolated). You see a preview with the map before you confirm. If your pick means
-that not every alliance after you can still get its full number, you see a warning and have to confirm twice.</li>
+that not every alliance after you can still get its full number, the bot refuses it while rule 4.2 names 1* (unless
+every possible pick does that); with 2* you see a warning and have to confirm twice. Stuck? Click <strong>Call for
+help</strong> - the selection pauses and the admins decide.</li>
 </ol>
 <p>If no free T1 territory is left, remaining alliances are skipped automatically (admins can reopen the selection
 with <code>/draft undo</code> even after the end; <code>/draft extend</code> only works while running, not while
@@ -196,8 +199,10 @@ apply them. The rules themselves: {ch_territory_rules}.</p>
 snapshot the bot posts the ranking with a stfc.pro screenshot there.</li>
 <li>Territories per rank (2.3), the tier in rule 4.2 and the hours per turn (4.3) are taken from the rules that apply to
 the season and are fixed with the ranking.</li>
-<li>The bot checks every selection against rules 2.3, 3.5 and 4.2: at least one T1, all territories connected. If a
-selection cannot avoid leaving a territory isolated, it must be confirmed on purpose and is shown publicly.</li>
+<li>The bot checks every selection against rules 2.3, 3.5 and 4.2: at least one T1, all territories connected. If the
+full number is only possible by leaving a territory isolated, the alliance cannot confirm that itself: it clicks
+<strong>Call for help</strong>, the selection pauses and an admin decides. A pick the admins accept this way is shown
+publicly as accepted by the admins.</li>
 <li>If fewer territories than the rank allows are still possible, the largest possible number applies. An alliance can
 take fewer on purpose (at least one) after confirming twice.</li>
 <li>Each confirmed selection is shown right away. After the last turn, the overall result with the final map is posted
@@ -214,6 +219,11 @@ the two is Alliance A, the other Alliance B.</li>
 Passing is not holding.</li>
 <li>Before anyone else picks, A and B decide whether they keep their Qoda claim or pass (3.4). The admins check the
 proposal before the start and can change it. Current state and history: {ch_qoda}.</li>
+<li><strong>A or B misses its turn (4.4):</strong> if A misses, A and B swap roles and the former A moves down one
+place - the new A picks first, then the former A as B. If B misses, it moves down one place and gets 4 more hours
+(reminder to the Territory person, Admiral and Vice Admiral) as long as it may still select 5 or 4 territories. At 3
+the bot assigns a fixed set so that the rotation (3.5, 3.6) still works: Aylus, Duportas, Nujord if A took Framtid;
+Nujord, Framtid, Hrojost if A took Duportas.</li>
 </ul>
 </section>
 
