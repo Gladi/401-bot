@@ -13,7 +13,7 @@ import re
 import time
 import unicodedata
 from dataclasses import dataclass
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 import aiohttp
 
@@ -219,6 +219,26 @@ class StfcPro:
     async def players(self, alliance_id: int, max_age: float = CACHE_SECONDS,
                       stale_ok: bool = True) -> Optional[Dict[int, Player]]:
         return await self._get(f"/alliances/{alliance_id}", parse_players, max_age, stale_ok)
+
+    async def alliance_page(self, alliance_id: int) -> Tuple[str, Optional[Dict[int, Player]]]:
+        """R18-9 [N]: die eigene Seite einer Allianz, ohne Zwischenspeicher. "ok" = Seite mit Mitgliedern, "gone" = 404
+        oder eine Seite ohne Mitglieder, "unreachable" = Netz, Zeitüberschreitung oder eine andere Antwort (5xx, 429)."""
+        if self.session is None or self.session.closed:
+            self.session = aiohttp.ClientSession()
+        try:
+            async with self.session.get(BASE + f"/alliances/{int(alliance_id)}", headers={"User-Agent": USER_AGENT},
+                                        timeout=aiohttp.ClientTimeout(total=20)) as resp:
+                if resp.status == 404:
+                    return "gone", None
+                if resp.status != 200:
+                    return "unreachable", None
+                players = parse_players(await resp.text())
+        except (aiohttp.ClientError, TimeoutError):
+            return "unreachable", None
+        if players:
+            self._cache[f"/alliances/{int(alliance_id)}"] = (time.monotonic(), players)
+            return "ok", players
+        return "gone", None
 
     async def profile(self, player_id: int, max_age: float = CACHE_SECONDS,
                       stale_ok: bool = True) -> Optional[Player]:

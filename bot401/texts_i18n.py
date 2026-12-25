@@ -1368,24 +1368,27 @@ TR_MIRROR = {
                                "die Admins prüfen sie.",
         "draft_short_rejected": "❌ **{names}** würde späteren Allianzen ihre volle Gebietszahl nehmen (Regel 4.2 "
                                 "Stufe 1). Wählt weniger Gebiete oder einen anderen Satz - oder drückt **Hilfe "
-                                "anfordern**, dann entscheiden die Admins.",
+                                "anfordern**, dann helfen euch die Admins.",
         "draft_needs_help_42": "❌ Eure volle Gebietszahl geht nur mit einem Verstoß gegen Regel 4.2. Wählt weniger "
                                "Gebiete (doppelte Rückfrage) oder drückt **Hilfe anfordern** auf eurer Zugkarte - die "
-                               "Admins entscheiden.",
+                               "Admins helfen euch.",
         "draft_help_outdated": "Dieser Knopf ist veraltet - das Brett hat sich geändert. Bitte erneut einreichen.",
-        "draft_help_sent": "🆘 Die Admins sind um Hilfe gebeten. Die Gebietswahl pausiert, bis sie entscheiden.",
-        "draft_help_called": "🆘 **[{tag}]** hat die Admins um Hilfe gebeten - die Gebietswahl pausiert, bis sie "
-                             "entscheiden.",
-        "draft_help_resolved": "▶️ Die Admins haben über die Hilfe-Anfrage von **[{tag}]** entschieden - die Wahl geht "
-                               "weiter.",
+        "draft_help_sent": "🆘 Die Admins sind um Hilfe gebeten. Die Gebietswahl pausiert, solange sie euch helfen.",
+        "draft_help_called": "🆘 **[{tag}]** hat die Admins um Hilfe gebeten - die Gebietswahl pausiert, solange "
+                             "sie helfen.",
+        "draft_help_resolved": "▶️ Die Admins haben **[{tag}]** geholfen - die Wahl geht weiter.",
         "draft_help_resolved_outdated": "▶️ Die offene Hilfe-Anfrage ist überholt - die Wahl geht weiter.",
         "draft_undone_to": "↩️ Die Admins haben die Wahlen bis **[{tag}]** zurückgenommen ({tags}). **[{tag}]** wählt "
                            "neu.",
         "draft_turn_deadend": "⚠️ Eure volle Gebietszahl geht nur mit einem Verstoß gegen Regel 4.2. Wählt weniger "
-                              "Gebiete (doppelte Rückfrage) oder drückt **Hilfe anfordern** - die Admins entscheiden.",
+                              "Gebiete (doppelte Rückfrage) oder drückt **Hilfe anfordern** - die Admins helfen euch.",
         "draft_turn_full_ok": "✅ Die Admins erlauben euch für diesen Zug die volle Gebietszahl (4.2-Hinweis und "
                               "Fehlbestand angenommen). Reicht eure Wahl ein und bestätigt sie.",
         "draft_turn_fewer_set": "ℹ️ Die Admins haben eure Gebietszahl für diesen Zug auf {count} gesetzt.",
+        "draft_turn_repick": "🔁 Die Admins haben geholfen - bitte reicht eure Wahl neu ein.",
+        "draft_resume_check_failed": "⚠️ {user} Der Bot wurde neu gestartet, während er die Wahl von **[{tag}]** "
+                                     "geprüft hat - die Wahl konnte nicht gespeichert werden. Bitte reicht sie neu ein "
+                                     "(mindestens 1 Stunde bleibt).",
         "draft_turn_full_again": "✅ Eure volle Gebietszahl ({count}) ist wieder möglich – wählt wie gewohnt.",
         "draft_turn_check_undone": "↩️ Eure Wahl wurde nach der Admin-Prüfung zurückgenommen - bitte neu wählen. Eure "
                                    "Restzeit läuft weiter.",
@@ -1534,5 +1537,86 @@ TR_TERRITORY = {
         "terr_hint_only_with": "После этого {name} можно будет взять только вместе с {other}.",
     },
 }
-for _lang, _texts in list(TR_FLOWS.items()) + list(TR_MIRROR.items()) + list(TR_TERRITORY.items()):
+# R18-7 [N]: private Draft-Antworten (nur die Person sieht sie) - von Hand übersetzt (2026-12-25, ohne KI)
+TR_DRAFT_PRIVATE = {
+    "de": {
+        "draft_amend_cancel_done": "✅ Änderung abgebrochen.",
+        "draft_cancel_raced": "ℹ️ Die Gebietswahl hat sich gerade geändert - bitte prüfen und /draft cancel erneut ausführen.",
+        "draft_no_map": "⚠️ Keine Gebietsdaten - territory.lol ist nicht erreichbar und es gibt keine gespeicherte Kopie.",
+    },
+    "fr": {
+        "draft_amend_admins": "🔒 Seuls les admins peuvent annuler une modification.",
+        "draft_amend_agreed": "✅ Accord donné pour [{tag}].",
+        "draft_amend_already": "ℹ️ [{tag}] a déjà donné son accord.",
+        "draft_amend_cancel_done": "✅ Modification annulée.",
+        "draft_amend_closed": "ℹ️ Cette modification est close.",
+        "draft_amend_not_yours": "🔒 Seuls un référent Territory, l'Admiral ou le Vice Admiral d'une alliance concernée peuvent donner leur accord.",
+        "draft_cancel_raced": "ℹ️ La sélection des territoires vient de changer - vérifie-la et relance /draft cancel.",
+        "draft_check_reserved": "⏳ Ton choix est enregistré **sous réserve** : on ne sait pas encore si des alliances suivantes sont touchées, une vérification manuelle est en attente. La sélection est en pause jusqu'à la décision des admins.",
+        "draft_check_slow": "⏳ La vérification prend plus de temps, merci de patienter …",
+        "draft_check_unclear": "Le bot n'a pas encore pu terminer la vérification. Quand tu confirmes, il vérifie à nouveau pendant 3 minutes au plus - si ce n'est toujours pas clair, ton choix est accepté sous réserve et les admins le vérifient.",
+        "draft_help_outdated": "Ce bouton est périmé - la situation a changé. Merci de renvoyer ton choix.",
+        "draft_help_sent": "🆘 Les admins ont été appelés à l'aide. La sélection est en pause pendant qu'ils t'aident.",
+        "draft_needs_help_42": "❌ Ton nombre complet de territoires n'est possible qu'en enfreignant la règle 4.2. Choisis moins de territoires (le bot te demandera deux fois) ou clique sur **Call for help** sur ta carte de tour - les admins t'aident.",
+        "draft_no_map": "⚠️ Pas de données de territoires - territory.lol est injoignable et il n'y a pas de copie enregistrée.",
+        "draft_short_rejected": "❌ **{names}** priverait des alliances suivantes de leur nombre complet de territoires (règle 4.2, niveau 1). Choisis moins de territoires ou un autre ensemble - ou clique sur **Call for help** et les admins t'aident.",
+        "draft_suggest_short_hint": "⚠️ Chaque ensemble possible laisse des alliances suivantes sans leur nombre complet - cette suggestion aussi.",
+    },
+    "es": {
+        "draft_amend_admins": "🔒 Solo los admins pueden cancelar un cambio.",
+        "draft_amend_agreed": "✅ Aceptado para [{tag}].",
+        "draft_amend_already": "ℹ️ [{tag}] ya ha aceptado.",
+        "draft_amend_cancel_done": "✅ Cambio cancelado.",
+        "draft_amend_closed": "ℹ️ Este cambio está cerrado.",
+        "draft_amend_not_yours": "🔒 Solo un representante Territory, el Admiral o el Vice Admiral de una alianza afectada pueden aceptar.",
+        "draft_cancel_raced": "ℹ️ La selección de territorios acaba de cambiar; revísala y vuelve a usar /draft cancel.",
+        "draft_check_reserved": "⏳ Tu elección se ha guardado **con reserva**: aún no está claro si afecta a alianzas posteriores, falta una revisión manual. La selección queda en pausa hasta que decidan los admins.",
+        "draft_check_slow": "⏳ La comprobación tarda más, espera por favor …",
+        "draft_check_unclear": "El bot aún no ha podido terminar la comprobación. Cuando confirmes, vuelve a comprobar durante 3 minutos como máximo; si sigue sin estar claro, tu elección se acepta con reserva y los admins la revisan.",
+        "draft_help_outdated": "Este botón está desactualizado: la situación ha cambiado. Vuelve a enviar tu elección.",
+        "draft_help_sent": "🆘 Se ha pedido ayuda a los admins. La selección queda en pausa mientras te ayudan.",
+        "draft_needs_help_42": "❌ Tu número completo de territorios solo es posible incumpliendo la regla 4.2. Elige menos territorios (el bot te lo preguntará dos veces) o pulsa **Call for help** en tu tarjeta de turno; los admins te ayudan.",
+        "draft_no_map": "⚠️ No hay datos de territorios: territory.lol no responde y no hay ninguna copia guardada.",
+        "draft_short_rejected": "❌ **{names}** dejaría a alianzas posteriores sin su número completo de territorios (regla 4.2, nivel 1). Elige menos territorios u otro conjunto, o pulsa **Call for help** y los admins te ayudan.",
+        "draft_suggest_short_hint": "⚠️ Cualquier conjunto posible deja a alianzas posteriores sin su número completo; esta sugerencia también.",
+    },
+    "it": {
+        "draft_amend_admins": "🔒 Solo gli admin possono annullare una modifica.",
+        "draft_amend_agreed": "✅ Consenso dato per [{tag}].",
+        "draft_amend_already": "ℹ️ [{tag}] ha già dato il consenso.",
+        "draft_amend_cancel_done": "✅ Modifica annullata.",
+        "draft_amend_closed": "ℹ️ Questa modifica è chiusa.",
+        "draft_amend_not_yours": "🔒 Solo un referente Territory, l'Admiral o il Vice Admiral di un'alleanza coinvolta possono dare il consenso.",
+        "draft_cancel_raced": "ℹ️ La selezione dei territori è appena cambiata: controllala e usa di nuovo /draft cancel.",
+        "draft_check_reserved": "⏳ La tua scelta è salvata **con riserva**: non è ancora chiaro se riguarda le alleanze successive, manca un controllo manuale. La selezione resta in pausa finché decidono gli admin.",
+        "draft_check_slow": "⏳ Il controllo richiede più tempo, attendi …",
+        "draft_check_unclear": "Il bot non è ancora riuscito a finire il controllo. Quando confermi, controlla di nuovo per al massimo 3 minuti: se non è ancora chiaro, la tua scelta viene accettata con riserva e gli admin la controllano.",
+        "draft_help_outdated": "Questo pulsante è scaduto: la situazione è cambiata. Invia di nuovo la tua scelta.",
+        "draft_help_sent": "🆘 Gli admin sono stati chiamati in aiuto. La selezione resta in pausa mentre ti aiutano.",
+        "draft_needs_help_42": "❌ Il tuo numero completo di territori è possibile solo violando la regola 4.2. Scegli meno territori (il bot te lo chiederà due volte) o premi **Call for help** sulla tua carta del turno: gli admin ti aiutano.",
+        "draft_no_map": "⚠️ Nessun dato sui territori: territory.lol non è raggiungibile e non c'è una copia salvata.",
+        "draft_short_rejected": "❌ **{names}** lascerebbe le alleanze successive senza il loro numero completo di territori (regola 4.2, livello 1). Scegli meno territori o un altro insieme, oppure premi **Call for help** e gli admin ti aiutano.",
+        "draft_suggest_short_hint": "⚠️ Ogni insieme possibile lascia le alleanze successive senza il numero completo: anche questo suggerimento.",
+    },
+    "ru": {
+        "draft_amend_admins": "🔒 Отменить изменение могут только админы.",
+        "draft_amend_agreed": "✅ Согласие за [{tag}] принято.",
+        "draft_amend_already": "ℹ️ [{tag}] уже согласился.",
+        "draft_amend_cancel_done": "✅ Изменение отменено.",
+        "draft_amend_closed": "ℹ️ Это изменение закрыто.",
+        "draft_amend_not_yours": "🔒 Согласиться может только представитель Territory, Admiral или Vice Admiral затронутого альянса.",
+        "draft_cancel_raced": "ℹ️ Выбор территорий только что изменился — проверь его и снова выполни /draft cancel.",
+        "draft_check_reserved": "⏳ Твой выбор сохранён **с оговоркой**: пока неясно, затронет ли он следующие альянсы, ожидается ручная проверка. Выбор приостановлен, пока админы не решат.",
+        "draft_check_slow": "⏳ Проверка занимает больше времени, подожди …",
+        "draft_check_unclear": "Бот ещё не успел закончить проверку. Когда ты подтвердишь, он проверит снова — максимум 3 минуты. Если и тогда будет неясно, твой выбор примут с оговоркой, и его проверят админы.",
+        "draft_help_outdated": "Эта кнопка устарела — ситуация изменилась. Пожалуйста, отправь выбор снова.",
+        "draft_help_sent": "🆘 Админов попросили о помощи. Выбор приостановлен, пока они тебе помогают.",
+        "draft_needs_help_42": "❌ Полное число территорий возможно только с нарушением правила 4.2. Выбери меньше территорий (бот дважды переспросит) или нажми **Call for help** на карточке хода — админы тебе помогут.",
+        "draft_no_map": "⚠️ Нет данных о территориях — territory.lol недоступен, и сохранённой копии нет.",
+        "draft_short_rejected": "❌ **{names}** оставит следующие альянсы без полного числа территорий (правило 4.2, уровень 1). Выбери меньше территорий или другой набор — или нажми **Call for help**, и админы тебе помогут.",
+        "draft_suggest_short_hint": "⚠️ Любой возможный набор оставляет следующие альянсы без полного числа — это предложение тоже.",
+    },
+}
+for _lang, _texts in list(TR_FLOWS.items()) + list(TR_MIRROR.items()) + list(TR_TERRITORY.items()) + \
+        list(TR_DRAFT_PRIVATE.items()):
     TR[_lang].update(_texts)

@@ -84,12 +84,13 @@ class HelpButton(discord.ui.DynamicItem[discord.ui.Button],
 
 
 class HelpCardButton(discord.ui.DynamicItem[discord.ui.Button],
-                     template=r"b401:card:help:(?P<act>full|fewer|undo|restart):(?P<cid>\d+)"):
+                     template=r"b401:card:help:(?P<act>full|fewer|undo|restart|repick):(?P<cid>\d+)"):
     """Admin-Karte nach „Call for help“ (2.6 V1/W11, 2.7 W12)."""
 
     def __init__(self, act: str, card_id: int, label: str = ""):
         style = {"full": discord.ButtonStyle.danger, "fewer": discord.ButtonStyle.primary,
-                 "undo": discord.ButtonStyle.secondary, "restart": discord.ButtonStyle.danger}[act]
+                 "undo": discord.ButtonStyle.secondary, "restart": discord.ButtonStyle.danger,
+                 "repick": discord.ButtonStyle.success}[act]
         super().__init__(discord.ui.Button(label=(label or act)[:80], style=style,
                                            custom_id=f"b401:card:help:{act}:{card_id}"))
         self.act, self.card_id = act, card_id
@@ -222,6 +223,14 @@ class HelpMixin:
         except Exception:  # noqa: BLE001 - nur Hinweis-Grundlage, NULL = unbekannt
             log.exception("Neuberechnung (2.7) fehlgeschlagen")
 
+    def _spawn(self, coro):
+        """Hintergrund-Aufgabe mit Referenz (sonst kann der Garbage Collector sie beenden)."""
+        bg = self.__dict__.setdefault("_bg", set())
+        task = asyncio.ensure_future(coro)
+        bg.add(task)
+        task.add_done_callback(bg.discard)
+        return task
+
     def spawn_feasible(self, draft_id: int):
         bg = self.__dict__.setdefault("_bg", set())     # Tests bauen die Cog teils ohne __init__
         task = asyncio.ensure_future(self.record_feasible(draft_id))
@@ -317,6 +326,7 @@ class HelpMixin:
             if data.get("stage1") and data.get("picks"):
                 view.add_item(HelpCardButton("full", card["id"], t("draft_help_btn_full_s")))
             view.add_item(HelpCardButton("fewer", card["id"], t("draft_help_btn_fewer")))
+        view.add_item(HelpCardButton("repick", card["id"], t("draft_help_btn_repick", tag=tag)))   # R18-11 [N]
         if cause:
             view.add_item(HelpCardButton("undo", card["id"], t("draft_help_btn_undo", tag=cause)))
         elif kind == "d":
@@ -376,7 +386,10 @@ class HelpMixin:
         if act == "full" and help_data.get("picks") and same_board:
             await self.accept_stored_pick(guild, draft["id"], slot, help_data)
             return
-        if act == "full":                                   # 2.7 W12 ohne passende Wahl: Sperre für diesen Zug auf
+        if act == "repick":                                 # R18-11 [N]: Admins haben geholfen, die Allianz wählt neu
+            await db.update_slot(draft["id"], slot["rank"], help_json=None, rejected_json=None)
+            note = ("draft_turn_repick", {})
+        elif act == "full":                                 # 2.7 W12 ohne passende Wahl: Sperre für diesen Zug auf
             await db.update_slot(draft["id"], slot["rank"], full_ok=1)
             note = ("draft_turn_full_ok", {})
         elif full_again:

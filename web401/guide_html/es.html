@@ -170,7 +170,8 @@ isogenite</strong>.</li>
 territorio libre del nivel indicado en esa regla o superior queda aislado). Verás una vista previa con el mapa antes de confirmar. Si tu elección hace
 que alguna alianza posterior no pueda obtener su número completo, el bot la rechaza mientras la regla 4.2 indique 1*
 (salvo que todas las elecciones posibles tengan ese efecto); con 2* verás un aviso y tendrás que confirmar dos veces.
-¿Atascado? Pulsa <strong>Call for help</strong>: la selección se pausa y deciden los admins.</li>
+¿Atascado? Pulsa <strong>Call for help</strong>: la selección se pausa y los admins te ayudan (por ejemplo con menos territorios o dejándote
+elegir de nuevo).</li>
 </ol>
 <p>Si no quedan territorios T1 libres, las alianzas restantes se saltan automáticamente (los admins pueden reabrir la selección
 con <code>/draft undo</code> incluso tras terminar; <code>/draft extend</code> solo funciona mientras está en curso, no cuando
@@ -200,10 +201,14 @@ En la fecha de la captura, el bot publica allí la clasificación con una captur
 para la temporada y se fijan con la clasificación.</li>
 <li>El bot comprueba cada selección según las reglas 2.3, 3.5 y 4.2: al menos un T1, todos los territorios conectados.
 Si el número completo solo es posible dejando un territorio aislado, la alianza no puede confirmarlo por sí misma:
-pulsa <strong>Call for help</strong>, la selección se pausa y decide un admin. Una elección aceptada así por los admins
+pulsa <strong>Call for help</strong>, la selección se pausa y un admin ayuda. Una elección aceptada así por los admins
 se muestra en público como aceptada por los admins.</li>
 <li>Si ya solo son posibles menos territorios de los que permite el rango, se aplica el mayor número posible. Una
-alianza puede tomar menos a propósito (al menos uno) tras confirmar dos veces.</li>
+alianza puede tomar menos a propósito (al menos uno) tras confirmar dos veces. Los admins leen los números de la
+regla 2.3 como un máximo («hasta»).</li>
+<li>Si una alianza de Qoda desaparece durante la selección, los admins pueden consultar al Senado en una votación
+corta (24 o 48 horas). No es una votación sobre un cambio de reglas, así que los límites de la regla 1.2 (21 días, 72
+horas) no se aplican: los admins se apoyan en la regla 1.4 (circunstancias especiales).</li>
 <li>Cada selección confirmada se muestra al momento. Tras el último turno, el resultado completo con el mapa final se
 publica en {ch_final}. Los cambios acordados después los introducen los admins.</li>
 </ul>
@@ -218,6 +223,9 @@ como si pasaron (3.4.3). Perder la primera elección de Qoda cuenta como pasar.<
 salta. Pasar no es tener.</li>
 <li>Antes de que elija nadie más, A y B deciden si mantienen su derecho a Qoda o pasan (3.4). Los admins revisan la
 propuesta antes del inicio y pueden cambiarla. Estado actual e historial: {ch_qoda}.</li>
+<li><strong>Solo una mantiene su derecho (3.4.1):</strong> si A o B pasa, la otra elige primero y su elección debe
+incluir Qoda; los admins leen «first pick for Qoda» como tomar Qoda con esa elección. Las reglas 3.5 y 3.6 dejan de
+aplicarse (3.4.4).</li>
 <li><strong>A o B se pierde su turno (4.4):</strong> si A se lo pierde, A y B intercambian los papeles y el antiguo A
 baja un puesto: el nuevo A elige primero y después el antiguo A como B. Si el nuevo A también se lo pierde, los papeles vuelven a intercambiarse, de nuevo con cada fallo; los admins reciben un aviso cada vez. Si B se lo pierde, baja un puesto y recibe
 4 horas más (recordatorio al encargado de Territory, Admiral y Vice Admiral) mientras aún pueda elegir 5 o 4

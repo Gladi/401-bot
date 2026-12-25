@@ -170,7 +170,8 @@ isogenite</strong>.</li>
 free territory of the tier named there or higher left isolated). You see a preview with the map before you confirm. If your pick means
 that not every alliance after you can still get its full number, the bot refuses it while rule 4.2 names 1* (unless
 every possible pick does that); with 2* you see a warning and have to confirm twice. Stuck? Click <strong>Call for
-help</strong> - the selection pauses and the admins decide.</li>
+help</strong> - the selection pauses and the admins help you (for example with fewer territories or by letting you
+pick again).</li>
 </ol>
 <p>If no free T1 territory is left, remaining alliances are skipped automatically (admins can reopen the selection
 with <code>/draft undo</code> even after the end; <code>/draft extend</code> only works while running, not while
@@ -201,10 +202,14 @@ snapshot the bot posts the ranking with a stfc.pro screenshot there.</li>
 the season and are fixed with the ranking.</li>
 <li>The bot checks every selection against rules 2.3, 3.5 and 4.2: at least one T1, all territories connected. If the
 full number is only possible by leaving a territory isolated, the alliance cannot confirm that itself: it clicks
-<strong>Call for help</strong>, the selection pauses and an admin decides. A pick the admins accept this way is shown
+<strong>Call for help</strong>, the selection pauses and an admin helps. A pick the admins accept this way is shown
 publicly as accepted by the admins.</li>
 <li>If fewer territories than the rank allows are still possible, the largest possible number applies. An alliance can
-take fewer on purpose (at least one) after confirming twice.</li>
+take fewer on purpose (at least one) after confirming twice. The admins read the numbers in rule 2.3 as a
+maximum (&quot;up to&quot;).</li>
+<li>If a Qoda alliance drops out during the selection, the admins can ask the Senate in a short vote (24 or 48
+hours). That is not a vote on a rule change, so the limits of rule 1.2 (21 days, 72 hours) do not apply - the admins
+rely on rule 1.4 (special circumstances).</li>
 <li>Each confirmed selection is shown right away. After the last turn, the overall result with the final map is posted
 in {ch_final}. Changes agreed afterwards are entered by the admins.</li>
 </ul>
@@ -219,6 +224,9 @@ the two is Alliance A, the other Alliance B.</li>
 Passing is not holding.</li>
 <li>Before anyone else picks, A and B decide whether they keep their Qoda claim or pass (3.4). The admins check the
 proposal before the start and can change it. Current state and history: {ch_qoda}.</li>
+<li><strong>Only one keeps its claim (3.4.1):</strong> if A or B passes, the other one picks first and its pick must
+include Qoda - the admins read &quot;first pick for Qoda&quot; as taking Qoda with that pick. Rules 3.5 and 3.6 then no
+longer apply (3.4.4).</li>
 <li><strong>A or B misses its turn (4.4):</strong> if A misses, A and B swap roles and the former A moves down one
 place - the new A picks first, then the former A as B. If the new A misses too, the roles swap back - again with every further miss; the admins are notified each time. If B misses, it moves down one place and gets 4 more hours
 (reminder to the Territory person, Admiral and Vice Admiral) as long as it may still select 5 or 4 territories. At 3

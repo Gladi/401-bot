@@ -80,6 +80,8 @@ class RecheckMissingTests(unittest.TestCase):
         c.start_lock = asyncio.Lock()
         c.launching = set()
         c._admin.reset_mock()
+        c.bot.get_cog("RenameCog").pro.alliance_page = AsyncMock(return_value=("gone", None))   # R18-9: Einzelseite
+        c.post_registered_card = AsyncMock()
         return c, rid, did
 
     def test_a_first_time_missing_alliance_is_checked_again_before_it_is_left_out(self):
@@ -92,7 +94,12 @@ class RecheckMissingTests(unittest.TestCase):
         self.assertEqual(db.draft_slots_sync(did), [])
         self.assertIn("[A3] not found", c._admin.await_args.args[1])
         c.kickoff.assert_not_awaited()
-        # 30 Min später fehlt A3 wieder: jetzt fällt A3 weg, Start läuft
+        # 30 Min später fehlt A3 wieder: R18-9 - Admin-Karte „Drop/Keep“, der Start wartet; nach „Drop“ fällt A3 weg
+        asyncio.run(c.launch(MagicMock(id=11301), db.get_draft_sync(did)))
+        self.assertEqual(db.get_draft_sync(did)["status"], "scheduled")
+        self.assertEqual(len(db.open_cards_sync(11301, did, "start_missing")), 1)
+        c.kickoff.assert_not_awaited()
+        db.set_start_missing_choice_sync(rid, "A3", "drop")
         asyncio.run(c.launch(MagicMock(id=11301), db.get_draft_sync(did)))
         tags = [s["tag"] for s in db.draft_slots_sync(did)]
         self.assertNotIn("A3", tags)
@@ -102,6 +109,10 @@ class RecheckMissingTests(unittest.TestCase):
         c, rid, did = self.scheduled(11302)
         db.update_ranking_sync(rid, monitor_seen=json.dumps(["gone:A3"]))
         c.bot.get_cog("RenameCog").pro.alliances = AsyncMock(return_value=live(skip={3}))
+        asyncio.run(c.launch(MagicMock(id=11302), db.get_draft_sync(did)))
+        # R18-9: keine zweite 30-Min-Prüfung, aber die Admins bestätigen den Wegfall (Karte)
+        self.assertEqual(len(db.open_cards_sync(11302, did, "start_missing")), 1)
+        db.set_start_missing_choice_sync(rid, "A3", "drop")
         asyncio.run(c.launch(MagicMock(id=11302), db.get_draft_sync(did)))
         self.assertNotIn("A3", [s["tag"] for s in db.draft_slots_sync(did)])
         c.kickoff.assert_awaited_once()

@@ -14,7 +14,7 @@ import json
 import os
 import sqlite3
 import time
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, Iterable, List, Optional, Tuple
 
 DB_FILE = os.environ.get("BOT401_DB_FILE") or ("/app/data/bot401.db" if os.path.isdir("/app/data") else "bot401.db")
 
@@ -235,7 +235,10 @@ MIGRATIONS = {                                           # neue Spalten in vorha
                  "merge_keep": "TEXT NOT NULL DEFAULT '[]'",        # U9: stfc-IDs, die trotz Fusion bleiben
                  "merge_new_choice": "TEXT NOT NULL DEFAULT '{}'",   # F12: Ziel-ID -> z | drop (Admin-Karte)
                  "qoda_unchecked": "INTEGER NOT NULL DEFAULT 0",     # P2: Vorschlag ohne lesbare Qoda History
-                 "public_message_id": "INTEGER"},      # Rangliste im Territory-Kanal (bleibt bis zum nächsten Einfrieren)
+                 "public_message_id": "INTEGER",       # Rangliste im Territory-Kanal (bleibt bis zum nächsten Einfrieren)
+                 "start_keep": "TEXT NOT NULL DEFAULT '[]'",        # R18-9: Kürzel, die beim Start trotz Fehlen bleiben
+                 "start_missing": "TEXT NOT NULL DEFAULT '{}'",     # R18-9: Kürzel -> drop | keep (Admin-Karte)
+                 "start_unreach_at": "REAL"},          # R18-9: seit wann eine Allianzseite beim Start nicht antwortet
     "members": {"missing_since": "REAL", "verified_by": "INTEGER",
                 "pronouns": "TEXT"},                                # she/her, he/him, they/them, any (To-do 4)
     "verifications": {"kind": "TEXT NOT NULL DEFAULT 'verify'",       # verify / name (manuelle Prüfung)
@@ -269,6 +272,7 @@ MIGRATIONS = {                                           # neue Spalten in vorha
                     "position": "INTEGER",        # Paket 4: wirksamer Rang (leer = rank); rank bleibt die feste Zeile
                     "contacts": "TEXT",           # 4.3 V2: Ansprechpartner beider Quellen, bis Z verifiziert ist
                     "submitted_at": "REAL",       # 2.6: „Confirm“ geklickt, Prüfung läuft (missed() wartet)
+                    "submitted_json": "TEXT",     # R18-8: eingereichte Wahl, damit ein Neustart die Prüfung fortsetzt
                     "rejected_json": "TEXT",      # 2.6 W11: zuletzt abgelehnte Wahl (Picks, wer, Revision)
                     "help_json": "TEXT",          # 2.6/2.7: gespeicherte Hilfe-Anfrage dieses Zugs
                     "full_ok": "INTEGER NOT NULL DEFAULT 0",   # 2.7 W12: Admin hat die Sperre für diesen Zug aufgehoben
@@ -282,7 +286,8 @@ MIGRATIONS = {                                           # neue Spalten in vorha
                               "present_obs": "INTEGER NOT NULL DEFAULT 0",  # „wieder da“: Zahl der Beobachtungen
                               "restore_hint_at": "REAL",                    # Hinweis /draft restore schon gegeben
                               "prev_position": "INTEGER",                   # Paket 4: Position vor dem Wegfall (restore)
-                              "prev_ahead": "TEXT"},        # 4.1: feste Zeilen davor beim Wegfall (JSON, restore)
+                              "prev_ahead": "TEXT",         # 4.1: feste Zeilen davor beim Wegfall (JSON, restore)
+                              "shrink_alerted_at": "REAL"},  # R18-10: Schwund > 30 % ohne Fusion gemeldet (Karte)
     "draft_merge_choices": {"paused_left": "REAL",      # Paket 4.3: Restzeit der 24-h-Karte während einer Pause
                             "qoda": "INTEGER NOT NULL DEFAULT 0"},   # R17-1b: A geht in B auf, beide gewählt
     "alliance_identities": {"applied_tag": "TEXT",                          # zuletzt im Bot/Sheet umgesetztes Kürzel (R50 2a)
@@ -799,11 +804,12 @@ DRAFT_REV_FIELDS = {"status", "qoda_a", "qoda_b", "a_choice", "b_choice"}
 SLOT_REV_FIELDS = {"tag", "count", "status", "picks", "qoda", "position"}
 PAUSE_REASONS = ("manual", "help", "unknown_check")   # bekannte Gründe; weitere kommen mit ihren Karten
 SLOT_FIELDS = {"tag", "count", "status", "picks", "qoda", "deadline", "picked_at", "picked_by", "misses",
-               "turn_message_id", "remind_at", "position", "contacts", "submitted_at", "rejected_json",
+               "turn_message_id", "remind_at", "position", "contacts", "submitted_at", "submitted_json", "rejected_json",
                "help_json", "full_ok", "deadend", "allowed", "resume_left"}
 SLOT_ID_FIELDS = {"missing_since", "missing_obs", "dissolve_alerted_at", "merge_alerted_tag",
                   "prev_status", "prev_picks", "action_applied_at", "merge_event_json", "tag", "stfc_id",
-                  "present_since", "present_obs", "restore_hint_at", "prev_position", "prev_ahead"}
+                  "present_since", "present_obs", "restore_hint_at", "prev_position", "prev_ahead",
+                  "shrink_alerted_at"}
 MERGE_CHOICE_FIELDS = {"message_id", "status", "decided_by", "decided_at", "paused_left", "qoda"}
 
 
@@ -1562,6 +1568,16 @@ def pause_draft_sync(draft_id: int, reason: str, now: Optional[float] = None) ->
         return "paused"
 
 
+MIN_RESUME_LEFT = 3600.0      # R18-6 [N]: lief die Frist bei der Pause noch, danach mindestens 1 h
+
+
+def resume_left(left: float) -> float:
+    """Restzeit nach dem Fortsetzen: war die Frist bei der Pause schon vorbei (0, Z54), bleibt es dabei; sonst
+    mindestens MIN_RESUME_LEFT."""
+    left = float(left or 0)
+    return left if left <= 0 else max(left, MIN_RESUME_LEFT)
+
+
 def unpause_draft_sync(draft_id: int, reasons: Optional[List[str]] = None,
                        now: Optional[float] = None) -> Optional[dict]:
     """Stufe 2: Pausengründe entfernen (None = alle). Erst bei leerer Menge geht es zurück nach paused_from (Frist und
@@ -1587,7 +1603,7 @@ def unpause_draft_sync(draft_id: int, reasons: Optional[List[str]] = None,
                                 (draft_id,)).fetchone()
             if slot is not None and row["paused_left"] is not None:
                 conn.execute("UPDATE draft_slots SET deadline = ? WHERE draft_id = ? AND rank = ?",
-                             (now + row["paused_left"], draft_id, slot[0]))
+                             (now + resume_left(row["paused_left"]), draft_id, slot[0]))
             if slot is not None and row["paused_remind"] is not None:     # Erinnerung läuft weiter, wo sie stand
                 conn.execute("UPDATE draft_slots SET remind_at = ? WHERE draft_id = ? AND rank = ?",
                              (now + row["paused_remind"], draft_id, slot[0]))
@@ -1595,7 +1611,7 @@ def unpause_draft_sync(draft_id: int, reasons: Optional[List[str]] = None,
             force_at = row["qoda_force_at"]
         else:
             qoda_remind = None if row["paused_remind"] is None else now + row["paused_remind"]
-            force_at = row["qoda_force_at"] if row["paused_force"] is None else now + row["paused_force"]  # Z39
+            force_at = row["qoda_force_at"] if row["paused_force"] is None else now + resume_left(row["paused_force"])
             if row["qoda_start_at"] is not None and row["qoda_start_at"] <= now:
                 # 4.2 W1/X2: der Zeitpunkt bleibt, solange er in der Zukunft liegt, sonst neu (2-h-Regel)
                 conn.execute("UPDATE drafts SET qoda_start_at = ? WHERE id = ?", (undo_window_start(now), draft_id))
@@ -2682,7 +2698,7 @@ RANKING_FIELDS = {"season", "season_start", "ranking_at", "draft_at", "status", 
                   "qoda_by", "excluded", "delayed_since", "delay_pinged_at", "card_message_id", "monitor_at",
                   "monitor_pre", "monitor_seen", "cache_offer_id", "cache_offered_at", "qoda_wait_until",
                   "cache_waited_at", "draft_planned_at", "merge_keep", "merge_new_choice", "qoda_unchecked",
-                  "public_message_id"}
+                  "public_message_id", "start_keep", "start_missing", "start_unreach_at"}
 RANKING_OPEN = ("planned", "frozen")
 
 
@@ -2718,6 +2734,49 @@ def set_merge_new_choice_sync(ranking_id: int, target_id, value: str, only_unset
 
 
 set_merge_new_choice = _async(set_merge_new_choice_sync)
+
+
+def set_start_missing_choice_sync(ranking_id: int, tag: str, value: str, only_unset: bool = False) -> bool:
+    """R18-9 [N]: Admin-Entscheidung „Drop/Keep [TAG]“ für eine beim Start fehlende Allianz atomar speichern; „keep“
+    trägt das Kürzel auch in start_keep ein (der Start lässt es dann im Ranking). only_unset: nur, wenn für das Kürzel
+    noch nichts entschieden ist (Vorgabe nach Fristablauf). -> True = gesetzt."""
+    with _conn() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute("SELECT start_missing, start_keep FROM rankings WHERE id = ?", (ranking_id,)).fetchone()
+        if row is None:
+            return False
+        choice, keep = _json_load(row[0], {}), _json_load(row[1], [])
+        if only_unset and tag in choice:
+            return False
+        choice[tag] = value
+        keep = [x for x in keep if x != tag] + ([tag] if value == "keep" else [])
+        conn.execute("UPDATE rankings SET start_missing = ?, start_keep = ? WHERE id = ?",
+                     (json.dumps(choice), json.dumps(keep), ranking_id))
+        return True
+
+
+def add_start_keep_sync(ranking_id: int, tags: Iterable[str]) -> None:
+    """R18-9: Allianzen, deren eigene Seite beim Start gefunden wurde, bleiben im Ranking (atomar ergänzt)."""
+    with _conn() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute("SELECT start_keep FROM rankings WHERE id = ?", (ranking_id,)).fetchone()
+        if row is None:
+            return
+        keep = _json_load(row[0], [])
+        keep += [x for x in tags if x not in keep]
+        conn.execute("UPDATE rankings SET start_keep = ? WHERE id = ?", (json.dumps(keep), ranking_id))
+
+
+def _json_load(text, default):
+    try:
+        value = json.loads(text) if text else default
+    except (TypeError, ValueError):
+        return default
+    return value if isinstance(value, type(default)) else default
+
+
+set_start_missing_choice = _async(set_start_missing_choice_sync)
+add_start_keep = _async(add_start_keep_sync)
 
 
 def get_ranking_sync(ranking_id: int) -> Optional[dict]:

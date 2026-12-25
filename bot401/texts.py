@@ -942,6 +942,34 @@ T = {
     "rank_btn_merge_new_z": "[{target}] gets the higher place", "rank_btn_merge_new_drop": "Drop both",
     "rank_merge_new_what_z": "[{target}] gets the higher place", "rank_merge_new_what_drop": "{sources} leave the ranking",
     "rank_log_merge_new_choice": "🔀 {user} decided for season **{season}**: {what}.",
+    "draft_shrink_t": "Alliance [{tag}] Shrank - Merge?",
+    "draft_shrink_card": "⚠️ Draft monitor: **[{tag}]** (start rank {rank}) has only **{now}** players now, {pct}% less "
+                         "than its start base of {base}. No merge was detected (less than 60% of its start members in "
+                         "one other alliance). Nothing was changed. If it merged, choose the alliance it merged into - "
+                         "the bot then handles it like a detected merge.",
+    "draft_shrink_cands": "Start members now in: {cands}.",
+    "draft_shrink_no_cands": "None of its start members are in another draft alliance.",
+    "draft_shrink_btn_merge": "Merged into [{tag}]", "draft_shrink_btn_keep": "No merge - keep [{tag}]",
+    "draft_log_shrink_keep": "🧭 {user}: no merge for [{tag}] - it keeps its place.",
+    "draft_log_shrink_merge": "🔀 {user}: [{src}] merged into [{dst}] (admin decision) - handled like a detected merge.",
+    "rank_start_missing_t": "Alliance Missing at the Start - Decide",
+    "rank_start_missing_card": "⚠️ Season **{season}**: these alliances are missing on stfc.pro at the start, also on "
+                               "their own alliance page and 30 minutes later. stfc.pro can be wrong, so the bot does "
+                               "not drop them on its own. Please decide for each:\n• **Drop** - the alliance leaves "
+                               "the ranking and the reserve moves up.\n• **Keep** - it keeps its place.\nThe territory "
+                               "selection starts as soon as all are decided. Without an answer by {until} the "
+                               "undecided ones are dropped.",
+    "rank_btn_start_drop": "Drop [{tag}]", "rank_btn_start_keep": "Keep [{tag}]",
+    "rank_start_what_drop": "drop it", "rank_start_what_keep": "keep it in the ranking",
+    "rank_log_start_missing_choice": "🧭 {user} decided for season **{season}**: [{tag}] - {what}.",
+    "rank_log_start_missing_wait": "⏸️ The territory selection of season **{season}** waits for your decision on "
+                                   "missing alliances: {tags} (card above, until {until}).",
+    "rank_log_start_missing_timeout": "🧭 No answer on the missing alliances of season **{season}** - left out: "
+                                      "{tags}.",
+    "rank_log_start_page_found": "✅ Season **{season}**: {tags} were missing in the alliance list of stfc.pro, but "
+                                 "their own alliance page still shows members - they keep their place.",
+    "rank_log_start_page_unreachable": "⏳ Season **{season}**: the alliance page of {tags} on stfc.pro does not "
+                                       "answer - the start tries again at {when}.",
     "rank_log_merge_new_wait": "⏸️ The territory selection of season **{season}** waits for the decision on a merge "
                                "into a new alliance (card above, until {until}).",
     "rank_log_merge_new_timeout": "🔀 No answer on the merge of {sources} into [{target}] (season **{season}**) - "
@@ -998,22 +1026,25 @@ T = {
                            "admins check it.",
     "draft_short_rejected": "❌ **{names}** would leave later alliances without their full number of territories "
                             "(rule 4.2 level 1). Pick fewer territories or a different set - or press **Call for "
-                            "help** and the admins decide.",
+                            "help** and the admins help you.",
     "draft_needs_help_42": "❌ Your full number of territories is only possible with a rule 4.2 violation. Pick fewer "
                            "territories (you will be asked twice) or press **Call for help** on your turn card - the "
-                           "admins decide.",
+                           "admins help you.",
     "draft_help_outdated": "This button is outdated - the board has changed. Please submit again.",
-    "draft_help_sent": "🆘 The admins have been asked for help. The selection is paused until they decide.",
-    "draft_help_called": "🆘 **[{tag}]** asked the admins for help - the territory selection is paused until they "
-                         "decide.",
-    "draft_help_resolved": "▶️ The admins decided on the help request of **[{tag}]** - the selection continues.",
+    "draft_help_sent": "🆘 The admins have been asked for help. The selection is paused while they help you.",
+    "draft_help_called": "🆘 **[{tag}]** asked the admins for help - the territory selection is paused while "
+                         "they help.",
+    "draft_help_resolved": "▶️ The admins have helped **[{tag}]** - the selection continues.",
     "draft_help_resolved_outdated": "▶️ The open help request is outdated - the selection continues.",
     "draft_undone_to": "↩️ The admins took back the picks up to **[{tag}]** ({tags}). **[{tag}]** picks again.",
     "draft_turn_deadend": "⚠️ Your full number of territories is only possible with a rule 4.2 violation. Either pick "
-                          "fewer territories (you will be asked twice) or press **Call for help** - the admins decide.",
+                          "fewer territories (you will be asked twice) or press **Call for help** - the admins help you.",
     "draft_turn_full_ok": "✅ The admins allow your full number of territories for this turn (rule 4.2 hint and "
                           "shortfall accepted). Submit and confirm your pick.",
     "draft_turn_fewer_set": "ℹ️ The admins set your number of territories for this turn to {count}.",
+    "draft_turn_repick": "🔁 The admins have helped - please submit your pick again.",
+    "draft_resume_check_failed": "⚠️ {user} The bot restarted while it was checking the pick of **[{tag}]** - the pick "
+                                 "could not be saved. Please submit it again (at least 1 hour is left).",
     "draft_turn_full_again": "✅ Your full number of territories ({count}) is possible again - pick as usual.",
     "draft_turn_check_undone": "↩️ Your pick was taken back after the admin check - please pick again. Your remaining "
                                "time continues.",
@@ -1041,12 +1072,15 @@ T = {
     "draft_help_btn_fewer_d": "Fewer territories (5.1.5)",
     "draft_help_btn_undo": "Undo to [{tag}]",
     "draft_help_btn_restart": "Restart draft",
+    "draft_help_btn_repick": "Repick - [{tag}] picks again",
     "draft_help_no_fewer": "There is no smaller set without a rule 4.2 violation - use one of the other options.",
     "draft_help_act_full": "full count accepted",
     "draft_help_act_fewer": "fewer territories ({count})",
     "draft_help_act_full_again": "full count possible again ({count}), nothing changed",
     "draft_help_act_undo": "undo to [{tag}]",
     "draft_help_act_restart": "restart",
+    "draft_help_act_repick": "repick (the alliance picks again)",
+    "draft_log_resume_check": "🔁 [{tag}]: pick check continued after a bot restart - result: {result}. {detail}",
     "draft_log_help_called": "🆘 [{tag}] called for help ({kind}) - {user}. The selection is paused.",
     "draft_log_help_decided": "🆘 Help request [{tag}]: {act} - {user}.",
     "draft_log_help_pick_gone": "⚠️ Help request [{tag}]: the stored pick is no longer possible - please decide again "

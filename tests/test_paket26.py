@@ -251,7 +251,8 @@ class ReserveTests(unittest.TestCase):
         asyncio.run(cog.check_card_click(make_interaction(2643, 1, admin=True), cid, "undo"))
         slot = db.draft_slots_sync(did)[0]
         self.assertEqual((slot["status"], slot["picks"]), ("active", "[]"))
-        self.assertAlmostEqual(slot["deadline"], time.time() + 1800, delta=60)
+        # R18-6 [N]: nach dem Fortsetzen mindestens 1 h (30 Min Restzeit werden zu 1 h)
+        self.assertAlmostEqual(slot["deadline"], time.time() + 3600, delta=60)
         self.assertEqual(db.get_draft_sync(did)["status"], "running")
 
     def test_missed_waits_while_a_confirm_check_runs(self):

@@ -171,7 +171,8 @@ isogenite</strong>.</li>
 territoire libre du niveau indiqué dans cette règle ou supérieur laissé isolé). Tu vois un aperçu avec la carte avant de confirmer. Si ton choix implique
 que les alliances suivantes ne peuvent plus obtenir leur quota complet, le bot le refuse tant que la règle 4.2 indique
 1* (sauf si tous les choix possibles ont cet effet) ; avec 2*, un avertissement s'affiche et tu dois confirmer deux fois.
-Bloqué ? Clique sur <strong>Call for help</strong> - la sélection est mise en pause et les admins décident.</li>
+Bloqué ? Clique sur <strong>Call for help</strong> - la sélection est mise en pause et les admins t'aident (par exemple avec moins de territoires ou en te
+laissant choisir à nouveau).</li>
 </ol>
 <p>S'il ne reste aucun territoire T1 libre, les alliances restantes sont automatiquement ignorées (les admins peuvent rouvrir la sélection
 avec <code>/draft undo</code> même après la fin ; <code>/draft extend</code> ne fonctionne que pendant le déroulement, pas en
@@ -202,10 +203,14 @@ les admins et le bot les appliquent. Les règles elles-mêmes : {ch_territory_ru
 valables pour la saison et sont fixés avec le classement.</li>
 <li>Le bot vérifie chaque sélection selon les règles 2.3, 3.5 et 4.2 : au moins un T1, tous les territoires connectés.
 Si le quota complet n'est possible qu'en laissant un territoire isolé, l'alliance ne peut pas le confirmer elle-même :
-elle clique sur <strong>Call for help</strong>, la sélection est mise en pause et un admin décide. Un choix accepté
+elle clique sur <strong>Call for help</strong>, la sélection est mise en pause et un admin aide. Un choix accepté
 ainsi par les admins est affiché publiquement comme accepté par les admins.</li>
 <li>Si moins de territoires que le rang ne le permet sont encore possibles, le plus grand nombre possible s'applique.
-Une alliance peut en prendre moins volontairement (au moins un) après une double confirmation.</li>
+Une alliance peut en prendre moins volontairement (au moins un) après une double confirmation. Les admins lisent
+les nombres de la règle 2.3 comme un maximum (« jusqu'à »).</li>
+<li>Si une alliance Qoda disparaît pendant la sélection, les admins peuvent consulter le Sénat par un vote court (24
+ou 48 heures). Ce n'est pas un vote sur un changement de règle : les limites de la règle 1.2 (21 jours, 72 heures) ne
+s'appliquent donc pas - les admins s'appuient sur la règle 1.4 (circonstances particulières).</li>
 <li>Chaque sélection confirmée est affichée tout de suite. Après le dernier tour, le résultat complet avec la carte
 finale est publié dans {ch_final}. Les changements convenus ensuite sont saisis par les admins.</li>
 </ul>
@@ -220,6 +225,9 @@ Qoda ou passé (3.4.3). Manquer le premier choix de Qoda compte comme passer.</l
 saisons) sont sautées. Passer n'est pas détenir.</li>
 <li>Avant que les autres ne choisissent, A et B décident si elles gardent leur droit sur Qoda ou passent (3.4). Les
 admins vérifient la proposition avant le début et peuvent la modifier. État actuel et historique : {ch_qoda}.</li>
+<li><strong>Une seule garde son droit (3.4.1) :</strong> si A ou B passe, l'autre choisit en premier et son choix doit
+inclure Qoda - les admins lisent « first pick for Qoda » comme prendre Qoda avec ce choix. Les règles 3.5 et 3.6 ne
+s'appliquent alors plus (3.4.4).</li>
 <li><strong>A ou B manque son tour (4.4) :</strong> si A le manque, A et B échangent leurs rôles et l'ancien A descend
 d'une place - le nouvel A choisit en premier, puis l'ancien A en tant que B. Si le nouvel A manque aussi son tour, les rôles s'échangent à nouveau - à chaque nouvel oubli ; les admins sont prévenus à chaque fois. Si B le manque, B descend d'une place et
 reçoit 4 heures de plus (rappel au responsable Territory, à l'Admiral et au Vice Admiral) tant qu'il peut encore

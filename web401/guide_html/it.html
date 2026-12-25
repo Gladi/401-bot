@@ -171,7 +171,8 @@ isogenite</strong>.</li>
 territorio libero del livello indicato in quella regola o superiore lasciato isolato). Vedrai un'anteprima con la mappa prima di confermare. Se la tua scelta fa sì
 che non tutte le alleanze dopo di te possano ottenere il loro numero completo, il bot la rifiuta finché la regola 4.2
 indica 1* (a meno che ogni scelta possibile abbia questo effetto); con 2* vedrai un avviso e dovrai confermare due volte.
-Bloccato? Clicca su <strong>Call for help</strong>: la selezione va in pausa e decidono gli Admin.</li>
+Bloccato? Clicca su <strong>Call for help</strong>: la selezione va in pausa e gli Admin ti aiutano (per esempio con meno territori o facendoti
+scegliere di nuovo).</li>
 </ol>
 <p>Se non rimangono territori T1 liberi, le alleanze rimanenti vengono saltate automaticamente (gli Admin possono riaprire la selezione
 con <code>/draft undo</code> anche dopo la fine; <code>/draft extend</code> funziona solo durante lo svolgimento, non mentre
@@ -201,10 +202,14 @@ Admin e il bot le applicano. Le regole: {ch_territory_rules}.</p>
 la stagione e sono fissati insieme alla classifica.</li>
 <li>Il bot controlla ogni selezione secondo le regole 2.3, 3.5 e 4.2: almeno un T1, tutti i territori collegati. Se una
 selezione può avere il numero completo solo lasciando isolato un territorio, l'alleanza non può confermarla da sola:
-clicca su <strong>Call for help</strong>, la selezione va in pausa e decide un Admin. Una scelta accettata così dagli
+clicca su <strong>Call for help</strong>, la selezione va in pausa e un Admin aiuta. Una scelta accettata così dagli
 Admin viene mostrata pubblicamente come accettata dagli Admin.</li>
 <li>Se sono ancora possibili meno territori di quanti ne consente la posizione, vale il numero più alto possibile.
-Un'alleanza può prenderne meno di proposito (almeno uno) dopo una doppia conferma.</li>
+Un'alleanza può prenderne meno di proposito (almeno uno) dopo una doppia conferma. Gli Admin leggono i numeri
+della regola 2.3 come un massimo («fino a»).</li>
+<li>Se un'alleanza Qoda viene meno durante la selezione, gli Admin possono consultare il Senato con un voto breve (24
+o 48 ore). Non è un voto su una modifica delle regole, quindi i limiti della regola 1.2 (21 giorni, 72 ore) non
+valgono: gli Admin si basano sulla regola 1.4 (circostanze particolari).</li>
 <li>Ogni selezione confermata viene mostrata subito. Dopo l'ultimo turno, il risultato completo con la mappa finale viene
 pubblicato in {ch_final}. Le modifiche concordate in seguito vengono inserite dagli Admin.</li>
 </ul>
@@ -219,6 +224,9 @@ La meglio classificata delle due è l'Alleanza A, l'altra l'Alleanza B.</li>
 saltato. Passare non è tenere.</li>
 <li>Prima che scelga chiunque altro, A e B decidono se tenere il diritto su Qoda o passare (3.4). Gli Admin controllano
 la proposta prima dell'inizio e possono cambiarla. Stato attuale e storico: {ch_qoda}.</li>
+<li><strong>Solo una mantiene il diritto (3.4.1):</strong> se A o B passa, l'altra sceglie per prima e la sua scelta
+deve includere Qoda: gli Admin leggono «first pick for Qoda» come prendere Qoda con quella scelta. Le regole 3.5 e 3.6
+non valgono più (3.4.4).</li>
 <li><strong>A o B salta il turno (4.4):</strong> se A lo salta, A e B si scambiano i ruoli e l'ex A scende di un posto:
 il nuovo A sceglie per primo, poi l'ex A come B. Se anche il nuovo A salta il turno, i ruoli si scambiano di nuovo, a ogni ulteriore salto; gli admin vengono avvisati ogni volta. Se B lo salta, scende di un posto e riceve 4 ore in più (promemoria al
 responsabile Territory, all'Admiral e al Vice Admiral) finché può ancora scegliere 5 o 4 territori. A 3 il bot assegna
