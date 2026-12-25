@@ -975,7 +975,7 @@ T = {
     "draft_missed_qoda": "⏰ **[{tag}]** did not pick in time and loses the first pick - it picks on its regular rank.",
     "draft_missed_qoda_swap": "⏰ **[{tag}]** did not pick in time as Qoda A. The roles swap: **[{other}]** now picks "
                               "first as Qoda A, then [{tag}] picks as Qoda B.",
-    "draft_missed_qoda_chain": "⏰ **[{tag}]** did not pick in time as Qoda B. It keeps the Qoda pick and gets "
+    "draft_missed_qoda_chain": "⏰ **[{tag}]** did not pick in time as Qoda {role}. It keeps the Qoda pick and gets "
                                "{hours} more hours.",
     "draft_missed_qoda_fixed": "⏰ **[{tag}]** did not pick in time as Qoda B again. To keep the Qoda rotation "
                                "working, it gets these territories: **{names}**.",
@@ -1402,6 +1402,8 @@ T = {
     "vote_queue_why_gap": "pause after the last vote until {when}",
     "vote_queue_why_roe": "30-day RoE lock until {when}",
     "vote_queue_why_ready": "starts within a minute",
+    "vote_queue_after_prev": "after {ref} and its vote",
+    "vote_queue_why_ahead": "{ref} of this chamber starts first (never two at once)",
     "vote_queue_footer": "Pick a proposal below for Start now. A running vote of the same chamber always comes first.",
     "vote_queue_pick": "Start a waiting proposal now …",
     "vote_queue_gone": "⚠️ This proposal is no longer waiting - open the queue again.",

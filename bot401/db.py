@@ -769,7 +769,7 @@ set_close_message = _async(set_close_message_sync)
 DRAFT_FIELDS = {"qoda_start_at", "qoda_force_at", "paused_force", "frozen_values", "wait_until", "status", "start_date", "begin_at", "ranking_id", "paused_remind", "qoda_remind_at", "qoda_a", "qoda_b", "a_choice", "b_choice", "qoda_message_id", "paused_left",
                 "finished_at", "final_message_id", "corrected_at", "restart_vote_id", "restart_handled",
                 "restart_new_draft_id", "initial_ranking", "restart_stfc_since", "restart_stfc_next",
-                "qoda_swapped", "season_pinged"}
+                "qoda_swapped", "season_pinged", "paused_from"}
 # Stufe 2 Revisionen: nur fachliche Änderungen zählen (nicht turn_message_id, remind_at, deadline u. Ä.)
 DRAFT_REV_FIELDS = {"status", "qoda_a", "qoda_b", "a_choice", "b_choice"}
 SLOT_REV_FIELDS = {"tag", "count", "status", "picks", "qoda", "position"}

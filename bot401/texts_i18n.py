@@ -1348,7 +1348,7 @@ TR_MIRROR = {
                              "wählt auf ihrem normalen Rang.",
         "draft_missed_qoda_swap": "⏰ **[{tag}]** hat als Qoda A nicht rechtzeitig gewählt. Die Rollen tauschen: "
                                   "**[{other}]** wählt jetzt zuerst als Qoda A, danach [{tag}] als Qoda B.",
-        "draft_missed_qoda_chain": "⏰ **[{tag}]** hat als Qoda B nicht rechtzeitig gewählt. Die Allianz behält das "
+        "draft_missed_qoda_chain": "⏰ **[{tag}]** hat als Qoda {role} nicht rechtzeitig gewählt. Die Allianz behält das "
                                    "Qoda-Vorrecht und bekommt {hours} Stunden mehr.",
         "draft_missed_qoda_fixed": "⏰ **[{tag}]** hat als Qoda B erneut nicht rechtzeitig gewählt. Damit die "
                                    "Qoda-Rotation funktioniert, bekommt die Allianz diese Gebiete: **{names}**.",

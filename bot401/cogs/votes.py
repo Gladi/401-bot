@@ -611,6 +611,7 @@ class VotesCog(commands.GroupCog, group_name="votes", group_description="Senate 
         self._sizes_task: Optional[asyncio.Task] = None
         self._support_retry: Dict[int, int] = {}
         self._seat_lock = asyncio.Lock()
+        self._queue_lock = asyncio.Lock()   # Review R17: Minutentakt und „Start now“ starten nie dieselbe Frage zweimal
         self._card_locks: Dict[Tuple[str, int], asyncio.Lock] = {}
         self._channel_missing: set = set()
         self._pending_refresh: set = set()
@@ -1474,6 +1475,10 @@ class VotesCog(commands.GroupCog, group_name="votes", group_description="Senate 
                     await self.refresh_card(guild, item_id)
 
     async def process_queue(self, guild: discord.Guild, kind: str):
+        async with self._queue_lock:
+            await self._process_queue(guild, kind)
+
+    async def _process_queue(self, guild: discord.Guild, kind: str):
         if not self._configured(guild, await db.get_config(guild.id), kind):
             return
         queued = sorted((p for p in await db.proposals(guild.id, status="queued") if p["kind"] == kind),
@@ -2155,13 +2160,19 @@ class VotesCog(commands.GroupCog, group_name="votes", group_description="Senate 
             e.description = t("vote_queue_empty")
         else:
             lines = []
+            ready: Dict[str, str] = {}            # Review R17 N3: je Kammer startet nur der erste bereite Vorschlag
             for p in queued:
                 b = await self.blockers_for(interaction.guild, p)
+                why = self._why(b)
                 when = p["queued_until"] or (None if b["running"] or b["roe_running"] else time.time())
+                when_txt = f"{_ts(when, 'F')} ({_ts(when, 'R')})" if when else t("vote_queue_after_running")
+                if p["kind"] in ready:
+                    when_txt, why = t("vote_queue_after_prev", ref=ready[p["kind"]]), t("vote_queue_why_ahead",
+                                                                                      ref=ready[p["kind"]])
+                elif why == t("vote_queue_why_ready"):
+                    ready[p["kind"]] = vt.prop_ref(p["id"])
                 lines.append(t("vote_queue_line", ref=vt.prop_ref(p["id"]), kind=KIND_LABEL.get(p["kind"], p["kind"]),
-                               title=plain(p["title"])[:120], roe=" · RoE" if p["roe"] else "",
-                               when=f"{_ts(when, 'F')} ({_ts(when, 'R')})" if when else t("vote_queue_after_running"),
-                               why=self._why(b)))
+                               title=plain(p["title"])[:120], roe=" · RoE" if p["roe"] else "", when=when_txt, why=why))
             e.description = fit_lines(lines, 4000)
             e.set_footer(text=t("vote_queue_footer"))
         await interaction.response.send_message(embed=e, view=QueueView(self, interaction.user.id, queued),
@@ -2197,11 +2208,20 @@ class VotesCog(commands.GroupCog, group_name="votes", group_description="Senate 
             await interaction.response.send_modal(RoeOverrideModal(self, pid))
             return
         await interaction.response.edit_message(content=t("vote_queue_working"), embed=None, view=None)
-        try:
-            vid = await self.start_vote(guild, p)
-        except Exception as exc:  # noqa: BLE001
-            await self.step_failed(guild, "proposal", p["id"], p["title"], exc)
-            vid = None
+        async with self._queue_lock:                      # Review R17: nicht parallel zum Minutentakt/zweiten Admin
+            p = await db.get_proposal(pid)
+            if p is None or p["status"] != "queued":
+                await interaction.edit_original_response(content=t("vote_queue_gone"))
+                return
+            b2 = await self.blockers_for(guild, p)
+            if b2["running"] or b2["roe_running"]:
+                await interaction.edit_original_response(content=self._why(b2) + "\n" + t("vote_queue_cannot"))
+                return
+            try:
+                vid = await self.start_vote(guild, p)
+            except Exception as exc:  # noqa: BLE001
+                await self.step_failed(guild, "proposal", p["id"], p["title"], exc)
+                vid = None
         if vid is None:
             await interaction.edit_original_response(content=t("vote_queue_failed"))
             return

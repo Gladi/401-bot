@@ -34,8 +34,8 @@ from discord.ext import commands, tasks
 from bot401 import access, db, locks, logs, ranking as rk, reminders, rule_values as rv, sheets, stfc, suggest, \
     territory as tt
 from bot401.cogs.draft_alliance import AllianceMixin, NoContactButton, excluded_of, without_excluded
-from bot401.cogs.draft_help import (CHECK_CONFIRM, CHECK_PREVIEW, CheckCardButton, HelpButton, HelpCardButton,
-                                    HelpMixin, upcoming_turns)
+from bot401.cogs.draft_help import (CHECK_CONFIRM, CHECK_PREVIEW, HELP_CARD_KINDS, CheckCardButton, HelpButton,
+                                    HelpCardButton, HelpMixin, upcoming_turns)
 from bot401.cogs.draft_ranking import RankCacheButton, RankingMixin, RankKeepButton, RankProposalButton, RankQodaButton
 from bot401.cogs.setup import _channel, _role, admin_channel
 from bot401.cogs.verify import is_admin
@@ -2320,19 +2320,33 @@ class DraftCog(RankingMixin, HelpMixin, AllianceMixin, commands.GroupCog, group_
         T1/zusammenhängend, T8); B weg -> für A ändert sich nichts. A gewählt, B noch nicht: B wird alleiniger Halter
         (solo, Zugkarte neu, T7). -> Angaben für _after_qoda_lost oder None (kein Halter mit offenem Anspruch)."""
         side = "a" if slot["tag"] == draft.get("qoda_a") else "b" if slot["tag"] == draft.get("qoda_b") else None
-        if side is None or draft[f"{side}_choice"] not in ("pending", "keep"):
+        qoda_phase = draft["status"] == "qoda" or (draft["status"] == "paused" and draft.get("paused_from") == "qoda")
+        # Pass durch Fristablauf („timeout“) ist in der Qoda-Phase noch rücknehmbar (W1) - fällt die Allianz weg, darf
+        # die Karte „Undo timeout pass“ sie nicht neu fragen: dann ebenfalls „lost“ (Review R17)
+        open_choices = ("pending", "keep", "timeout") if qoda_phase else ("pending", "keep")
+        if side is None or draft[f"{side}_choice"] not in open_choices:
             return None
         other = "b" if side == "a" else "a"
         mine, theirs = draft[f"{side}_choice"], draft[f"{other}_choice"]
         other_slot = next((s for s in slots if draft.get(f"qoda_{other}") and s["tag"] == draft[f"qoda_{other}"]), None)
         out = {"tag": slot["tag"], "side": side.upper(), "started": False, "check": None, "repost": None,
-               "other": other_slot["tag"] if other_slot else None}
+               "other": other_slot["tag"] if other_slot else None, "was": mine, "ended_in_pause": False}
         await db.update_draft(draft["id"], **{f"{side}_choice": "lost"})
-        if draft["status"] == "qoda":
+        if qoda_phase:
             fresh = await db.get_draft(draft["id"])
-            if "pending" not in (fresh["a_choice"], fresh["b_choice"]) and \
-                    await db.update_draft(draft["id"], only_if={"status": "qoda"}, status="running"):
-                out["started"] = True
+            choices = (fresh["a_choice"], fresh["b_choice"])
+            if "pending" in choices:
+                return out
+            if "timeout" in choices:                    # W1: der andere hat per Frist gepasst - Fenster läuft weiter
+                if not fresh.get("qoda_start_at"):
+                    await db.update_draft(draft["id"], qoda_start_at=undo_window_start(time.time()))
+                return out
+            if fresh["status"] == "qoda":
+                if await db.update_draft(draft["id"], only_if={"status": "qoda"}, status="running", qoda_start_at=None):
+                    out["started"] = True
+            elif await db.update_draft(draft["id"], only_if={"status": "paused", "paused_from": "qoda"},
+                                       paused_from="running", qoda_start_at=None):
+                out["ended_in_pause"] = True        # Rahmen [A, Runde 6]: Qoda-Phase endet in der Pause (Review R17)
             return out
         if other_slot is None or not (mine == "keep" and theirs == "keep"):
             return out
@@ -2356,9 +2370,14 @@ class DraftCog(RankingMixin, HelpMixin, AllianceMixin, commands.GroupCog, group_
         """Außerhalb von self.lock: Meldungen, Qoda-Karte im Kanal, Zugkarte B, Admin-Karte mit Ping (R17/R18.2)."""
         did = draft["id"]
         await self.say(guild, f"draft_qlost_{info['side'].lower()}", tag=info["tag"], other=info["other"] or "–")
+        if info.get("was") == "timeout":                # seine Karte „Undo timeout pass“ ist überholt
+            for card in await db.open_cards(guild.id, did, "qoda_undo"):
+                if card["ref"] == info["side"].lower() and await db.close_card(card["id"], "lost"):
+                    await self._strip_card(guild, card)
         if info["started"]:
-            await self._strip_qoda_question(guild, await db.get_draft(did))
-            await self.next_turn(guild, did)
+            await self.begin_after_qoda(guild, did)     # Review R17: auch Karten, Erinnerungen und Flush
+        elif info.get("ended_in_pause"):
+            await self._end_qoda_phase(guild, did)      # erster Zug kommt mit /draft resume
         if info["repost"] is not None:
             slots = await db.draft_slots(did)
             fresh = next((s for s in slots if s["rank"] == info["repost"]), None)
@@ -2550,6 +2569,11 @@ class DraftCog(RankingMixin, HelpMixin, AllianceMixin, commands.GroupCog, group_
         await self.write_sheet(draft_id)
         await self._admin(guild, t(f"draft_log_{why}_drop", tag=slot["tag"], rank=pos(slot), prev=lost["prev"], into=into)
                           + (f"\n{t('draft_dropped_counts', counts=counts)}" if counts else ""))
+        # Review R17 M5 (Z55): Hilfe-/Prüfkarten der weggefallenen Allianz sind überholt (ihr Pausengrund entfällt)
+        own_cards = [c for kind in HELP_CARD_KINDS for c in await db.open_cards(guild.id, draft_id, kind)
+                     if c["ref"] == str(slot["rank"])]
+        if lost["prev"] == "active" or own_cards:
+            await self.outdate_turn_cards(guild, draft_id, why)
         if lost["prev"] == "active":
             await self.next_turn(guild, draft_id)
 
@@ -2601,9 +2625,11 @@ class DraftCog(RankingMixin, HelpMixin, AllianceMixin, commands.GroupCog, group_
                 need_turn = draft["status"] == "running" and not any(s["status"] == "active" for s in slots)
             bands = (await self.draft_values(draft))["bands"]
             top = max((pos(s) for s in slots), default=0) + 1
-            await db.shift_down(draft["id"], slot["rank"], prev_pos, restored_status,
-                                json.dumps(prev_picks) if restored_status == "done" else "[]",
-                                {p: band_count(bands, p) for p in range(1, top + 1)})
+            changed = await db.shift_down(draft["id"], slot["rank"], prev_pos, restored_status,
+                                          json.dumps(prev_picks) if restored_status == "done" else "[]",
+                                          {p: band_count(bands, p) for p in range(1, top + 1)})
+            active = next((s for s in slots if s["status"] == "active"), None)
+            repost = active if active is not None and active["rank"] in changed else None   # Review R17 M4
             if restored_status == "waiting":
                 await db.update_slot(draft["id"], slot["rank"], count=band_count(bands, prev_pos))
             if snap_entry is not None:
@@ -2617,6 +2643,13 @@ class DraftCog(RankingMixin, HelpMixin, AllianceMixin, commands.GroupCog, group_
         await self.write_sheet(draft["id"])
         await self._admin(guild, t("draft_log_restored", user=user.mention, tag=restored_tag,
                                    rank=restored_rank, status=restored_status))
+        if repost is not None:                              # wie beim Wegfall: Zahl am Zug geändert - Karte neu
+            fresh_slots = await db.draft_slots(draft["id"])
+            fresh = next((s for s in fresh_slots if s["rank"] == repost["rank"]), None)
+            if fresh is not None and fresh["status"] == "active":
+                await self._close_turn_message(guild, repost)
+                await self.post_turn(guild, await db.get_draft(draft["id"]), fresh, fresh_slots,
+                                     note=("draft_turn_count_changed", {"count": fresh["count"]}))
         if need_turn:
             await self.next_turn(guild, draft["id"])
         return t("draft_restore_done", tag=restored_tag, rank=restored_rank, status=restored_status)
@@ -4378,6 +4411,13 @@ class DraftCog(RankingMixin, HelpMixin, AllianceMixin, commands.GroupCog, group_
 
     async def begin_after_qoda(self, guild: discord.Guild, draft_id: int):
         """Qoda-Phase vorbei (Status schon „running“): Frage-Knöpfe weg, Karten zu, Historie, Nachholen, erster Zug."""
+        await self._end_qoda_phase(guild, draft_id)
+        await self.flush_pending_health_actions(guild, draft_id)
+        await self.next_turn(guild, draft_id)
+
+    async def _end_qoda_phase(self, guild: discord.Guild, draft_id: int):
+        """Aufräumen am Ende der Qoda-Phase: Erinnerungen weg, Karten „Undo timeout pass“/„Extend 8 h“ zu,
+        Frage-Knöpfe weg, Historie."""
         await db.cancel_reminders(kind="qoda_answer", draft_id=draft_id)
         for card in await db.open_cards(guild.id, draft_id):
             if card["kind"] in ("qoda_undo", "qoda_nocontact") and await db.close_card(card["id"], "started"):
@@ -4385,8 +4425,6 @@ class DraftCog(RankingMixin, HelpMixin, AllianceMixin, commands.GroupCog, group_
         fresh = await db.get_draft(draft_id)
         await self._strip_qoda_question(guild, fresh)
         await self.refresh_qoda_history(guild, fresh)
-        await self.flush_pending_health_actions(guild, draft_id)
-        await self.next_turn(guild, draft_id)
 
     async def qoda_answer(self, interaction: discord.Interaction, draft_id: int, side: str, act: str):
         draft = await db.get_draft(draft_id)
@@ -4633,7 +4671,7 @@ class DraftCog(RankingMixin, HelpMixin, AllianceMixin, commands.GroupCog, group_
                 lines.insert(0, tl(lang, "draft_turn_restart_vote", link=restart_vote[1]))
             if reduced:
                 lines.append(tl(lang, "draft_turn_reduced" + ("_one" if slot["count"] == 1 else ""), count=slot["count"], rank=pos(slot)))
-            least = 2 if role in ("A", "B") else 1      # Qoda A/B: Qoda bzw. Nujord + eins der beiden (3.5)
+            least = 2 if role in ("A", "B", "solo") else 1   # Qoda A/B: Qoda bzw. Nujord + eins (3.5); solo: Qoda + T1
             if slot["count"] > least:
                 lines.append(tl(lang, "draft_turn_fewer", min=least))
             if role == "A":
@@ -5391,7 +5429,8 @@ class DraftCog(RankingMixin, HelpMixin, AllianceMixin, commands.GroupCog, group_
         await db.update_slot(draft["id"], slot["rank"], deadline=deadline, misses=slot["misses"] + 1, remind_at=None)
         slots = await db.draft_slots(draft["id"])
         fresh = next(s for s in slots if s["rank"] == slot["rank"])
-        await self._say_moved(guild, "draft_missed_qoda_chain", moved, tag=slot["tag"], hours=QODA_MISS_HOURS)
+        await self._say_moved(guild, "draft_missed_qoda_chain", moved, tag=slot["tag"], role=role,
+                             hours=QODA_MISS_HOURS)
         await self.post_turn(guild, draft, fresh, slots, ping_all=True,
                              note=("draft_turn_qoda_missed", {"hours": QODA_MISS_HOURS, "count": fresh["count"]}))
         await self._admin(guild, t("draft_log_missed_qoda_chain", tag=slot["tag"], role=role, rank=pos(fresh),
@@ -5585,8 +5624,7 @@ class DraftCog(RankingMixin, HelpMixin, AllianceMixin, commands.GroupCog, group_
         tags = [draft[f"qoda_{k[0]}"] for k in fields if draft.get(f"qoda_{k[0]}")]
         if tags:                                       # Review R12 M3 (Sonnet): öffentlich wie eine verpasste Frist
             await self.say(interaction.guild, "draft_qoda_timeout_pass", tags=", ".join(f"[{x}]" for x in tags))
-        await self._strip_qoda_question(interaction.guild, await db.get_draft(draft_id))
-        await self.refresh_qoda_history(interaction.guild, await db.get_draft(draft_id))
+        await self._end_qoda_phase(interaction.guild, draft_id)     # Review R17: auch Karten und Erinnerungen
         await self.after_resume(interaction, draft_id)
 
     async def resume_all(self, interaction: discord.Interaction, draft_id: int, reasons: Optional[List[str]] = None):
