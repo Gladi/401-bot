@@ -160,7 +160,8 @@ class AllianceRenameC1Tests(unittest.TestCase):
         bot.get_cog = MagicMock(side_effect=lambda n: fake_sheet if n == "SheetCog" else None)
 
         member = MagicMock(id=101, display_name="[ALP] AdmOne", edit=AsyncMock())
-        admin_ch = MagicMock(send=AsyncMock())
+        # Paket 5.1: "Alpha Prime" -> "Alpha Two" ist nicht ähnlich - die Karte "Request RoE" wird gepostet
+        admin_ch = MagicMock(send=AsyncMock(return_value=MagicMock(id=5501, channel=MagicMock(id=5502))))
         guild = MagicMock(id=gid, forums=[])
         guild.get_member = MagicMock(side_effect=lambda uid: member if uid == 101 else None)
         guild.get_channel = MagicMock(return_value=None)

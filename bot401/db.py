@@ -283,6 +283,8 @@ MIGRATIONS = {                                           # neue Spalten in vorha
                             "pending_admiral_id": "INTEGER",
                             "pending_admiral_name": "TEXT NOT NULL DEFAULT ''",
                             "pending_admiral_since": "REAL",
+                            "last_rename_at": "REAL",                       # Paket 5.3: letzte Umbenennung (21-Tage-Fenster)
+                            "prev_admiral_player_id": "INTEGER",            # Paket 5.3: Admiral vor dem letzten Wechsel
                             "last_leader_change_at": "REAL"},
     "vote_support": {"valid": "INTEGER NOT NULL DEFAULT 1"},            # 0 = am Diskussionsende nicht mehr gewertet
     "vote_proposals": {"rule_change": "TEXT",                          # Regeländerung (Paket 9b), JSON
@@ -883,7 +885,8 @@ def sync_identity_applied_sync(stfc_id: int, tag: str, name: str) -> bool:
 
 ALLIANCE_ID_FIELDS = {"tag", "name", "applied_tag", "applied_name", "admiral_player_id", "admiral_name",
                       "missing_since", "missing_obs", "pending_admiral_id", "pending_admiral_name",
-                      "pending_admiral_since", "last_leader_change_at"}
+                      "pending_admiral_since", "last_leader_change_at", "last_rename_at",
+                      "prev_admiral_player_id"}
 
 
 def update_alliance_identity_sync(stfc_id: int, **fields) -> bool:
@@ -1675,7 +1678,7 @@ def shift_up_sync(draft_id: int, gone_rank: int, counts: Optional[Dict[int, int]
         moved = []
         for rank, pos, status, count in conn.execute(
                 "SELECT rank, COALESCE(position, rank), status, count FROM draft_slots WHERE draft_id = ? AND rank != ? "
-                "AND COALESCE(position, rank) > ? AND status NOT IN ('dissolved', 'merged')",
+                "AND COALESCE(position, rank) > ? AND status NOT IN ('dissolved', 'merged', 'excluded')",
                 (draft_id, gone_rank, gone[0])).fetchall():
             new_count = count
             if counts is not None and status in ("waiting", "active") and pos - 1 in counts:
@@ -1716,7 +1719,7 @@ def shift_down_sync(draft_id: int, back_rank: int, position: int, status: str, p
         moved = []
         for rank, pos, st, count in conn.execute(
                 "SELECT rank, COALESCE(position, rank), status, count FROM draft_slots WHERE draft_id = ? AND rank != ? "
-                "AND COALESCE(position, rank) >= ? AND status NOT IN ('dissolved', 'merged')",
+                "AND COALESCE(position, rank) >= ? AND status NOT IN ('dissolved', 'merged', 'excluded')",
                 (draft_id, back_rank, position)).fetchall():
             new_count = count
             if counts is not None and st in ("waiting", "active") and pos + 1 in counts:

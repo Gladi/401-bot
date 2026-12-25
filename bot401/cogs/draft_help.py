@@ -34,8 +34,8 @@ CHECK_FEASIBLE = 60          # s: Neuberechnung „alle noch voll?“ nach einem
 CHECK_SLOW_NOTICE = 8        # s: danach „Check is taking longer, please wait“
 HELP_CARD_KINDS = ("help", "unknown_check")
 # Ereignisse, an denen die Undo-Kette endet (2.7 [A]): 4.4-Tausch, Amend, Auflösung, Fusion, restore, skip
-CHAIN_STOPS = ("slot:swap", "slot:amend", "slot:dissolved", "slot:merged", "slot:shift", "slot:unshift",
-               "slot:skipped", "slot:picks")
+CHAIN_STOPS = ("slot:swap", "slot:amend", "slot:dissolved", "slot:merged", "slot:excluded", "slot:shift",
+               "slot:unshift", "slot:skipped", "slot:picks")
 
 
 def _d():

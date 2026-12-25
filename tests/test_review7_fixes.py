@@ -7,7 +7,7 @@ import pickle
 import unittest
 from types import SimpleNamespace
 import unittest.mock
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import _testenv  # noqa: F401
 
@@ -77,12 +77,12 @@ class RenameReportOnlyTests(unittest.TestCase):
         c.bot.get_cog = MagicMock(side_effect=lambda n: SimpleNamespace(pro=pro) if n == "RenameCog" else None)
         return c
 
+    @patch("bot401.cogs.rename.AUTO_ALLIANCE_ACTIONS", False)     # seit Paket 5 an - hier die Aus-Variante
     def test_start_keeps_the_old_tag_while_renames_are_report_only(self):
         from bot401.cogs import rename
         asyncio.run(self.db.upsert_alliance_identities([(9100, "OLDX", "Old"), (9200, "BBBX", "B")]))
         live = self.live()
         asyncio.run(self.db.upsert_alliance_identities([(i.alliance_id, i.tag, i.name) for i in live.values()]))
-        self.assertFalse(rename.AUTO_ALLIANCE_ACTIONS)
         slots, dropped, renamed, initial = asyncio.run(self.cog(live).check_ranking_live([("OLDX", None),
                                                                                           ("BBBX", None)]))
         self.assertEqual(([s[1] for s in slots], dropped, renamed), (["OLDX", "BBBX"], [], []))

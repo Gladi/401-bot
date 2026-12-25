@@ -53,6 +53,7 @@ class RestartMergeNewTests(Base):
         self.assertIn(db.get_ranking_sync(rid)["merge_new_choice"] or "{}", ("{}",))   # ein Start von Hand fragt
 
 
+@patch("bot401.cogs.rename.AUTO_ALLIANCE_ACTIONS", False)   # Y7b/X19: Umbenennungen nur gemeldet
 class PreviewConflictStartTests(Base):
     """M5 (Opus): Start aus der Vorschau trotz Kürzel-Konflikt - Knopf „Start anyway“ (rot) und lautes Admin-Log wie
     auf der Konfliktkarte."""
@@ -436,6 +437,7 @@ class DelayShiftRaceTests(Base):
         self.assertAlmostEqual(db.get_draft_sync(did)["begin_at"], now + 4 * DAY + shift, delta=1)
 
 
+@patch("bot401.cogs.rename.AUTO_ALLIANCE_ACTIONS", False)   # Y7b/X19: Umbenennungen nur gemeldet
 class AcceptedConflictTests(Base):
     """N9: „Start anyway“ gilt nur für die Konflikte auf der bestätigten Karte."""
 

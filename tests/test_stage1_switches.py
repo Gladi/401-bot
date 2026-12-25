@@ -232,8 +232,8 @@ class Switch2Tests(unittest.TestCase):
         guild.get_channel = MagicMock(return_value=None)
         return cog, guild, fake_sheet
 
+    @patch.object(rename, "AUTO_ALLIANCE_ACTIONS", False)
     def test_off_reports_rename_once_and_keeps_applied_tag(self):
-        self.assertFalse(rename.AUTO_ALLIANCE_ACTIONS)
         gid = 1921
         db.upsert_alliance_identities_sync([(1010, "ALP", "Alpha Prime")])
         db.save_alliances_sync([("ALP", "Alpha Prime", "AdmOne", 101, "", None)])
@@ -251,6 +251,7 @@ class Switch2Tests(unittest.TestCase):
         cog.pro.players.assert_not_awaited()
         self.assertEqual(db.pending_roe_rows_sync(gid), [])
 
+    @patch.object(rename, "AUTO_ALLIANCE_ACTIONS", False)
     def test_off_reports_stable_leader_change_once_without_handover(self):
         gid = 1922
         t0 = 1_700_000_000.0
@@ -271,13 +272,14 @@ class Switch2Tests(unittest.TestCase):
         self.assertIn("NewAdm", admin_ch.send.await_args.kwargs["embed"].description)
         self.assertEqual(db.get_alliance_identity_sync(2001)["admiral_player_id"], 1001)
 
-    def test_off_skips_roe_pending_reminders_and_link_resolution(self):
+    @patch.object(rename, "AUTO_ALLIANCE_ACTIONS", False)
+    def test_off_skips_link_resolution(self):
         gid = 1923
-        db.add_roe_pending_sync(gid, "ALP", 1010, "rename_and_leader", requested_at=time.time() - 10 * 86400)
         cog, guild, _ = self._cog(gid, {}, {})
-        self.assertEqual(asyncio.run(cog.process_roe_pending_reminders(guild)), 0)
-        self.assertEqual(db.pending_roe_rows_sync(gid)[0]["reminders"], 0)
         self.assertEqual(asyncio.run(cog.resolve_pending_admiral_links(guild)), 0)
+
+    def test_on_since_package_5(self):
+        self.assertTrue(rename.AUTO_ALLIANCE_ACTIONS)
 
 
 if __name__ == "__main__":

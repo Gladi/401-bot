@@ -4,7 +4,7 @@ import asyncio
 import datetime as dt
 import time
 import unittest
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import _testenv  # noqa: F401
 
@@ -700,6 +700,7 @@ class MergeNewCardTests(Base):
         self.assertEqual(len(db.open_cards_sync(25003, None, "merge_new")), 1)
 
 
+@patch("bot401.cogs.rename.AUTO_ALLIANCE_ACTIONS", False)   # Y7b/X19: Umbenennungen nur gemeldet
 class ApplyRenameTests(Base):
     """X19: Knopf „Apply rename now“ in der Umbenennungs-Meldung (Schalter 2 aus), nur bei gleicher Führung."""
 
@@ -762,6 +763,7 @@ def dup_live():
     return page
 
 
+@patch("bot401.cogs.rename.AUTO_ALLIANCE_ACTIONS", False)   # Y7b/X19: Umbenennungen nur gemeldet
 class DuplicateTagTests(Base):
     """Y7b: ein Kürzel des Rankings trägt auf stfc.pro jetzt eine andere Allianz - Start hält an, Admin-Karte."""
 

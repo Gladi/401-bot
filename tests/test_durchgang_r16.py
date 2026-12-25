@@ -181,6 +181,7 @@ class StrictPageTests(Base):
         self.assertIn("Not found: [A8], [A9]", text)
 
 
+@patch("bot401.cogs.rename.AUTO_ALLIANCE_ACTIONS", False)   # Y7b/X19: Umbenennungen nur gemeldet
 class PreviewSecondClickTests(Base):
     """A7: Start aus der Vorschau trotz Kürzel-Konflikt - erst „Start anyway“, dann „Yes, start anyway“."""
 

@@ -55,6 +55,7 @@ class ApplyRenameClickTests(Base):
         self.click([1]).message.edit.assert_awaited_once_with(view=None)
 
 
+@patch("bot401.cogs.rename.AUTO_ALLIANCE_ACTIONS", False)   # Y7b/X19: Umbenennungen nur gemeldet
 class ConflictRecheckTests(Base):
     """M2: der Konflikt löst sich auch von selbst (alle 30 Min, frische Daten)."""
 
@@ -76,6 +77,7 @@ class ConflictRecheckTests(Base):
         self.assertEqual(db.open_cards_sync(26201, did, "tag_conflict"), [])
 
 
+@patch("bot401.cogs.rename.AUTO_ALLIANCE_ACTIONS", False)   # Y7b/X19: Umbenennungen nur gemeldet
 class ConflictPreviewRestartTests(Base):
     """M3: Start-Vorschau und Senats-Neustart kennen den Kürzel-Konflikt."""
 

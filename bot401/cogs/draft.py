@@ -33,6 +33,7 @@ from discord.ext import commands, tasks
 
 from bot401 import access, db, locks, logs, ranking as rk, reminders, rule_values as rv, sheets, stfc, suggest, \
     territory as tt
+from bot401.cogs.draft_alliance import AllianceMixin, NoContactButton, excluded_of, without_excluded
 from bot401.cogs.draft_help import (CHECK_CONFIRM, CHECK_PREVIEW, CheckCardButton, HelpButton, HelpCardButton,
                                     HelpMixin, upcoming_turns)
 from bot401.cogs.draft_ranking import RankCacheButton, RankingMixin, RankKeepButton, RankProposalButton, RankQodaButton
@@ -1348,7 +1349,7 @@ def amend_isolates(m: tt.TerritoryMap, slots: List[dict], new: Dict[str, List[st
 
 @app_commands.guild_only()
 @app_commands.default_permissions(manage_roles=True)
-class DraftCog(RankingMixin, HelpMixin, commands.GroupCog, group_name="draft", group_description="Territory selection (admins)"):
+class DraftCog(RankingMixin, HelpMixin, AllianceMixin, commands.GroupCog, group_name="draft", group_description="Territory selection (admins)"):
     def __init__(self, bot: commands.Bot):
         self.bot = bot
         self.map: Optional[tt.TerritoryMap] = tt.load_cache()
@@ -1375,7 +1376,7 @@ class DraftCog(RankingMixin, HelpMixin, commands.GroupCog, group_name="draft", g
                                    RankQodaButton, RankCacheButton, UncheckedButton,
                                    LateStartButton, MergeNewButton, RankKeepButton, TagConflictButton,
                                    QodaLostButton, QodaUndoButton, HelpButton, HelpCardButton, CheckCardButton,
-                                   RankProposalButton)
+                                   RankProposalButton, NoContactButton)
         stfc.SERVER_HOOK = self.save_server_page          # X12: Serverseite mit Abrufzeit speichern
         self.deadlines.start()
         if self.map is None:
@@ -2021,6 +2022,7 @@ class DraftCog(RankingMixin, HelpMixin, commands.GroupCog, group_name="draft", g
         found: gespeicherter stfc.pro-Stand statt eines Abrufs (Z42, Neustart bei Ausfall) - nur für den Abgleich über
         die IDs; die Fusionsprüfung braucht frische Mitgliederlisten und entfällt dann wie bei einem Ausfall."""
         entries, _rosters, values = self.frozen(ranking)
+        entries, excluded = without_excluded(entries, excluded_of(ranking))     # W7: je Season ausgeschlossen
         entries, merged, merge_new, merge_info = await self.merge_before_start(ranking, entries)
         if found is None:                                  # Review R16 M3: dieselbe Seite auch für den Kürzel-Konflikt
             found = await self.live_alliances()
@@ -2040,7 +2042,8 @@ class DraftCog(RankingMixin, HelpMixin, commands.GroupCog, group_name="draft", g
         return {"slots": slots, "dropped": dropped, "renamed": renamed, "initial_ranking": initial, "a": a, "b": b,
                 "merged": merged, "qoda_top": values["qoda_top"], "hand_replaced": replaced, "merge_new": merge_new,
                 "merge_kept": merge_info["kept"], "merge_dropped": merge_info["dropped"],
-                "merge_applied": merge_info["applied"], "conflicts": conflicts, "partial": report.get("partial")}
+                "merge_applied": merge_info["applied"], "conflicts": conflicts, "partial": report.get("partial"),
+                "excluded": excluded}
 
     async def merge_before_start(self, ranking: dict, entries: List[dict]
                                  ) -> Tuple[List[dict], List[Tuple[str, str]], List[dict], dict]:
@@ -2554,22 +2557,28 @@ class DraftCog(RankingMixin, HelpMixin, commands.GroupCog, group_name="draft", g
     @app_commands.describe(tag="Alliance tag to restore")
     async def restore(self, interaction: discord.Interaction, tag: str):
         await interaction.response.defer(ephemeral=True, thinking=True)
-        guild = interaction.guild
+        await interaction.followup.send(await self.restore_slot(interaction.guild, tag, interaction.user),
+                                        ephemeral=True)
+
+    async def restore_slot(self, guild: discord.Guild, tag: str, user: discord.abc.User) -> str:
+        """Weggefallenen Platz (aufgelöst, fusioniert, ausgeschlossen) zurückholen -> Antworttext. Nur solange kein
+        Aufgerückter gewählt hat und keine Gebiete kollidieren (4.1); ein Ausschluss (W7) verschwindet aus der Liste."""
         want = tag.strip().strip("[]").upper()
         need_turn = False
         restored_status = ""
         restored_rank = 0
         restored_tag = ""
+        was_excluded = False
         async with self.lock:
             draft = await db.current_draft(guild.id)
-            if draft is None or draft["status"] not in ("running", "paused"):
-                await interaction.followup.send(t("draft_restore_not_running"), ephemeral=True)
-                return
+            if draft is None or draft["status"] not in ("qoda", "running", "paused"):
+                return t("draft_restore_not_running")
             slots = await db.draft_slots(draft["id"])
-            slot = next((s for s in slots if s["tag"].upper() == want and s["status"] in ("dissolved", "merged")), None)
+            slot = next((s for s in slots if s["tag"].upper() == want
+                         and s["status"] in ("dissolved", "merged", "excluded")), None)
             if slot is None:
-                await interaction.followup.send(t("draft_restore_not_found", tag=want), ephemeral=True)
-                return
+                return t("draft_restore_not_found", tag=want)
+            was_excluded = slot["status"] == "excluded"
             snaps = await db.draft_snapshot(draft["id"])
             snap_entry = next(((r, s) for r, s in snaps.items() if s["tag"].upper() == want), None)
             prev_status = (snap_entry[1].get("prev_status") if snap_entry else None) or "waiting"
@@ -2580,16 +2589,12 @@ class DraftCog(RankingMixin, HelpMixin, commands.GroupCog, group_name="draft", g
             moved_picked = [s["tag"] for s in slots if s["rank"] != slot["rank"] and pos(s) >= prev_pos
                             and s["status"] == "done" and (s.get("picked_at") or 0) > applied]
             if moved_picked:
-                await interaction.followup.send(t("draft_restore_moved_picked", tag=slot["tag"], tags=", ".join(
-                    f"[{x}]" for x in moved_picked)), ephemeral=True)
-                return
+                return t("draft_restore_moved_picked", tag=slot["tag"], tags=", ".join(f"[{x}]" for x in moved_picked))
             if prev_status == "done" and prev_picks:
                 conflicts = sorted(set(prev_picks) & taken_by(slots))
                 if conflicts:
                     names = self.map.names(conflicts) if self.map is not None else ", ".join(conflicts)
-                    await interaction.followup.send(t("draft_restore_conflict", tag=slot["tag"], names=names),
-                                                    ephemeral=True)
-                    return
+                    return t("draft_restore_conflict", tag=slot["tag"], names=names)
                 restored_status = "done"
             else:
                 restored_status = "waiting"
@@ -2607,13 +2612,14 @@ class DraftCog(RankingMixin, HelpMixin, commands.GroupCog, group_name="draft", g
                                               merge_alerted_tag=None, merge_event_json=None, action_applied_at=None,
                                               present_since=None, present_obs=0, restore_hint_at=None)
             restored_rank, restored_tag = prev_pos, slot["tag"]
+        if was_excluded and draft.get("ranking_id"):          # W7: Ausschluss zurückgenommen
+            await self._unset_excluded(await db.get_ranking(draft["ranking_id"]), restored_tag)
         await self.write_sheet(draft["id"])
-        await self._admin(guild, t("draft_log_restored", user=interaction.user.mention, tag=restored_tag,
+        await self._admin(guild, t("draft_log_restored", user=user.mention, tag=restored_tag,
                                    rank=restored_rank, status=restored_status))
-        await interaction.followup.send(
-            t("draft_restore_done", tag=restored_tag, rank=restored_rank, status=restored_status), ephemeral=True)
         if need_turn:
             await self.next_turn(guild, draft["id"])
+        return t("draft_restore_done", tag=restored_tag, rank=restored_rank, status=restored_status)
 
     async def _on_merge_detected(self, guild: discord.Guild, draft: dict, event: dict):
         """Phase 2 (b4): handelt bei erkannter Fusion im laufenden Draft (B -> A sowie A + B -> C)."""
@@ -2649,7 +2655,13 @@ class DraftCog(RankingMixin, HelpMixin, commands.GroupCog, group_name="draft", g
                                     "merge_new": "_post_merge_new_card", "tag_conflict": "_post_tag_conflict_card",
                                     "qoda_lost": "_post_qoda_lost_card", "qoda_undo": "_post_qoda_undo_card",
                                     "qoda_nocontact": "_post_qoda_undo_card", "help": "_post_help_card",
-                                    "unknown_check": "_post_check_card"}
+                                    "unknown_check": "_post_check_card", "turn_nocontact": "_post_nocontact_card",
+                                    "roe_rename": "_post_rename_card", "roe_revoke": "_post_rename_card"}
+
+    async def _post_rename_card(self, guild: discord.Guild, card: dict) -> Optional[discord.Message]:
+        """Paket 5: RoE-Karten (c1/c3) gehören zu RenameCog - das Register postet sie nur nach."""
+        cog = self.bot.get_cog("RenameCog")
+        return await cog.render_card(guild, card) if cog is not None else None
 
     async def close_all_cards(self, guild: discord.Guild, draft_id: int, reason: str):
         """cancel/restart/finish: alle offenen Register-Karten des Drafts schließen und ihre Knöpfe entfernen; die
@@ -3280,6 +3292,8 @@ class DraftCog(RankingMixin, HelpMixin, commands.GroupCog, group_name="draft", g
         notes = ""                                   # R8: Hinweise vor die Rangliste - fit_lines kürzt am Ende
         if plan.get("dropped"):                     # Y14 [N]: vollständig - lange Vorschau geht auf mehrere Nachrichten
             notes += t("draft_ranking_dropped", tags=", ".join(f"[{x}]" for x in plan["dropped"]))
+        if plan.get("excluded"):                    # W7: von Hand ausgeschlossen / Berechtigung entzogen
+            notes += t("draft_ranking_excluded", tags=", ".join(f"[{x}]" for x in plan["excluded"]))
         if plan.get("renamed"):
             notes += t("draft_ranking_renamed", pairs=", ".join(f"[{o}]→[{n}]" for o, n in plan["renamed"]))
         if plan.get("merged"):
@@ -3671,6 +3685,9 @@ class DraftCog(RankingMixin, HelpMixin, commands.GroupCog, group_name="draft", g
                     if plan.get("hand_replaced"):          # Review R10 M3 (Sonnet): Z12 verspricht den Admin-Log
                         await self._admin(guild, t("rank_log_hand_replaced", season=draft["season"],
                                                    a=plan["a"] or "–", b=plan["b"] or "–"))
+                    if plan.get("excluded"):
+                        await self._admin(guild, t("rank_log_start_excluded", season=draft["season"],
+                                                   tags=", ".join(f"[{x}]" for x in plan["excluded"])))
                     if plan["dropped"] or plan["renamed"] or plan["merged"]:
                         await self._admin(guild, t("rank_log_start_changes", season=draft["season"],
                                                    dropped=", ".join(f"[{x}]" for x in plan["dropped"]) or "–",
@@ -5440,7 +5457,7 @@ class DraftCog(RankingMixin, HelpMixin, commands.GroupCog, group_name="draft", g
         slots = await db.draft_slots(draft["id"])
         pending_roe = set(await db.pending_roe_tags(interaction.guild_id))
         icons = {"done": "✅", "active": "⏳", "waiting": "·", "skipped": "⏭️", NO_T1: "⏭️",
-                 "dissolved": "💨", "merged": "🔀"}
+                 "dissolved": "💨", "merged": "🔀", "excluded": "🚫"}
         lines = [f"{icons.get(s['status'], '·')} {pos(s)}. [{s['tag']}]"
                  + (" (RoE pending)" if s["tag"] in pending_roe else "")
                  + f" {s['count']}"

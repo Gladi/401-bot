@@ -10,7 +10,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import _testenv  # noqa: F401
 
-from bot401 import db, sheets, stfc  # noqa: E402
+from bot401 import db, reminders, sheets, stfc  # noqa: E402
 from bot401.cogs import linking as linking_mod, rename, roles as roles_mod, verify as verify_mod  # noqa: E402
 
 
@@ -43,7 +43,8 @@ class LeadershipChangeC2Tests(unittest.TestCase):
         db.init()
         with db._conn() as conn:
             for tbl in ("alliance_identities", "pending_admiral_links", "alliances", "members",
-                        "roe_confirmations", "role_grants", "sheet_outbox", "sheet_state", "verifications"):
+                        "roe_confirmations", "role_grants", "sheet_outbox", "sheet_state", "verifications",
+                        "reminders", "admin_cards"):
                 try:
                     conn.execute(f"DELETE FROM {tbl}")
                 except Exception:
@@ -127,7 +128,11 @@ class LeadershipChangeC2Tests(unittest.TestCase):
         self.assertNotIn(role_mem, new_m.roles)
         self.assertNotIn(role_adm, old_m.roles)
         self.assertIn(role_comm, old_m.roles)
-        self.assertEqual({g["role"] for g in db.active_grants_sync(gid, user_id=101)}, {"commodore"})
+        # Paket 5.2: der alte Admiral verliert nur die Admiral-Rolle, Rang laut stfc.pro, sonst nichts
+        self.assertEqual({g["role"] for g in db.active_grants_sync(gid, user_id=101)},
+                         {"commodore", "territory", "senate"})
+        self.assertIn(role_terr, old_m.roles)
+        self.assertIn(role_sen, old_m.roles)
         ident = db.get_alliance_identity_sync(2001)
         self.assertEqual(ident["admiral_player_id"], 2002)
         self.assertIsNone(ident["pending_admiral_id"])
@@ -151,7 +156,9 @@ class LeadershipChangeC2Tests(unittest.TestCase):
         role_admin = MagicMock(id=917, name="Admin", mention="<@&917>")
         db.set_config_sync(gid, {
             "role_admiral": "911", "role_member": "913", "role_verified": "914", "role_admin": "917",
+            "channel_staff_reach_out": "8101",
         })
+        reach_ch = MagicMock(id=8101, send=AsyncMock())
 
         old_m = _make_member(110, "[BRV] OldAdm", [role_ver, role_adm])
         comm_m = _make_member(115, "[BRV] CommOne", [role_ver])
@@ -165,16 +172,20 @@ class LeadershipChangeC2Tests(unittest.TestCase):
         guild.get_member = MagicMock(side_effect=lambda uid: members_map.get(uid))
         guild.fetch_member = AsyncMock(side_effect=lambda uid: members_map[uid])
         guild.get_role = MagicMock(side_effect=lambda rid: roles_map.get(rid))
+        guild.get_channel = MagicMock(side_effect=lambda cid: reach_ch if cid == 8101 else None)
+        guild.get_channel_or_thread = guild.get_channel
 
         bot = MagicMock()
         bot.user = guild.me
+        bot.get_guild = MagicMock(side_effect=lambda g: guild if g == gid else None)
         cog = rename.RenameCog(bot)
         fake_sheet = MagicMock()
         fake_sheet.alliances = {"BRV": sheets.Alliance("Bravo Fleet", "BRV", "OldAdm", 110, "", None)}
         fake_sheet.replace_alliance = AsyncMock(side_effect=lambda a: fake_sheet.alliances.__setitem__(a.tag, a))
         fake_sheet.queue_alliance_cells = AsyncMock()
         roles_cog = roles_mod.RolesCog(bot)
-        bot.get_cog = MagicMock(side_effect=lambda n: fake_sheet if n == "SheetCog" else (roles_cog if n == "RolesCog" else None))
+        cogs = {"SheetCog": fake_sheet, "RolesCog": roles_cog, "RenameCog": cog}
+        bot.get_cog = MagicMock(side_effect=cogs.get)
 
         p_new = stfc.Player(player_id=2020, name="UnlinkedAdm", tag="BRV", rank="Admiral", level=50, joined="2026-01-01", server=401)
         p_old = stfc.Player(player_id=1010, name="OldAdm", tag="BRV", rank="Member", level=50, joined="2026-01-01", server=401)
@@ -192,20 +203,32 @@ class LeadershipChangeC2Tests(unittest.TestCase):
             pend = db.pending_admiral_links_sync(gid)
             self.assertEqual(len(pend), 1)
             self.assertEqual(pend[0]["player_id"], 2020)
-            self.assertEqual(admin_ch.send.await_count, 1)
-            content = admin_ch.send.await_args.kwargs.get("content", "")
+            # Paket 5.2: Ping an die Commodores in staff-reach-out (keine Admins), täglich über den Erinnerungshelfer
+            self.assertEqual(reach_ch.send.await_count, 1)
+            content = reach_ch.send.await_args.kwargs.get("content") or ""
             self.assertIn("<@115>", content)
-            self.assertIn("<@&917>", content)
-
+            self.assertNotIn("<@&917>", content)
             self.assertEqual(asyncio.run(cog.resolve_pending_admiral_links(guild, now=t0 + 6 * 3600)), 0)
-            self.assertEqual(admin_ch.send.await_count, 1)
-
-            self.assertEqual(asyncio.run(cog.resolve_pending_admiral_links(guild, now=t0 + 25 * 3600)), 0)
-            self.assertEqual(admin_ch.send.await_count, 2)
+            for day in range(1, 7):
+                asyncio.run(reminders.run_due(bot, now=t0 + day * 86400 + 5, kinds=["admiral_link"]))
+            self.assertEqual(reach_ch.send.await_count, 7)
+            admin_before = admin_ch.send.await_count
+            asyncio.run(reminders.run_due(bot, now=t0 + 7 * 86400 + 5, kinds=["admiral_link"]))   # nach 7 Pings
+            self.assertEqual(reach_ch.send.await_count, 8)
+            self.assertEqual(admin_ch.send.await_count, admin_before + 1)
+            self.assertIn("<@&917>", admin_ch.send.await_args.kwargs.get("content") or "")
+            asyncio.run(reminders.run_due(bot, now=t0 + 10 * 86400, kinds=["admiral_link"]))      # danach wöchentlich
+            self.assertEqual(reach_ch.send.await_count, 8)
+            asyncio.run(reminders.run_due(bot, now=t0 + 14 * 86400 + 5, kinds=["admiral_link"]))
+            self.assertEqual(reach_ch.send.await_count, 9)
 
             db.save_member_sync(gid, 220, 401, "BRV", "UnlinkedAdm", 2020)
-            resolved = asyncio.run(cog.resolve_pending_admiral_links(guild, now=t0 + 26 * 3600))
+            resolved = asyncio.run(cog.resolve_pending_admiral_links(guild, now=t0 + 15 * 86400))
             self.assertEqual(resolved, 1)
+            self.assertIn("<@220>", reach_ch.send.await_args.kwargs.get("content") or "")       # „check your roles“
+            self.assertIn("401.gladi.de", reach_ch.send.await_args.kwargs["embed"].description)
+            asyncio.run(reminders.run_due(bot, now=t0 + 21 * 86400 + 5, kinds=["admiral_link"]))
+            self.assertEqual(reach_ch.send.await_count, 10)                                       # keine Pings mehr
 
         self.assertEqual(db.pending_admiral_links_sync(gid), [])
         self.assertEqual(fake_sheet.alliances["BRV"].admiral_id, 220)

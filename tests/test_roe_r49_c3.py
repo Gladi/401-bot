@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import _testenv  # noqa: F401
 
-from bot401 import db, settings as st, sheets, stfc  # noqa: E402
+from bot401 import db, reminders, settings as st, sheets, stfc  # noqa: E402
 from bot401.cogs import draft as draft_mod, rename, roe as roe_mod, votes as votes_mod  # noqa: E402
 
 
@@ -46,7 +46,7 @@ class RoePendingC3Tests(unittest.TestCase):
             for tbl in ("alliance_identities", "alliance_tag_history", "pending_admiral_links",
                         "roe_pending", "alliances", "alliance_sizes", "members",
                         "roe_confirmations", "role_grants", "sheet_outbox", "sheet_state",
-                        "drafts", "draft_slots", "votes", "vote_proposals"):
+                        "drafts", "draft_slots", "votes", "vote_proposals", "reminders", "admin_cards"):
                 try:
                     conn.execute(f"DELETE FROM {tbl}")
                 except Exception:
@@ -111,36 +111,73 @@ class RoePendingC3Tests(unittest.TestCase):
         cog.pro.alliances = AsyncMock(return_value={"ALP2": stfc.AllianceInfo(3001, "ALP2", "Alpha New", 401)})
         cog.pro.players = AsyncMock(return_value={1004: p_new_adm, 1001: p_old})
 
+        bot.get_guild = MagicMock(side_effect=lambda g: guild if g == gid else None)
+        cogs = {"SheetCog": fake_sheet, "RenameCog": cog}
+        bot.get_cog = MagicMock(side_effect=cogs.get)
+        admin_ch.send = AsyncMock(return_value=MagicMock(id=8501, channel=MagicMock(id=8002)))
+        admin_ch.get_partial_message = MagicMock(return_value=MagicMock(edit=AsyncMock()))
+
+        def run(now, kinds):
+            return asyncio.run(reminders.run_due(bot, now=now, kinds=kinds))
+
         with patch.object(rename, "PAUSE_SECONDS", 0):
+            # 1) Kürzel + Name ändern sich, die neue Führung ist noch nicht stabil: nur umbenennen (RoE bleibt),
+            #    die Namen sind nicht ähnlich -> Karte "Request RoE / No RoE needed" (5.1)
             changed = asyncio.run(cog.check_alliance_changes(guild, now=t0))
             self.assertEqual(changed, 1)
+            self.assertIsNotNone(db.get_confirmation_sync(gid, "ALP2"))
+            self.assertEqual(db.pending_roe_tags_sync(gid), [])
+            self.assertEqual([c["kind"] for c in db.open_cards_sync(gid)], ["roe_rename"])
+            self.assertEqual(reach_ch.send.await_count, 0)
 
+            # 2) Führungswechsel nach 2880 Min stabil, Umbenennung < 21 Tage -> 5.3: RoE pending, alter Admiral
+            #    verliert alle Allianzrollen, die 5.1-Karte ist überholt
+            asyncio.run(cog.check_leadership_changes(guild, now=t0 + 60))
+            self.assertEqual(asyncio.run(cog.check_leadership_changes(guild, now=t0 + 2880 * 60 + 120)), 1)
             self.assertIsNone(db.get_confirmation_sync(gid, "ALP"))
             self.assertIsNone(db.get_confirmation_sync(gid, "ALP2"))
             self.assertEqual(db.pending_roe_tags_sync(gid), ["ALP2"])
-
-            self.assertEqual(reach_ch.send.await_count, 1)
-            first_ping = reach_ch.send.await_args.kwargs.get("content", "")
+            self.assertEqual(db.open_cards_sync(gid, kind="roe_rename"), [])
+            self.assertNotIn(role_adm, m_old.roles)
+            t1 = t0 + 2880 * 60 + 120
+            pending_posts = [c for c in reach_ch.send.await_args_list
+                             if "Rules of Engagement" in c.kwargs["embed"].description]
+            self.assertEqual(len(pending_posts), 1)
+            first_ping = pending_posts[0].kwargs.get("content") or ""
             self.assertIn("<@104>", first_ping)
             self.assertIn("<@103>", first_ping)
             self.assertNotIn("<@102>", first_ping)
             self.assertNotIn("<@&927>", first_ping)
 
-            self.assertEqual(asyncio.run(cog.process_roe_pending_reminders(guild, now=t0 + 24 * 3600 + 10)), 1)
-            self.assertNotIn("<@&927>", reach_ch.send.await_args.kwargs.get("content", ""))
+            # 3) Erinnerungen nach 2880, dann alle 1440 Min; ab der 3. auch Admins, Admin-Pings nur alle 4320 Min
+            pings = []
+            for minute in (2880, 4320, 5760, 7200, 8640, 10080):
+                before = reach_ch.send.await_count
+                run(t1 + minute * 60 + 5, ["roe_pending"])
+                self.assertEqual(reach_ch.send.await_count, before + 1, minute)
+                content = reach_ch.send.await_args.kwargs.get("content") or ""
+                self.assertNotIn("<@102>", content)
+                pings.append("<@&927>" in content)
+            self.assertEqual(pings, [False, False, True, False, False, True])
 
-            self.assertEqual(asyncio.run(cog.process_roe_pending_reminders(guild, now=t0 + 48 * 3600 + 20)), 1)
-            self.assertNotIn("<@&927>", reach_ch.send.await_args.kwargs.get("content", ""))
+            # 4) nach 10080 Min Admin-Karte "Revoke eligibility / Extend"
+            run(t1 + 10080 * 60 + 5, ["roe_revoke_card"])
+            cards = db.open_cards_sync(gid, kind="roe_revoke")
+            self.assertEqual(len(cards), 1)
+            self.assertIn("<@&927>", admin_ch.send.await_args.kwargs.get("content") or "")
 
-            self.assertEqual(asyncio.run(cog.process_roe_pending_reminders(guild, now=t0 + 72 * 3600 + 30)), 1)
-            esc_ping = reach_ch.send.await_args.kwargs.get("content", "")
-            self.assertIn("<@&927>", esc_ping)
-            self.assertNotIn("<@102>", esc_ping)
-            self.assertIsNotNone(db.get_roe_pending_sync(gid, "ALP2")["escalated_at"])
-
-            self.assertEqual(asyncio.run(cog.process_roe_pending_reminders(guild, now=t0 + 96 * 3600 + 40)), 0)
-            self.assertEqual(reach_ch.send.await_count, 4)
-            self.assertEqual(db.pending_roe_tags_sync(gid), ["ALP2"])
+            # 5) Revoke: Statusverlust (kein laufender Draft) - nicht mehr vorläufig berechtigt, Erinnerungen enden
+            inter = MagicMock(guild=guild, guild_id=gid, user=MagicMock(id=5, mention="<@5>", roles=[role_admin]),
+                              response=MagicMock(send_message=AsyncMock(), edit_message=AsyncMock()))
+            before = reach_ch.send.await_count
+            with patch.object(rename, "is_admin", return_value=True):
+                asyncio.run(cog.roe_card_click(inter, cards[0]["id"], "revoke"))
+            self.assertEqual(db.pending_roe_tags_sync(gid), [])
+            self.assertEqual(db.open_cards_sync(gid, kind="roe_revoke"), [])
+            self.assertEqual(reach_ch.send.await_count, before + 1)       # Rollen-Hinweis an den Admiral (wie 5.2)
+            self.assertIn("<@104>", reach_ch.send.await_args.kwargs.get("content") or "")
+            run(t1 + 20 * 86400, ["roe_pending", "roe_revoke_card"])
+            self.assertEqual(reach_ch.send.await_count, before + 1)       # keine Erinnerungen mehr
 
     def test_30_day_loophole_triggers_under_30d_and_allows_over_30d(self):
         gid = 842
