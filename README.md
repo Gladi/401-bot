@@ -45,6 +45,8 @@ Python 3.12, `discord.py`; one Docker image for the bot (`python -m bot401.main`
 
 The website never sees the bot token, the database or the sheet - it only talks to the bot's internal API.
 
+All variables with their defaults, including the optional and test-server ones: [`.env.example`](.env.example).
+
 Tests (no network): `python -m unittest discover -s tests`
 
 ## Data sources and credits
