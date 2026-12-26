@@ -64,7 +64,7 @@ class WhoTests(unittest.TestCase):
 
     def test_unknown_user_mention_only(self):
         c, g = _cog(fetch_error=discord.NotFound(MagicMock(status=404), "unknown"))
-        self.assertEqual(asyncio.run(c.who(g, 3, "OUT")), "<@3> [OUT]")
+        self.assertEqual(asyncio.run(c.who(g, 3, "MRK")), "<@3> [MRK]")
         self.assertEqual(asyncio.run(c.who(g, 3)), "<@3>")
 
     def test_markdown_in_names_escaped(self):

@@ -182,7 +182,7 @@ class Todo18SupportRecheckTests(unittest.TestCase):
         for i, uid in enumerate(uids, start=1):
             db.set_support_sync(pid, uid, f"B{i}", "for")
 
-        # B5 shrinks below minimum (e.g. TTE 7 members)
+        # B5 shrinks below minimum (e.g. QTN 7 members)
         db.save_alliance_size_sync("B5", 7)
 
         asyncio.run(c._tick_kind(guild, "senate"))

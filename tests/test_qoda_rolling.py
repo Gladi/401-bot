@@ -12,31 +12,31 @@ from _draftcog import make_cog  # noqa: E402
 from bot401 import db, sheets  # noqa: E402
 from bot401.cogs import draft as draft_mod  # noqa: E402
 
-TOP13 = ["VYRE", "KRN", "FA", "QUAX", "VLT", "ZØRN"]
-HIST = [("13", "VYRE", "KRN", ["KRN"]), ("14", "VLT", "FA", []), ("15", "ZØRN", "QUAX", []),
+TOP13 = ["VYRE", "KRN", "FZ", "QUAX", "VLT", "ZØRN"]
+HIST = [("13", "VYRE", "KRN", ["KRN"]), ("14", "VLT", "FZ", []), ("15", "ZØRN", "QUAX", []),
         ("16", "VYRE", "KRN", ["KRN"]), ("17", "ORB", "VLT", ["VLT"])]
 
 
 class ProposalTests(unittest.TestCase):
     def test_s14_like_the_real_draft(self):
-        self.assertEqual(sheets.qoda_proposal(HIST[:1], ["VYRE", "VLT", "FA", "ZØRN", "QUAX", "KRN"]), ("VLT", "FA"))
+        self.assertEqual(sheets.qoda_proposal(HIST[:1], ["VYRE", "VLT", "FZ", "ZØRN", "QUAX", "KRN"]), ("VLT", "FZ"))
 
     def test_tie_goes_to_who_waited_longest_passing_counts(self):
-        """Variante 2: S18 - ZØRN/QUAX (S15) vor VLT (gepasst S17); FA (S14) zuerst."""
-        top = ["VYRE", "FA", "VLT", "ORB", "ZØRN", "QUAX"]
-        self.assertEqual(sheets.qoda_proposal(HIST, top), ("FA", "ZØRN"))
+        """Variante 2: S18 - ZØRN/QUAX (S15) vor VLT (gepasst S17); FZ (S14) zuerst."""
+        top = ["VYRE", "FZ", "VLT", "ORB", "ZØRN", "QUAX"]
+        self.assertEqual(sheets.qoda_proposal(HIST, top), ("FZ", "ZØRN"))
 
     def test_passing_is_not_holding(self):
         _turn, held, _start = sheets.qoda_rotation(HIST, [])
         self.assertEqual(held, {"VYRE", "ORB"})                 # VLT hat in S17 gepasst, KRN in S16
 
     def test_pair_is_ordered_by_rank(self):
-        hist = HIST + [("18", "FA", "ZØRN", [])]
-        self.assertEqual(sheets.qoda_proposal(hist, ["VYRE", "VLT", "ORB", "FA", "QUAX", "ZØRN"]), ("VYRE", "QUAX"))
+        hist = HIST + [("18", "FZ", "ZØRN", [])]
+        self.assertEqual(sheets.qoda_proposal(hist, ["VYRE", "VLT", "ORB", "FZ", "QUAX", "ZØRN"]), ("VYRE", "QUAX"))
 
     def test_newcomer_comes_first(self):
         hist = HIST[:4]
-        self.assertEqual(sheets.qoda_proposal(hist, ["VYRE", "VLT", "FA", "ZØRN", "QUAX", "ORB"]), ("VLT", "ORB"))
+        self.assertEqual(sheets.qoda_proposal(hist, ["VYRE", "VLT", "FZ", "ZØRN", "QUAX", "ORB"]), ("VLT", "ORB"))
 
     def test_window_is_the_last_three_seasons(self):
         turn, _held, start = sheets.qoda_rotation(HIST, [])
@@ -47,9 +47,9 @@ class ProposalTests(unittest.TestCase):
 class TopColumnTests(unittest.TestCase):
     def test_header_and_parse(self):
         self.assertEqual(sheets.HEADERS[sheets.QODA][5], "Top 6")
-        rows = [sheets.HEADERS[sheets.QODA], ["13", "VYRE", "KRN", "KRN", "", "VYRE, KRN, FA, HOME, VLT, ZØRN"],
-                ["14", "VLT", "FA", "", "", ""], ["15", "A", "B", ""]]
-        self.assertEqual(sheets.parse_qoda_tops(rows), {"13": ["VYRE", "KRN", "FA", "HOME", "VLT", "ZØRN"]})
+        rows = [sheets.HEADERS[sheets.QODA], ["13", "VYRE", "KRN", "KRN", "", "VYRE, KRN, FZ, HOME, VLT, ZØRN"],
+                ["14", "VLT", "FZ", "", "", ""], ["15", "A", "B", ""]]
+        self.assertEqual(sheets.parse_qoda_tops(rows), {"13": ["VYRE", "KRN", "FZ", "HOME", "VLT", "ZØRN"]})
         self.assertEqual(len(sheets.parse_qoda_history(rows)), 3)    # die alten Spalten lesen sich wie bisher
 
     def test_old_sheet_gets_the_column(self):
@@ -77,14 +77,14 @@ class CardTests(unittest.TestCase):
     def test_last_three_with_tops(self):
         c = make_cog()
         base = {"id": 1, "season": "18", "initial_ranking": None}
-        slots = [{"rank": i + 1, "tag": t} for i, t in enumerate(["VYRE", "FA", "VLT", "ORB", "ZØRN", "QUAX"])]
-        tops = {"15": ["VYRE", "VLT", "ZØRN", "FA", "QUAX", "KRN"], "17": ["VYRE", "VLT", "FA", "ZØRN", "QUAX", "ORB"]}
+        slots = [{"rank": i + 1, "tag": t} for i, t in enumerate(["VYRE", "FZ", "VLT", "ORB", "ZØRN", "QUAX"])]
+        tops = {"15": ["VYRE", "VLT", "ZØRN", "FZ", "QUAX", "KRN"], "17": ["VYRE", "VLT", "FZ", "ZØRN", "QUAX", "ORB"]}
         with patch.object(draft_mod.db, "latest_draft", AsyncMock(return_value=base)), \
                 patch.object(draft_mod.db, "draft_slots", AsyncMock(return_value=slots)):
             embed = asyncio.run(c._qoda_rules_card(MagicMock(id=1), HIST, None, None, tops))
         text = embed.fields[0].value
-        self.assertIn("Based on the Season 18 ranking - top 6: [VYRE] · [FA] · [VLT] · [ORB] · [ZØRN] · [QUAX]", text)
-        self.assertIn("Last 3:\n  Season 15 - top 6: [VYRE] · [VLT] · [ZØRN] · [FA] · [QUAX] · [KRN]\n"
+        self.assertIn("Based on the Season 18 ranking - top 6: [VYRE] · [FZ] · [VLT] · [ORB] · [ZØRN] · [QUAX]", text)
+        self.assertIn("Last 3:\n  Season 15 - top 6: [VYRE] · [VLT] · [ZØRN] · [FZ] · [QUAX] · [KRN]\n"
                       "  Season 16\n  Season 17 - top 6:", text)            # S16 ohne Eintrag: nur der Name
         self.assertIn("Had their turn (last 3 seasons): [ZØRN] · [QUAX] · [VYRE] · [KRN] · [ORB] · [VLT]", text)
         self.assertIn("Blocked (held in the last 2 seasons, 3.1.1): [VYRE] · [ORB]", text)
@@ -98,15 +98,15 @@ class FreezeCardTests(unittest.TestCase):
     def test_card_from_the_frozen_ranking(self):
         c = make_cog()
         frozen = {"season": "14", "entries": json.dumps(
-            [{"rank": i + 1, "tag": t} for i, t in enumerate(["VYRE", "VLT", "FA", "ZØRN", "QUAX", "KRN", "ORB"])])}
+            [{"rank": i + 1, "tag": t} for i, t in enumerate(["VYRE", "VLT", "FZ", "ZØRN", "QUAX", "KRN", "ORB"])])}
         latest = AsyncMock(return_value={"id": 9, "season": "13"})
         with patch.object(draft_mod.db, "latest_draft", latest):
             embed = asyncio.run(c._qoda_rules_card(MagicMock(id=1), HIST[:1], None, None,
                                                    {"13": TOP13}, frozen))
         latest.assert_not_awaited()
         text = embed.fields[0].value
-        self.assertIn("Based on the Season 14 ranking - top 6: [VYRE] · [VLT] · [FA] · [ZØRN] · [QUAX] · [KRN]\n"
-                      "Last 3:\n  Season 13 - top 6: [VYRE] · [KRN] · [FA] · [QUAX] · [VLT] · [ZØRN]\n"
+        self.assertIn("Based on the Season 14 ranking - top 6: [VYRE] · [VLT] · [FZ] · [ZØRN] · [QUAX] · [KRN]\n"
+                      "Last 3:\n  Season 13 - top 6: [VYRE] · [KRN] · [FZ] · [QUAX] · [VLT] · [ZØRN]\n"
                       "Had their turn (last 3 seasons): [VYRE] · [KRN]\n"
                       "Blocked (held in the last 2 seasons, 3.1.1): [VYRE]", text)
 

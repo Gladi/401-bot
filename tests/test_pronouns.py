@@ -14,10 +14,10 @@ GID = 88
 
 class NameTests(unittest.TestCase):
     def test_nickname_with_pronouns(self):
-        self.assertEqual(names.nickname(None, "XCL", "Hodgelett", "she/her"), "[XCL] Hodgelett (she/her)")
+        self.assertEqual(names.nickname(None, "XWN", "Brindlemoor", "she/her"), "[XWN] Brindlemoor (she/her)")
         self.assertEqual(names.nickname(78, "ABC", "Zed", "any"), "[78] [ABC] Zed (any)")
-        self.assertEqual(names.nickname(None, "XCL", "Hodgelett", None), "[XCL] Hodgelett")
-        self.assertEqual(names.nickname(None, "XCL", "Hodgelett", "bogus"), "[XCL] Hodgelett")
+        self.assertEqual(names.nickname(None, "XWN", "Brindlemoor", None), "[XWN] Brindlemoor")
+        self.assertEqual(names.nickname(None, "XWN", "Brindlemoor", "bogus"), "[XWN] Brindlemoor")
 
     def test_too_long_drops_the_pronouns(self):
         name = "A" * 20                                                   # [ABCDEF] + 20 + (they/them) > 32
@@ -27,7 +27,7 @@ class NameTests(unittest.TestCase):
         self.assertLessEqual(len(names.nickname(None, "AB", "B" * 19, "he/him")), names.MAX_NICK)
 
     def test_split_nick_ignores_pronouns(self):
-        self.assertEqual(names.split_nick("[XCL] Hodgelett (she/her)"), (None, "XCL", "Hodgelett"))
+        self.assertEqual(names.split_nick("[XWN] Brindlemoor (she/her)"), (None, "XWN", "Brindlemoor"))
         self.assertEqual(names.split_nick("[78] [ABC] Zed (They/Them)"), (78, "ABC", "Zed"))
         self.assertEqual(names.split_nick("[ABC] Zed (Captain)"), (None, "ABC", "Zed (Captain)"))   # Teil des Namens
 
@@ -58,16 +58,16 @@ class FlowTests(unittest.TestCase):
         return i
 
     def test_set_and_remove(self):
-        db.save_member_sync(GID, 5, None, "XCL", "Hodgelett", 123)
-        cog, i = self.cog(), self.inter(5, "[XCL] Hodgelett")
+        db.save_member_sync(GID, 5, None, "XWN", "Brindlemoor", 123)
+        cog, i = self.cog(), self.inter(5, "[XWN] Brindlemoor")
         asyncio.run(cog.set_pronouns(i, "she/her"))
-        i.user.edit.assert_awaited_once_with(nick="[XCL] Hodgelett (she/her)", reason="401-Bot: pronouns")
+        i.user.edit.assert_awaited_once_with(nick="[XWN] Brindlemoor (she/her)", reason="401-Bot: pronouns")
         self.assertEqual(db.get_member_sync(GID, 5)["pronouns"], "she/her")
-        db.save_member_sync(GID, 5, None, "NEW", "Hodgelett", 123)        # Allianzwechsel: Pronomen bleiben
+        db.save_member_sync(GID, 5, None, "NEW", "Brindlemoor", 123)        # Allianzwechsel: Pronomen bleiben
         self.assertEqual(db.get_member_sync(GID, 5)["pronouns"], "she/her")
-        i = self.inter(5, "[NEW] Hodgelett (she/her)")
+        i = self.inter(5, "[NEW] Brindlemoor (she/her)")
         asyncio.run(cog.set_pronouns(i, "none"))
-        i.user.edit.assert_awaited_once_with(nick="[NEW] Hodgelett", reason="401-Bot: pronouns")
+        i.user.edit.assert_awaited_once_with(nick="[NEW] Brindlemoor", reason="401-Bot: pronouns")
         self.assertIsNone(db.get_member_sync(GID, 5)["pronouns"])
 
     def test_too_long_hint_and_not_linked(self):
@@ -82,15 +82,15 @@ class FlowTests(unittest.TestCase):
         self.assertIn("Update name", i.edit_original_response.await_args.kwargs["content"])
 
     def test_daily_update_keeps_pronouns(self):
-        db.save_member_sync(GID, 8, None, "XCL", "Hodge", 125)
+        db.save_member_sync(GID, 8, None, "XWN", "Brindle", 125)
         db.set_pronouns_sync(GID, 8, "any")
         cog = self.cog()
         cog.bot.get_cog.return_value = None                              # ohne RolesCog
         cog.leader_left = AsyncMock()
-        member = MagicMock(id=8, display_name="[XCL] Hodge (any)", edit=AsyncMock())
+        member = MagicMock(id=8, display_name="[XWN] Brindle (any)", edit=AsyncMock())
         row = db.get_member_sync(GID, 8)
-        asyncio.run(cog._update(MagicMock(id=GID), {}, member, row, "XCL", "Hodgelett", None))
-        member.edit.assert_awaited_once_with(nick="[XCL] Hodgelett (any)", reason="401-Bot: daily stfc.pro check")
+        asyncio.run(cog._update(MagicMock(id=GID), {}, member, row, "XWN", "Brindlemoor", None))
+        member.edit.assert_awaited_once_with(nick="[XWN] Brindlemoor (any)", reason="401-Bot: daily stfc.pro check")
 
 
 if __name__ == "__main__":

@@ -28,13 +28,13 @@ class TableTests(unittest.TestCase):
     def test_columns_and_band_gaps(self):
         entries = [{"rank": 1, "server_rank": 1, "tag": "VYRE", "name": "Vyre Pact", "power": 41_234_000_000},
                    {"rank": 2, "server_rank": 3, "tag": "KRN", "name": "Gesellschaft", "power": 30_000_000_000},
-                   {"rank": 3, "server_rank": None, "tag": "FA", "name": "Free Agents", "power": 9_990_000_000},
+                   {"rank": 3, "server_rank": None, "tag": "FZ", "name": "Fennic Expanse", "power": 9_990_000_000},
                    {"rank": 5, "server_rank": 7, "tag": "VLT", "name": "x" * 30, "power": None}]
         lines = snapshot.table(entries, BANDS, alliance="Allianz", power_head="Macht").splitlines()
         self.assertEqual(lines[0].split(), ["#", "Srv", "Tag", "Allianz", "Macht", "TT"])
         self.assertEqual(lines[1].split(), ["1", "1", "VYRE", "Vyre", "Pact", "41.23B", "4"])
         self.assertEqual(lines[3], "")                                     # Leerzeile zwischen den Bändern
-        self.assertEqual(lines[4].split()[:3], ["3", "–", "FA"])         # Serverplatz unbekannt
+        self.assertEqual(lines[4].split()[:3], ["3", "–", "FZ"])         # Serverplatz unbekannt
         self.assertEqual(lines[4].split()[-1], "3")
         self.assertEqual(lines[5], "")                                     # Rang 5 außerhalb der Bänder
         self.assertIn("x" * 18 + "  ", lines[6])                          # Name gekürzt
