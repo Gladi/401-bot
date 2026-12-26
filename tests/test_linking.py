@@ -28,10 +28,10 @@ class LogicTests(unittest.TestCase):
 
     def test_real_cases_from_401(self):
         """Fälle aus der Handauswertung vom 2026-12-08: der richtige Spieler steht vorn."""
-        pool = [P(1, "Zorbo239", "ZEST"), P(2, "SleepySpock65", "LARK"), P(3, "Sleepytwo66", "TQ"),
+        pool = [P(1, "Zorbo239", "ZEST"), P(2, "SleepyVegar65", "LARK"), P(3, "Sleepytwo66", "TQ"),
                 P(4, "KnappeFalkenturm", "KOKO"), P(5, "Vellard", "VXN"), P(6, "zTORA", "ZA"),
                 P(7, "SlowSkiffSamGlidin", "EXC"), P(8, "Glühwerkatz", "PYX"), P(9, "Petitmamaroleen", "VXN")]
-        cases = {"[ZEST] Zorbo": "Zorbo239", "[LARK] Sleepy65": "SleepySpock65", "[HUTS] Falkenturm": "KnappeFalkenturm",
+        cases = {"[ZEST] Zorbo": "Zorbo239", "[LARK] Sleepy65": "SleepyVegar65", "[HUTS] Falkenturm": "KnappeFalkenturm",
                  "CaptVellard": "Vellard", "[ZA] zockTORA": "zTORA", "[OHNO] SlowSkiffSam": "SlowSkiffSamGlidin",
                  "[VXN] Roleen": "Petitmamaroleen", "[PYX]Babywerkatz": "Glühwerkatz"}
         for display, want in cases.items():
